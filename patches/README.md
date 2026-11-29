@@ -85,6 +85,7 @@ After an upstream upgrade the patches may no longer apply. Migration workflow:
 
 ## Notes
 
+- `tools/check-upstream.sh` compares the pinned baseline with upstream master and lists the changed files that intersect the patch set; the monthly `upstream-check` workflow runs it and fails when the lists intersect.
 - `embed/auto.ipxe` is a **configuration asset** (not a source patch): changes do not require regenerating patches — modify `../embed/auto.ipxe` and rebuild.
 - Patches must pass `git apply --check`; patches are strongly tied to the baseline commit — always go through the upgrade workflow before changing `UPSTREAM_COMMIT`.
 - When a patch is amended, edit it in place (regenerate from the build cache worktree) instead of appending a follow-up "fix of a fix" patch; if a fix must be layered, merge it back into the originating patch before release.
