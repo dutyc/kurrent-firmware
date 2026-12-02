@@ -199,9 +199,11 @@ nbct_connect() {
     # always writes.  Klibc-only initramfs images (Debian 13) ship no
     # wc/od/stat, so the size-derived formula is unavailable; the single
     # header byte round-trips through command substitution and ord().
-    # Corner cases: a NUL (count 0) reads back empty, and so does 0x0a
-    # (exactly 10 records) because the shell strips trailing newlines.
-    count=$(dd if="$tbl" bs=1 skip=$NBCT_HDR_OFF count=1 2>/dev/null)
+    # Append a sentinel so a trailing newline (count 10) survives the
+    # command substitution; a NUL (count 0) still reads back empty.
+    count=$( { dd if="$tbl" bs=1 skip=$NBCT_HDR_OFF count=1 2>/dev/null
+               printf x; } )
+    count=${count%x}
     [ -n "$count" ] || return 0
     count=$(printf '%d' "'$count") || return 0
     [ "$count" -gt 0 ] || return 0

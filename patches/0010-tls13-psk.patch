@@ -272,10 +272,9 @@ index 000000000..a107b011a
 +
 +#endif /* _IPXE_TLS13_H */
 diff --git a/src/net/tcp/nvmetcp.c b/src/net/tcp/nvmetcp.c
-index 61ccac0bb..9fa4f565d 100644
 --- a/src/net/tcp/nvmetcp.c
 +++ b/src/net/tcp/nvmetcp.c
-@@ -46,6 +46,7 @@ FILE_LICENCE ( GPL2_ONLY );
+@@ -46,6 +46,7 @@
  
  #include <ipxe/nvmetcp.h>
  #include <ipxe/nbct.h>
@@ -283,7 +282,7 @@ index 61ccac0bb..9fa4f565d 100644
  
  /** Default host NQN prefix (uuid suffix appended) */
  #define NVMETCP_DEFAULT_HOST_NQN "nqn.2014-08.org.ipxe:"
-@@ -1275,16 +1276,16 @@ static int nvmetcp_parse_secret ( struct nvmetcp_session *nvmetcp,
+@@ -1323,16 +1324,16 @@
  }
  
  /**
@@ -305,7 +304,7 @@ index 61ccac0bb..9fa4f565d 100644
   */
  static int nvmetcp_parse_tls ( struct nvmetcp_session *nvmetcp,
  			       struct uri *uri ) {
-@@ -1397,6 +1398,108 @@ static int nvmetcp_set_host_nqn ( struct nvmetcp_session *nvmetcp ) {
+@@ -1445,6 +1446,127 @@
  	return 0;
  }
  
@@ -387,7 +386,8 @@ index 61ccac0bb..9fa4f565d 100644
 + * Determine whether the firmware connection must use TLS
 + *
 + * @v nvmetcp		NVMe/TCP session
-+ * @ret use_tls		Firmware connection must be encrypted
++ * @ret rc		Positive if the connection must be encrypted, zero
++ *			for plaintext, or negative on error
 + *
 + * The boot URI supplies "tls_psk" and "tls_trsvcid" for the
 + * kernel/initramfs handoff irrespective of how the firmware itself
@@ -399,22 +399,40 @@ index 61ccac0bb..9fa4f565d 100644
 +	const char *trsvcid = nvmetcp->tls_trsvcid;
 +	unsigned int port = 0;
 +
-+	if ( ( ! nvmetcp->tls_psk ) || ( ! trsvcid ) || ( ! *trsvcid ) )
++	/* No PSK means no TLS; retain the plaintext path */
++	if ( ! nvmetcp->tls_psk )
 +		return 0;
-+	for ( ; *trsvcid ; trsvcid++ ) {
-+		if ( ( *trsvcid < '0' ) || ( *trsvcid > '9' ) )
-+			return 0;
-+		port = ( ( port * 10 ) + ( *trsvcid - '0' ) );
-+		if ( port > 0xffff )
-+			return 0;
++
++	/* A PSK with an unusable TLS port must fail closed */
++	if ( ( ! trsvcid ) || ( ! *trsvcid ) ) {
++		DBGC ( nvmetcp, "TLS PSK without a TLS port\n" );
++		return -EPROTO;
 +	}
-+	return ( port == nvmetcp->target_port );
++	for ( ; *trsvcid ; trsvcid++ ) {
++		if ( ( *trsvcid < '0' ) || ( *trsvcid > '9' ) ) {
++			DBGC ( nvmetcp, "invalid TLS port '%s'\n",
++			       nvmetcp->tls_trsvcid );
++			return -EPROTO;
++		}
++		port = ( ( port * 10 ) + ( *trsvcid - '0' ) );
++		if ( port > 0xffff ) {
++			DBGC ( nvmetcp, "invalid TLS port '%s'\n",
++			       nvmetcp->tls_trsvcid );
++			return -EPROTO;
++		}
++	}
++	if ( port != nvmetcp->target_port ) {
++		DBGC ( nvmetcp, "TLS port %d does not match target port %d\n",
++		       port, nvmetcp->target_port );
++		return -EPROTO;
++	}
++	return 1;
 +}
 +
  /**
   * Open NVMe/TCP socket
   *
-@@ -1411,16 +1514,40 @@ static int nvmetcp_open_socket ( struct nvmetcp_session *nvmetcp,
+@@ -1459,16 +1581,43 @@
  				 struct nvmetcp_rx *rx,
  				 unsigned int phase ) {
  	struct sockaddr_tcpip target;
@@ -430,9 +448,11 @@ index 61ccac0bb..9fa4f565d 100644
 -					     ( struct sockaddr * ) &target,
 -					     nvmetcp->target_host, NULL ) ) != 0 ) {
 -		DBGC ( nvmetcp, "could not open socket: %s\n", strerror ( rc ) );
--		return rc;
 +
-+	if ( nvmetcp_use_tls ( nvmetcp ) ) {
++	rc = nvmetcp_use_tls ( nvmetcp );
++	if ( rc < 0 )
+ 		return rc;
++	if ( rc ) {
 +
 +		/* Construct TLS parameters and encrypt the connection */
 +		if ( ( rc = nvmetcp_tls_params ( nvmetcp, psk, &psk_len, identity,

@@ -249,6 +249,28 @@ check "entry with a literal metacharacter secret still connects" <<'EOF'
 grep -Fq "connect -t tcp -a 192.0.2.30 -s 4420 -n nqn.2026-07.com.kurrent:disk0 -q nqn.2026-07.com.kurrent:host.test --hostid 11111111-2222-3333-4444-555555555555" "$MOCK_LOG"
 EOF
 
+# --- scenario G: NBCT record counts ------------------------------------------
+build_nbct_count() { # $1=dir $2=count
+	mkdir -p "$1"
+	build_nbct_header "$1/NBCT" "$2"
+	local i=0
+	while [ "$i" -lt "$2" ]; do
+		build_entry "$1/NBCT" "192.0.2.$((i + 1))" '4420' \
+			"nqn.2026-07.com.kurrent:disk$i" '' '' '' ''
+		i=$((i + 1))
+	done
+}
+
+for n in 0 1 10 255; do
+	build_nbct_count "$WORK/count-$n" "$n"
+	: > "$MOCK_LOG"
+	rc=0
+	run_connect "$WORK/count-$n" || rc=$?
+	check "NBCT count $n is honoured" <<'EOF'
+[ "$rc" -eq 0 ] && [ "$(grep -c '^connect ' "$MOCK_LOG")" -eq "$n" ]
+EOF
+done
+
 # --- summary ----------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then
 	echo "test-nbft-connect-nbct: OK"

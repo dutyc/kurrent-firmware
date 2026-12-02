@@ -1524,7 +1524,8 @@ static int nvmetcp_tls_params ( struct nvmetcp_session *nvmetcp,
  * Determine whether the firmware connection must use TLS
  *
  * @v nvmetcp		NVMe/TCP session
- * @ret use_tls		Firmware connection must be encrypted
+ * @ret rc		Positive if the connection must be encrypted, zero
+ *			for plaintext, or negative on error
  *
  * The boot URI supplies "tls_psk" and "tls_trsvcid" for the
  * kernel/initramfs handoff irrespective of how the firmware itself
@@ -1536,16 +1537,34 @@ static int nvmetcp_use_tls ( struct nvmetcp_session *nvmetcp ) {
 	const char *trsvcid = nvmetcp->tls_trsvcid;
 	unsigned int port = 0;
 
-	if ( ( ! nvmetcp->tls_psk ) || ( ! trsvcid ) || ( ! *trsvcid ) )
+	/* No PSK means no TLS; retain the plaintext path */
+	if ( ! nvmetcp->tls_psk )
 		return 0;
-	for ( ; *trsvcid ; trsvcid++ ) {
-		if ( ( *trsvcid < '0' ) || ( *trsvcid > '9' ) )
-			return 0;
-		port = ( ( port * 10 ) + ( *trsvcid - '0' ) );
-		if ( port > 0xffff )
-			return 0;
+
+	/* A PSK with an unusable TLS port must fail closed */
+	if ( ( ! trsvcid ) || ( ! *trsvcid ) ) {
+		DBGC ( nvmetcp, "TLS PSK without a TLS port\n" );
+		return -EPROTO;
 	}
-	return ( port == nvmetcp->target_port );
+	for ( ; *trsvcid ; trsvcid++ ) {
+		if ( ( *trsvcid < '0' ) || ( *trsvcid > '9' ) ) {
+			DBGC ( nvmetcp, "invalid TLS port '%s'\n",
+			       nvmetcp->tls_trsvcid );
+			return -EPROTO;
+		}
+		port = ( ( port * 10 ) + ( *trsvcid - '0' ) );
+		if ( port > 0xffff ) {
+			DBGC ( nvmetcp, "invalid TLS port '%s'\n",
+			       nvmetcp->tls_trsvcid );
+			return -EPROTO;
+		}
+	}
+	if ( port != nvmetcp->target_port ) {
+		DBGC ( nvmetcp, "TLS port %d does not match target port %d\n",
+		       port, nvmetcp->target_port );
+		return -EPROTO;
+	}
+	return 1;
 }
 
 /**
@@ -1571,7 +1590,10 @@ static int nvmetcp_open_socket ( struct nvmetcp_session *nvmetcp,
 	memset ( &target, 0, sizeof ( target ) );
 	target.st_port = htons ( nvmetcp->target_port );
 
-	if ( nvmetcp_use_tls ( nvmetcp ) ) {
+	rc = nvmetcp_use_tls ( nvmetcp );
+	if ( rc < 0 )
+		return rc;
+	if ( rc ) {
 
 		/* Construct TLS parameters and encrypt the connection */
 		if ( ( rc = nvmetcp_tls_params ( nvmetcp, psk, &psk_len, identity,
