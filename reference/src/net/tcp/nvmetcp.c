@@ -407,8 +407,21 @@ static int nvmetcp_tx_h2cdata ( struct nvmetcp_session *nvmetcp,
 	uint32_t offset = le32_to_cpu ( r2t->r2t_offset );
 	uint32_t length = le32_to_cpu ( r2t->r2t_length );
 
-	/* Sanity check */
-	if ( ( offset + length ) > nvmetcp->block_len ) {
+	/* An R2T is only valid while a write command is in flight */
+	if ( ( ! nvmetcp->block_data ) || ( ! nvmetcp->block_writing ) ||
+	     ( ! nvmetcp->block_buffer ) ) {
+		DBGC ( nvmetcp, "R2T without write in progress "
+		       "(offset %d length %d)\n", offset, length );
+		return -EPROTO;
+	}
+
+	/* Sanity check, without allowing the range end to wrap */
+	if ( offset > nvmetcp->block_len ) {
+		DBGC ( nvmetcp, "R2T out of range (offset %d length %d)\n",
+		       offset, length );
+		return -EPROTO;
+	}
+	if ( length > ( nvmetcp->block_len - offset ) ) {
 		DBGC ( nvmetcp, "R2T out of range (offset %d length %d)\n",
 		       offset, length );
 		return -EPROTO;
@@ -438,7 +451,7 @@ static int nvmetcp_tx_h2cdata ( struct nvmetcp_session *nvmetcp,
  * @ret rc		Return status code
  */
 static int nvmetcp_rx_header ( struct nvmetcp_session *nvmetcp,
-				struct nvmetcp_rx *rx ) {
+			       struct nvmetcp_rx *rx ) {
 	struct nvmetcp_pdu_header *hdr =
 		( struct nvmetcp_pdu_header * ) rx->hdr;
 
@@ -451,7 +464,22 @@ static int nvmetcp_rx_header ( struct nvmetcp_session *nvmetcp,
 		rx->hdr_expect = 128;
 		break;
 	case NVMETCP_PDU_COMMAND:
-		rx->hdr_expect = hdr->hlen;
+		/* The command PDU has a fixed header length; reject short
+		 * headers (which would stall the receive loop) and long
+		 * headers (which would overflow the header buffer) before
+		 * trusting the PDU length.
+		 */
+		if ( hdr->hlen != sizeof ( struct nvmetcp_cmd_pdu ) ) {
+			DBGC ( nvmetcp, "invalid COMMAND PDU header length "
+			       "%d\n", hdr->hlen );
+			return -EPROTO;
+		}
+		if ( le32_to_cpu ( hdr->plen ) < hdr->hlen ) {
+			DBGC ( nvmetcp, "invalid COMMAND PDU length %d\n",
+			       le32_to_cpu ( hdr->plen ) );
+			return -EPROTO;
+		}
+		rx->hdr_expect = sizeof ( struct nvmetcp_cmd_pdu );
 		break;
 	case NVMETCP_PDU_RESPONSE:
 		rx->hdr_expect = sizeof ( struct nvmetcp_rsp_pdu );
@@ -962,6 +990,13 @@ static int nvmetcp_socket_deliver ( struct nvmetcp_session *nvmetcp,
 				/* Determine PDU-specific header length */
 				if ( ( rc = nvmetcp_rx_header ( nvmetcp, rx ) ) != 0 )
 					break;
+				if ( rx->hdr_expect > sizeof ( rx->hdr ) ) {
+					DBGC ( nvmetcp, "PDU header length "
+					       "%zd exceeds buffer\n",
+					       rx->hdr_expect );
+					rc = -EPROTO;
+					break;
+				}
 			}
 			if ( rx->hdr_len < rx->hdr_expect )
 				continue;
@@ -992,6 +1027,19 @@ static int nvmetcp_socket_deliver ( struct nvmetcp_session *nvmetcp,
 
 	free_iob ( iobuf );
 	return rc;
+}
+
+/* Test-only forwarders onto the static receive path */
+int nvmetcp_test_rx_header ( struct nvmetcp_session *nvmetcp,
+			     struct nvmetcp_rx *rx ) {
+	return nvmetcp_rx_header ( nvmetcp, rx );
+}
+
+int nvmetcp_test_socket_deliver ( struct nvmetcp_session *nvmetcp,
+				  struct io_buffer *iobuf,
+				  struct nvmetcp_rx *rx,
+				  struct xfer_metadata *meta ) {
+	return nvmetcp_socket_deliver ( nvmetcp, iobuf, rx, meta );
 }
 
 /**
@@ -1476,7 +1524,8 @@ static int nvmetcp_tls_params ( struct nvmetcp_session *nvmetcp,
  * Determine whether the firmware connection must use TLS
  *
  * @v nvmetcp		NVMe/TCP session
- * @ret use_tls		Firmware connection must be encrypted
+ * @ret rc		Positive if the connection must be encrypted, zero
+ *			for plaintext, or negative on error
  *
  * The boot URI supplies "tls_psk" and "tls_trsvcid" for the
  * kernel/initramfs handoff irrespective of how the firmware itself
@@ -1488,16 +1537,34 @@ static int nvmetcp_use_tls ( struct nvmetcp_session *nvmetcp ) {
 	const char *trsvcid = nvmetcp->tls_trsvcid;
 	unsigned int port = 0;
 
-	if ( ( ! nvmetcp->tls_psk ) || ( ! trsvcid ) || ( ! *trsvcid ) )
+	/* No PSK means no TLS; retain the plaintext path */
+	if ( ! nvmetcp->tls_psk )
 		return 0;
-	for ( ; *trsvcid ; trsvcid++ ) {
-		if ( ( *trsvcid < '0' ) || ( *trsvcid > '9' ) )
-			return 0;
-		port = ( ( port * 10 ) + ( *trsvcid - '0' ) );
-		if ( port > 0xffff )
-			return 0;
+
+	/* A PSK with an unusable TLS port must fail closed */
+	if ( ( ! trsvcid ) || ( ! *trsvcid ) ) {
+		DBGC ( nvmetcp, "TLS PSK without a TLS port\n" );
+		return -EPROTO;
 	}
-	return ( port == nvmetcp->target_port );
+	for ( ; *trsvcid ; trsvcid++ ) {
+		if ( ( *trsvcid < '0' ) || ( *trsvcid > '9' ) ) {
+			DBGC ( nvmetcp, "invalid TLS port '%s'\n",
+			       nvmetcp->tls_trsvcid );
+			return -EPROTO;
+		}
+		port = ( ( port * 10 ) + ( *trsvcid - '0' ) );
+		if ( port > 0xffff ) {
+			DBGC ( nvmetcp, "invalid TLS port '%s'\n",
+			       nvmetcp->tls_trsvcid );
+			return -EPROTO;
+		}
+	}
+	if ( port != nvmetcp->target_port ) {
+		DBGC ( nvmetcp, "TLS port %d does not match target port %d\n",
+		       port, nvmetcp->target_port );
+		return -EPROTO;
+	}
+	return 1;
 }
 
 /**
@@ -1523,7 +1590,10 @@ static int nvmetcp_open_socket ( struct nvmetcp_session *nvmetcp,
 	memset ( &target, 0, sizeof ( target ) );
 	target.st_port = htons ( nvmetcp->target_port );
 
-	if ( nvmetcp_use_tls ( nvmetcp ) ) {
+	rc = nvmetcp_use_tls ( nvmetcp );
+	if ( rc < 0 )
+		return rc;
+	if ( rc ) {
 
 		/* Construct TLS parameters and encrypt the connection */
 		if ( ( rc = nvmetcp_tls_params ( nvmetcp, psk, &psk_len, identity,

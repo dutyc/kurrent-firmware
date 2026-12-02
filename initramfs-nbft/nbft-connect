@@ -199,9 +199,11 @@ nbct_connect() {
     # always writes.  Klibc-only initramfs images (Debian 13) ship no
     # wc/od/stat, so the size-derived formula is unavailable; the single
     # header byte round-trips through command substitution and ord().
-    # Corner cases: a NUL (count 0) reads back empty, and so does 0x0a
-    # (exactly 10 records) because the shell strips trailing newlines.
-    count=$(dd if="$tbl" bs=1 skip=$NBCT_HDR_OFF count=1 2>/dev/null)
+    # Append a sentinel so a trailing newline (count 10) survives the
+    # command substitution; a NUL (count 0) still reads back empty.
+    count=$( { dd if="$tbl" bs=1 skip=$NBCT_HDR_OFF count=1 2>/dev/null
+               printf x; } )
+    count=${count%x}
     [ -n "$count" ] || return 0
     count=$(printf '%d' "'$count") || return 0
     [ "$count" -gt 0 ] || return 0
@@ -259,17 +261,18 @@ nbct_connect() {
             tls=1
         fi
 
-        # All fields are simple ASCII (hex secret, NQN, IP), so quoting
-        # and eval are safe; the values carry no shell metacharacters.
-        local cmd="${NVME} connect -t tcp -a '${traddr}' -s '${trsvcid}' -n '${nqn}'"
-        [ -n "$hostnqn" ] && cmd="${cmd} -q '${hostnqn}'"
-        [ -n "$HOSTID" ] && cmd="${cmd} --hostid '${HOSTID}'"
-        [ "$tls" -eq 1 ] && cmd="${cmd} --tls"
+        # Build the argv directly: fields never pass through the shell
+        # parser, so quotes and other metacharacters stay literal.
+        set -- "$NVME" connect -t tcp -a "$traddr" -s "$trsvcid" -n "$nqn"
+        [ -n "$hostnqn" ] && set -- "$@" -q "$hostnqn"
+        [ -n "$HOSTID" ] && set -- "$@" --hostid "$HOSTID"
+        [ "$tls" -eq 1 ] && set -- "$@" --tls
+        log "running: $*"
         if [ "$tls" -eq 0 ] && [ -n "$secret" ]; then
-            cmd="${cmd} --dhchap-secret '${secret}'"
+            log "  --dhchap-secret <redacted>"
+            set -- "$@" --dhchap-secret "$secret"
         fi
-        log "running: $cmd"
-        if eval "$cmd"; then
+        if "$@"; then
             log "connected ${nqn} @ ${traddr}:${trsvcid}"
         else
             warn "connect failed for ${nqn} @ ${traddr}:${trsvcid} (rc=$?)"

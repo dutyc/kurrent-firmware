@@ -35,7 +35,17 @@ FILE_LICENCE ( GPL2_ONLY );
 #include <assert.h>
 #include <errno.h>
 #include <ipxe/test.h>
+#include <ipxe/iobuf.h>
 #include <ipxe/nvmetcp.h>
+
+/* Test-only forwarders onto the driver's static receive path */
+struct xfer_metadata;
+extern int nvmetcp_test_rx_header ( struct nvmetcp_session *nvmetcp,
+				    struct nvmetcp_rx *rx );
+extern int nvmetcp_test_socket_deliver ( struct nvmetcp_session *nvmetcp,
+					 struct io_buffer *iobuf,
+					 struct nvmetcp_rx *rx,
+					 struct xfer_metadata *meta );
 
 /* Forward declaration */
 struct self_test nvmetcp_test __self_test;
@@ -315,6 +325,229 @@ static void nvmetcp_auth_step_test ( void ) {
 }
 
 /**
+ * Construct a COMMAND PDU header for receive-path tests
+ *
+ * @v rx		PDU receive state
+ * @v hlen		PDU header length
+ * @v plen		PDU wire byte length
+ */
+static void nvmetcp_rx_command_header ( struct nvmetcp_rx *rx, uint8_t hlen,
+					uint32_t plen ) {
+	struct nvmetcp_pdu_header *hdr = ( ( void * ) rx->hdr );
+
+	memset ( rx, 0, sizeof ( *rx ) );
+	hdr->type = NVMETCP_PDU_COMMAND;
+	hdr->hlen = hlen;
+	hdr->plen = cpu_to_le32 ( plen );
+	rx->hdr_len = sizeof ( *hdr );
+	rx->hdr_expect = sizeof ( *hdr );
+}
+
+/**
+ * Report a COMMAND PDU header validation test
+ */
+static void nvmetcp_rx_command_hlen_test ( void ) {
+	struct nvmetcp_session nvmetcp;
+	struct nvmetcp_rx rx;
+	uint8_t before[sizeof ( rx.hdr )];
+
+	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
+
+	/* Oversized header length: rejected without touching the state */
+	nvmetcp_rx_command_header ( &rx, 255, 255 );
+	memcpy ( before, rx.hdr, sizeof ( before ) );
+	ok ( nvmetcp_test_rx_header ( &nvmetcp, &rx ) != 0 );
+	ok ( memcmp ( rx.hdr, before, sizeof ( before ) ) == 0 );
+	ok ( rx.hdr_len == 8 );
+	ok ( rx.hdr_expect == 8 );
+
+	/* Short header length: rejected instead of stalling the receive
+	 * loop at a zero-length data phase */
+	nvmetcp_rx_command_header ( &rx, 0, 0 );
+	memcpy ( before, rx.hdr, sizeof ( before ) );
+	ok ( nvmetcp_test_rx_header ( &nvmetcp, &rx ) != 0 );
+	ok ( memcmp ( rx.hdr, before, sizeof ( before ) ) == 0 );
+	ok ( rx.hdr_len == 8 );
+	ok ( rx.hdr_expect == 8 );
+
+	/* One byte longer than the fixed command PDU header */
+	nvmetcp_rx_command_header ( &rx,
+				    sizeof ( struct nvmetcp_cmd_pdu ) + 1,
+				    sizeof ( struct nvmetcp_cmd_pdu ) + 1 );
+	memcpy ( before, rx.hdr, sizeof ( before ) );
+	ok ( nvmetcp_test_rx_header ( &nvmetcp, &rx ) != 0 );
+	ok ( memcmp ( rx.hdr, before, sizeof ( before ) ) == 0 );
+	ok ( rx.hdr_expect == 8 );
+
+	/* PDU length shorter than the header length */
+	nvmetcp_rx_command_header ( &rx, sizeof ( struct nvmetcp_cmd_pdu ),
+				    sizeof ( struct nvmetcp_cmd_pdu ) - 1 );
+	memcpy ( before, rx.hdr, sizeof ( before ) );
+	ok ( nvmetcp_test_rx_header ( &nvmetcp, &rx ) != 0 );
+	ok ( memcmp ( rx.hdr, before, sizeof ( before ) ) == 0 );
+	ok ( rx.hdr_expect == 8 );
+
+	/* Valid header length */
+	nvmetcp_rx_command_header ( &rx, sizeof ( struct nvmetcp_cmd_pdu ),
+				    sizeof ( struct nvmetcp_cmd_pdu ) );
+	ok ( nvmetcp_test_rx_header ( &nvmetcp, &rx ) == 0 );
+	ok ( rx.hdr_expect == sizeof ( struct nvmetcp_cmd_pdu ) );
+}
+
+/**
+ * Report a COMMAND PDU receive overflow test
+ */
+static void nvmetcp_rx_command_deliver_test ( void ) {
+	struct nvmetcp_session nvmetcp;
+	struct nvmetcp_rx rx;
+	struct nvmetcp_pdu_header *hdr;
+	struct io_buffer *iobuf;
+	uint8_t pdu[ 8 + 247 ];
+	uint8_t before[sizeof ( rx.hdr ) - 8];
+
+	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
+
+	/* Fill the receive state with a sentinel, then set the fields
+	 * that a fresh receive expects */
+	memset ( &rx, 0xa5, sizeof ( rx ) );
+	rx.hdr_len = 0;
+	rx.hdr_expect = 8;
+	rx.data_expect = 0;
+	rx.data_len = 0;
+	memcpy ( before, ( ( uint8_t * ) rx.hdr ) + 8, sizeof ( before ) );
+
+	/* A COMMAND PDU claiming a 255-byte header, with enough bytes
+	 * queued to reach the end of that claimed header */
+	memset ( pdu, 0xee, sizeof ( pdu ) );
+	hdr = ( ( void * ) pdu );
+	hdr->type = NVMETCP_PDU_COMMAND;
+	hdr->hlen = 255;
+	hdr->plen = cpu_to_le32 ( sizeof ( pdu ) );
+	iobuf = alloc_iob ( sizeof ( pdu ) );
+	ok ( iobuf != NULL );
+	memcpy ( iob_put ( iobuf, sizeof ( pdu ) ), pdu, sizeof ( pdu ) );
+
+	ok ( nvmetcp_test_socket_deliver ( &nvmetcp, iobuf, &rx, NULL ) != 0 );
+	ok ( rx.hdr_len == 8 );
+	ok ( rx.hdr_expect == 8 );
+	ok ( rx.data_expect == 0 );
+	ok ( rx.data_len == 0 );
+
+	/* Nothing beyond the first 8 bytes of the header buffer may have
+	 * changed: an overflow would overwrite hdr[8..] and the adjacent
+	 * length fields */
+	ok ( memcmp ( ( ( uint8_t * ) rx.hdr ) + 8, before,
+		      sizeof ( before ) ) == 0 );
+
+	/* A zero-length header must also be rejected by the receive path
+	 * rather than leaving the loop with nothing to consume */
+	memset ( &rx, 0xa5, sizeof ( rx ) );
+	rx.hdr_len = 0;
+	rx.hdr_expect = 8;
+	rx.data_expect = 0;
+	rx.data_len = 0;
+	memset ( pdu, 0, sizeof ( pdu ) );
+	hdr->type = NVMETCP_PDU_COMMAND;
+	hdr->hlen = 0;
+	hdr->plen = 0;
+	iobuf = alloc_iob ( 8 );
+	ok ( iobuf != NULL );
+	memcpy ( iob_put ( iobuf, 8 ), pdu, 8 );
+	ok ( nvmetcp_test_socket_deliver ( &nvmetcp, iobuf, &rx, NULL ) != 0 );
+	ok ( rx.hdr_len == 8 );
+
+}
+
+/**
+ * Deliver a synthetic R2T PDU to the receive path
+ *
+ * @v nvmetcp		NVMe/TCP session
+ * @v offset		R2T offset
+ * @v length		R2T length
+ * @ret rc		Return status code
+ */
+static int nvmetcp_test_r2t_deliver ( struct nvmetcp_session *nvmetcp,
+				      uint32_t offset, uint32_t length ) {
+	struct nvmetcp_r2t_pdu pdu;
+	struct nvmetcp_rx rx;
+	struct io_buffer *iobuf;
+
+	memset ( &pdu, 0, sizeof ( pdu ) );
+	pdu.hdr.type = NVMETCP_PDU_R2T;
+	pdu.hdr.hlen = sizeof ( pdu );
+	pdu.hdr.pdo = sizeof ( pdu );
+	pdu.hdr.plen = cpu_to_le32 ( sizeof ( pdu ) );
+	pdu.r2t_offset = cpu_to_le32 ( offset );
+	pdu.r2t_length = cpu_to_le32 ( length );
+
+	memset ( &rx, 0, sizeof ( rx ) );
+	rx.hdr_expect = sizeof ( struct nvmetcp_pdu_header );
+
+	iobuf = alloc_iob ( sizeof ( pdu ) );
+	ok ( iobuf != NULL );
+	if ( ! iobuf )
+		return -ENOMEM;
+	memcpy ( iob_put ( iobuf, sizeof ( pdu ) ), &pdu, sizeof ( pdu ) );
+	return nvmetcp_test_socket_deliver ( nvmetcp, iobuf, &rx, NULL );
+}
+
+/**
+ * Report an R2T range validation test
+ */
+static void nvmetcp_rx_r2t_bounds_test ( void ) {
+	struct nvmetcp_session nvmetcp;
+	struct nvmetcp_rx hdr_rx;
+	uint8_t buffer[4096];
+	int eproto;
+	int rc;
+
+	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
+	nvmetcp_rx_command_header ( &hdr_rx, 255, 255 );
+	eproto = nvmetcp_test_rx_header ( &nvmetcp, &hdr_rx );
+	ok ( eproto != 0 );
+	intf_init ( &nvmetcp.io_socket, &null_intf_desc, NULL );
+	INIT_LIST_HEAD ( &nvmetcp.process.list );
+	nvmetcp.block_data = &nvmetcp.data;
+	nvmetcp.block_writing = 1;
+	nvmetcp.block_buffer = buffer;
+	nvmetcp.block_len = sizeof ( buffer );
+
+	/* The range end wraps in 32 bits: rejected before any send */
+	rc = nvmetcp_test_r2t_deliver ( &nvmetcp, 1, 0xffffffffU );
+	ok ( rc == eproto );
+	ok ( nvmetcp.tx_in_flight == 0 );
+
+	/* Zero-length write: the same wrapped range is rejected */
+	nvmetcp.block_len = 0;
+	rc = nvmetcp_test_r2t_deliver ( &nvmetcp, 1, 0xffffffffU );
+	ok ( rc == eproto );
+	ok ( nvmetcp.tx_in_flight == 0 );
+	nvmetcp.block_len = sizeof ( buffer );
+
+	/* Offset past the end of the write buffer */
+	rc = nvmetcp_test_r2t_deliver ( &nvmetcp, sizeof ( buffer ) + 1, 0 );
+	ok ( rc == eproto );
+	ok ( nvmetcp.tx_in_flight == 0 );
+
+	/* Length past the end of the write buffer */
+	rc = nvmetcp_test_r2t_deliver ( &nvmetcp, 0, sizeof ( buffer ) + 1 );
+	ok ( rc == eproto );
+	ok ( nvmetcp.tx_in_flight == 0 );
+
+	/* No write command in flight */
+	nvmetcp.block_data = NULL;
+	rc = nvmetcp_test_r2t_deliver ( &nvmetcp, 0, sizeof ( buffer ) );
+	ok ( rc == eproto );
+	ok ( nvmetcp.tx_in_flight == 0 );
+
+	/* Full-buffer range with a write in flight is accepted */
+	nvmetcp.block_data = &nvmetcp.data;
+	rc = nvmetcp_test_r2t_deliver ( &nvmetcp, 0, sizeof ( buffer ) );
+	ok ( rc == 0 );
+	ok ( nvmetcp.tx_in_flight == 1 );
+}
+
+/**
  * Report an NVMe/TCP self-test result
  */
 static void nvmetcp_test_exec ( void ) {
@@ -327,6 +560,13 @@ static void nvmetcp_test_exec ( void ) {
 
 	/* Identify Namespace data parsing */
 	nvmetcp_identify_ns_test ();
+
+	/* Command PDU header validation and receive bounds */
+	nvmetcp_rx_command_hlen_test ();
+	nvmetcp_rx_command_deliver_test ();
+
+	/* R2T range validation and in-flight write gating */
+	nvmetcp_rx_r2t_bounds_test ();
 
 	/* Authentication state machine */
 	nvmetcp_auth_try_complete_test ();

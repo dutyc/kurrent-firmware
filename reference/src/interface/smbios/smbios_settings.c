@@ -132,8 +132,10 @@ static int smbios_fetch_mem_total ( void *data, size_t len ) {
 
 	if ( ! total_mb )
 		return -ENOENT;
-	if ( len > sizeof ( uint32_t ) )
-		len = sizeof ( uint32_t );
+	if ( ! data )
+		return sizeof ( uint32_t );
+	if ( len < sizeof ( uint32_t ) )
+		return -ENOSPC;
 	*( ( uint32_t * ) data ) = cpu_to_be32 ( total_mb );
 	return sizeof ( uint32_t );
 }
@@ -161,9 +163,11 @@ static int smbios_fetch_mem_type ( void *data, size_t len ) {
 	}
 	if ( ! type )
 		type = "Unknown";
-	if ( len > strlen ( type ) )
-		len = strlen ( type );
-	memcpy ( data, type, len );
+	if ( data && len ) {
+		if ( len > strlen ( type ) )
+			len = strlen ( type );
+		memcpy ( data, type, len );
+	}
 	return strlen ( type );
 }
 
@@ -181,8 +185,10 @@ static int smbios_fetch_mem_speed ( void *data, size_t len ) {
 		smbios_structure ( SMBIOS_TYPE_MEMORY_DEVICE, 0 );
 	if ( ! memdev || memdev->header.len < 0x17 )
 		return -ENOENT;
-	if ( len > sizeof ( uint16_t ) )
-		len = sizeof ( uint16_t );
+	if ( ! data )
+		return sizeof ( uint16_t );
+	if ( len < sizeof ( uint16_t ) )
+		return -ENOSPC;
 	*( ( uint16_t * ) data ) = cpu_to_be16 ( memdev->speed );
 	return sizeof ( uint16_t );
 }

@@ -37,6 +37,11 @@ MOCK_LOG=$WORK/mock.log
 cat > "$WORK/mock-nvme" <<'EOF'
 #!/bin/sh
 echo "$*" >> "$MOCK_LOG"
+if [ -n "${MOCK_ARGV_LOG:-}" ]; then
+	for arg in "$@"; do
+		printf '<%s>\n' "$arg"
+	done >> "$MOCK_ARGV_LOG"
+fi
 # A modern nvme-cli advertises --nbft in connect-all help; the version
 # gate in nbft-connect keys on that.
 if [ "$1" = "connect-all" ] && [ "$2" = "--help" ]; then
@@ -51,8 +56,13 @@ chmod +x "$WORK/mock-nvme"
 SHELL_UNDER_TEST=${SHELL_UNDER_TEST:-dash}
 
 run_connect() { # $1 = sysfs dir
-	MOCK_LOG="$MOCK_LOG" NVME="$WORK/mock-nvme" NBFT_SYSFS_PATH="$1" \
-		"$SHELL_UNDER_TEST" "$SCRIPT" --connect 2>"$WORK/stderr.log"
+	local dir=$1
+	set -- --connect
+	[ "${VERBOSE:-0}" -eq 1 ] && set -- "$@" --verbose
+	MOCK_LOG="$MOCK_LOG" MOCK_ARGV_LOG="${MOCK_ARGV_LOG:-}" \
+		NVME="$WORK/mock-nvme" NBFT_SYSFS_PATH="$dir" \
+		"$SHELL_UNDER_TEST" "$SCRIPT" "$@" \
+		>"$WORK/stdout.log" 2>"$WORK/stderr.log"
 }
 
 # --- synthetic NBCT table builder -------------------------------------------
@@ -208,6 +218,58 @@ check "injected PSK payload is the raw bytes decoded from the hex field" <<'EOF'
 printf '%s' "$TLS_PSK_HEX" | xxd -r -p > "$WORK/e/expected.bin" \
 	&& cmp -s "$WORK/e/expected.bin" "$WORK/e/stdin.bin"
 EOF
+
+# --- scenario F: metacharacter secret, verbose log ---------------------------
+mkdir -p "$WORK/f"
+BAD_SECRET="abc';echo pwned;'"
+build_nbct_header "$WORK/f/NBCT" 1
+build_entry "$WORK/f/NBCT" '192.0.2.30' '4420' 'nqn.2026-07.com.kurrent:disk0' \
+	'nqn.2026-07.com.kurrent:host.test' "$BAD_SECRET" '' ''
+: > "$MOCK_LOG"; : > "$WORK/f/argv.log"
+VERBOSE=1 MOCK_ARGV_LOG="$WORK/f/argv.log" run_connect "$WORK/f" || true
+VERBOSE=0; MOCK_ARGV_LOG=
+
+check "verbose log does not contain the DH-HMAC-CHAP secret" <<'EOF'
+! grep -Fq "abc';echo pwned;'" "$WORK/stderr.log"
+EOF
+
+check "verbose log marks the secret as redacted" <<'EOF'
+grep -Fq -- "--dhchap-secret <redacted>" "$WORK/stderr.log"
+EOF
+
+check "metacharacter secret stays a single argv element" <<'EOF'
+grep -A1 -Fx '<--dhchap-secret>' "$WORK/f/argv.log" | grep -Fxq "<abc';echo pwned;'>"
+EOF
+
+check "secret metacharacters are not evaluated" <<'EOF'
+! grep -Fq pwned "$WORK/stdout.log" && ! grep -Fq pwned "$WORK/stderr.log"
+EOF
+
+check "entry with a literal metacharacter secret still connects" <<'EOF'
+grep -Fq "connect -t tcp -a 192.0.2.30 -s 4420 -n nqn.2026-07.com.kurrent:disk0 -q nqn.2026-07.com.kurrent:host.test --hostid 11111111-2222-3333-4444-555555555555" "$MOCK_LOG"
+EOF
+
+# --- scenario G: NBCT record counts ------------------------------------------
+build_nbct_count() { # $1=dir $2=count
+	mkdir -p "$1"
+	build_nbct_header "$1/NBCT" "$2"
+	local i=0
+	while [ "$i" -lt "$2" ]; do
+		build_entry "$1/NBCT" "192.0.2.$((i + 1))" '4420' \
+			"nqn.2026-07.com.kurrent:disk$i" '' '' '' ''
+		i=$((i + 1))
+	done
+}
+
+for n in 0 1 10 255; do
+	build_nbct_count "$WORK/count-$n" "$n"
+	: > "$MOCK_LOG"
+	rc=0
+	run_connect "$WORK/count-$n" || rc=$?
+	check "NBCT count $n is honoured" <<'EOF'
+[ "$rc" -eq 0 ] && [ "$(grep -c '^connect ' "$MOCK_LOG")" -eq "$n" ]
+EOF
+done
 
 # --- summary ----------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then

@@ -80,7 +80,7 @@ index 5e431504a..46db300a1 100644
  #define SMBIOS_TYPE_OEM_STRINGS 11
  
 diff --git a/src/interface/smbios/smbios_settings.c b/src/interface/smbios/smbios_settings.c
-index d0ef49d5f..7051b0059 100644
+index d0ef49d5..ce745b69 100644
 --- a/src/interface/smbios/smbios_settings.c
 +++ b/src/interface/smbios/smbios_settings.c
 @@ -27,6 +27,7 @@ FILE_SECBOOT ( PERMITTED );
@@ -91,7 +91,7 @@ index d0ef49d5f..7051b0059 100644
  #include <ipxe/settings.h>
  #include <ipxe/init.h>
  #include <ipxe/uuid.h>
-@@ -60,6 +61,132 @@ static const struct settings_scope smbios_settings_scope;
+@@ -60,6 +61,138 @@ static const struct settings_scope smbios_settings_scope;
  	( ( (_type) << 16 ) |					\
  	  ( offsetof ( _structure, _field ) << 8 ) )
  
@@ -166,8 +166,10 @@ index d0ef49d5f..7051b0059 100644
 +
 +	if ( ! total_mb )
 +		return -ENOENT;
-+	if ( len > sizeof ( uint32_t ) )
-+		len = sizeof ( uint32_t );
++	if ( ! data )
++		return sizeof ( uint32_t );
++	if ( len < sizeof ( uint32_t ) )
++		return -ENOSPC;
 +	*( ( uint32_t * ) data ) = cpu_to_be32 ( total_mb );
 +	return sizeof ( uint32_t );
 +}
@@ -195,9 +197,11 @@ index d0ef49d5f..7051b0059 100644
 +	}
 +	if ( ! type )
 +		type = "Unknown";
-+	if ( len > strlen ( type ) )
-+		len = strlen ( type );
-+	memcpy ( data, type, len );
++	if ( data && len ) {
++		if ( len > strlen ( type ) )
++			len = strlen ( type );
++		memcpy ( data, type, len );
++	}
 +	return strlen ( type );
 +}
 +
@@ -215,8 +219,10 @@ index d0ef49d5f..7051b0059 100644
 +		smbios_structure ( SMBIOS_TYPE_MEMORY_DEVICE, 0 );
 +	if ( ! memdev || memdev->header.len < 0x17 )
 +		return -ENOENT;
-+	if ( len > sizeof ( uint16_t ) )
-+		len = sizeof ( uint16_t );
++	if ( ! data )
++		return sizeof ( uint16_t );
++	if ( len < sizeof ( uint16_t ) )
++		return -ENOSPC;
 +	*( ( uint16_t * ) data ) = cpu_to_be16 ( memdev->speed );
 +	return sizeof ( uint16_t );
 +}
@@ -224,7 +230,7 @@ index d0ef49d5f..7051b0059 100644
  /**
   * Check applicability of SMBIOS setting
   *
-@@ -86,6 +213,14 @@ static int smbios_fetch ( struct settings *settings, struct setting *setting,
+@@ -86,6 +219,14 @@ static int smbios_fetch ( struct settings *settings, struct setting *setting,
  			  void *data, size_t len ) {
  	const struct smbios_header *structure;
  	unsigned int tag_instance;
@@ -239,7 +245,7 @@ index d0ef49d5f..7051b0059 100644
  	unsigned int tag_type;
  	unsigned int tag_offset;
  	unsigned int tag_len;
-@@ -271,3 +406,30 @@ const struct setting board_serial_setting __setting ( SETTING_HOST_EXTRA,
+@@ -271,3 +412,30 @@ const struct setting board_serial_setting __setting ( SETTING_HOST_EXTRA,
  	.type = &setting_type_string,
  	.scope = &smbios_settings_scope,
  };
