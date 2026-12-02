@@ -438,7 +438,7 @@ static int nvmetcp_tx_h2cdata ( struct nvmetcp_session *nvmetcp,
  * @ret rc		Return status code
  */
 static int nvmetcp_rx_header ( struct nvmetcp_session *nvmetcp,
-				struct nvmetcp_rx *rx ) {
+			       struct nvmetcp_rx *rx ) {
 	struct nvmetcp_pdu_header *hdr =
 		( struct nvmetcp_pdu_header * ) rx->hdr;
 
@@ -451,7 +451,22 @@ static int nvmetcp_rx_header ( struct nvmetcp_session *nvmetcp,
 		rx->hdr_expect = 128;
 		break;
 	case NVMETCP_PDU_COMMAND:
-		rx->hdr_expect = hdr->hlen;
+		/* The command PDU has a fixed header length; reject short
+		 * headers (which would stall the receive loop) and long
+		 * headers (which would overflow the header buffer) before
+		 * trusting the PDU length.
+		 */
+		if ( hdr->hlen != sizeof ( struct nvmetcp_cmd_pdu ) ) {
+			DBGC ( nvmetcp, "invalid COMMAND PDU header length "
+			       "%d\n", hdr->hlen );
+			return -EPROTO;
+		}
+		if ( le32_to_cpu ( hdr->plen ) < hdr->hlen ) {
+			DBGC ( nvmetcp, "invalid COMMAND PDU length %d\n",
+			       le32_to_cpu ( hdr->plen ) );
+			return -EPROTO;
+		}
+		rx->hdr_expect = sizeof ( struct nvmetcp_cmd_pdu );
 		break;
 	case NVMETCP_PDU_RESPONSE:
 		rx->hdr_expect = sizeof ( struct nvmetcp_rsp_pdu );
@@ -962,6 +977,13 @@ static int nvmetcp_socket_deliver ( struct nvmetcp_session *nvmetcp,
 				/* Determine PDU-specific header length */
 				if ( ( rc = nvmetcp_rx_header ( nvmetcp, rx ) ) != 0 )
 					break;
+				if ( rx->hdr_expect > sizeof ( rx->hdr ) ) {
+					DBGC ( nvmetcp, "PDU header length "
+					       "%zd exceeds buffer\n",
+					       rx->hdr_expect );
+					rc = -EPROTO;
+					break;
+				}
 			}
 			if ( rx->hdr_len < rx->hdr_expect )
 				continue;
@@ -992,6 +1014,19 @@ static int nvmetcp_socket_deliver ( struct nvmetcp_session *nvmetcp,
 
 	free_iob ( iobuf );
 	return rc;
+}
+
+/* Test-only forwarders onto the static receive path */
+int nvmetcp_test_rx_header ( struct nvmetcp_session *nvmetcp,
+			     struct nvmetcp_rx *rx ) {
+	return nvmetcp_rx_header ( nvmetcp, rx );
+}
+
+int nvmetcp_test_socket_deliver ( struct nvmetcp_session *nvmetcp,
+				  struct io_buffer *iobuf,
+				  struct nvmetcp_rx *rx,
+				  struct xfer_metadata *meta ) {
+	return nvmetcp_socket_deliver ( nvmetcp, iobuf, rx, meta );
 }
 
 /**
