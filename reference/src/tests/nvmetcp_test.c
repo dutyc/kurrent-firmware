@@ -459,6 +459,95 @@ static void nvmetcp_rx_command_deliver_test ( void ) {
 }
 
 /**
+ * Deliver a synthetic R2T PDU to the receive path
+ *
+ * @v nvmetcp		NVMe/TCP session
+ * @v offset		R2T offset
+ * @v length		R2T length
+ * @ret rc		Return status code
+ */
+static int nvmetcp_test_r2t_deliver ( struct nvmetcp_session *nvmetcp,
+				      uint32_t offset, uint32_t length ) {
+	struct nvmetcp_r2t_pdu pdu;
+	struct nvmetcp_rx rx;
+	struct io_buffer *iobuf;
+
+	memset ( &pdu, 0, sizeof ( pdu ) );
+	pdu.hdr.type = NVMETCP_PDU_R2T;
+	pdu.hdr.hlen = sizeof ( pdu );
+	pdu.hdr.pdo = sizeof ( pdu );
+	pdu.hdr.plen = cpu_to_le32 ( sizeof ( pdu ) );
+	pdu.r2t_offset = cpu_to_le32 ( offset );
+	pdu.r2t_length = cpu_to_le32 ( length );
+
+	memset ( &rx, 0, sizeof ( rx ) );
+	rx.hdr_expect = sizeof ( struct nvmetcp_pdu_header );
+
+	iobuf = alloc_iob ( sizeof ( pdu ) );
+	ok ( iobuf != NULL );
+	if ( ! iobuf )
+		return -ENOMEM;
+	memcpy ( iob_put ( iobuf, sizeof ( pdu ) ), &pdu, sizeof ( pdu ) );
+	return nvmetcp_test_socket_deliver ( nvmetcp, iobuf, &rx, NULL );
+}
+
+/**
+ * Report an R2T range validation test
+ */
+static void nvmetcp_rx_r2t_bounds_test ( void ) {
+	struct nvmetcp_session nvmetcp;
+	struct nvmetcp_rx hdr_rx;
+	uint8_t buffer[4096];
+	int eproto;
+	int rc;
+
+	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
+	nvmetcp_rx_command_header ( &hdr_rx, 255, 255 );
+	eproto = nvmetcp_test_rx_header ( &nvmetcp, &hdr_rx );
+	ok ( eproto != 0 );
+	intf_init ( &nvmetcp.io_socket, &null_intf_desc, NULL );
+	INIT_LIST_HEAD ( &nvmetcp.process.list );
+	nvmetcp.block_data = &nvmetcp.data;
+	nvmetcp.block_writing = 1;
+	nvmetcp.block_buffer = buffer;
+	nvmetcp.block_len = sizeof ( buffer );
+
+	/* The range end wraps in 32 bits: rejected before any send */
+	rc = nvmetcp_test_r2t_deliver ( &nvmetcp, 1, 0xffffffffU );
+	ok ( rc == eproto );
+	ok ( nvmetcp.tx_in_flight == 0 );
+
+	/* Zero-length write: the same wrapped range is rejected */
+	nvmetcp.block_len = 0;
+	rc = nvmetcp_test_r2t_deliver ( &nvmetcp, 1, 0xffffffffU );
+	ok ( rc == eproto );
+	ok ( nvmetcp.tx_in_flight == 0 );
+	nvmetcp.block_len = sizeof ( buffer );
+
+	/* Offset past the end of the write buffer */
+	rc = nvmetcp_test_r2t_deliver ( &nvmetcp, sizeof ( buffer ) + 1, 0 );
+	ok ( rc == eproto );
+	ok ( nvmetcp.tx_in_flight == 0 );
+
+	/* Length past the end of the write buffer */
+	rc = nvmetcp_test_r2t_deliver ( &nvmetcp, 0, sizeof ( buffer ) + 1 );
+	ok ( rc == eproto );
+	ok ( nvmetcp.tx_in_flight == 0 );
+
+	/* No write command in flight */
+	nvmetcp.block_data = NULL;
+	rc = nvmetcp_test_r2t_deliver ( &nvmetcp, 0, sizeof ( buffer ) );
+	ok ( rc == eproto );
+	ok ( nvmetcp.tx_in_flight == 0 );
+
+	/* Full-buffer range with a write in flight is accepted */
+	nvmetcp.block_data = &nvmetcp.data;
+	rc = nvmetcp_test_r2t_deliver ( &nvmetcp, 0, sizeof ( buffer ) );
+	ok ( rc == 0 );
+	ok ( nvmetcp.tx_in_flight == 1 );
+}
+
+/**
  * Report an NVMe/TCP self-test result
  */
 static void nvmetcp_test_exec ( void ) {
@@ -475,6 +564,9 @@ static void nvmetcp_test_exec ( void ) {
 	/* Command PDU header validation and receive bounds */
 	nvmetcp_rx_command_hlen_test ();
 	nvmetcp_rx_command_deliver_test ();
+
+	/* R2T range validation and in-flight write gating */
+	nvmetcp_rx_r2t_bounds_test ();
 
 	/* Authentication state machine */
 	nvmetcp_auth_try_complete_test ();

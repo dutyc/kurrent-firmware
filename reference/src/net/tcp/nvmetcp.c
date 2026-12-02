@@ -407,8 +407,21 @@ static int nvmetcp_tx_h2cdata ( struct nvmetcp_session *nvmetcp,
 	uint32_t offset = le32_to_cpu ( r2t->r2t_offset );
 	uint32_t length = le32_to_cpu ( r2t->r2t_length );
 
-	/* Sanity check */
-	if ( ( offset + length ) > nvmetcp->block_len ) {
+	/* An R2T is only valid while a write command is in flight */
+	if ( ( ! nvmetcp->block_data ) || ( ! nvmetcp->block_writing ) ||
+	     ( ! nvmetcp->block_buffer ) ) {
+		DBGC ( nvmetcp, "R2T without write in progress "
+		       "(offset %d length %d)\n", offset, length );
+		return -EPROTO;
+	}
+
+	/* Sanity check, without allowing the range end to wrap */
+	if ( offset > nvmetcp->block_len ) {
+		DBGC ( nvmetcp, "R2T out of range (offset %d length %d)\n",
+		       offset, length );
+		return -EPROTO;
+	}
+	if ( length > ( nvmetcp->block_len - offset ) ) {
 		DBGC ( nvmetcp, "R2T out of range (offset %d length %d)\n",
 		       offset, length );
 		return -EPROTO;
