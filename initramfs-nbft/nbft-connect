@@ -259,17 +259,18 @@ nbct_connect() {
             tls=1
         fi
 
-        # All fields are simple ASCII (hex secret, NQN, IP), so quoting
-        # and eval are safe; the values carry no shell metacharacters.
-        local cmd="${NVME} connect -t tcp -a '${traddr}' -s '${trsvcid}' -n '${nqn}'"
-        [ -n "$hostnqn" ] && cmd="${cmd} -q '${hostnqn}'"
-        [ -n "$HOSTID" ] && cmd="${cmd} --hostid '${HOSTID}'"
-        [ "$tls" -eq 1 ] && cmd="${cmd} --tls"
+        # Build the argv directly: fields never pass through the shell
+        # parser, so quotes and other metacharacters stay literal.
+        set -- "$NVME" connect -t tcp -a "$traddr" -s "$trsvcid" -n "$nqn"
+        [ -n "$hostnqn" ] && set -- "$@" -q "$hostnqn"
+        [ -n "$HOSTID" ] && set -- "$@" --hostid "$HOSTID"
+        [ "$tls" -eq 1 ] && set -- "$@" --tls
+        log "running: $*"
         if [ "$tls" -eq 0 ] && [ -n "$secret" ]; then
-            cmd="${cmd} --dhchap-secret '${secret}'"
+            log "  --dhchap-secret <redacted>"
+            set -- "$@" --dhchap-secret "$secret"
         fi
-        log "running: $cmd"
-        if eval "$cmd"; then
+        if "$@"; then
             log "connected ${nqn} @ ${traddr}:${trsvcid}"
         else
             warn "connect failed for ${nqn} @ ${traddr}:${trsvcid} (rc=$?)"
