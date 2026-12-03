@@ -18,6 +18,7 @@
 #   BOOT_HTTPS_PORT=4443                   (default; 1-65535)
 #   CONTROLLER_IP=192.0.2.10               (IPv4 only; default: DHCP next-server)
 #   KURRENT_SB_TARGET=snponly              (snponly or ipxe; selects the UEFI build target)
+#   KURRENT_SB_NO_CONSOLE_SHELL=1          (also build a no-console-shell variant)
 #   KURRENT_SB_SRC_DIR, KURRENT_SB_OUT_DIR, UPSTREAM_URL, UPSTREAM_COMMIT, JOBS
 #   KURRENT_SB_ALLOW_CUSTOM_OUT=1          (required to rm -rf OUT_DIR outside dist/)
 #
@@ -33,6 +34,8 @@
 #         manifest.json, SHA256SUMS.
 #   Default target snponly produces dist/secureboot/snponly-sb.efi;
 #   KURRENT_SB_TARGET=ipxe produces the all-drivers first-hop variant.
+#   KURRENT_SB_NO_CONSOLE_SHELL=1 additionally produces
+#   <target>-sb-noshell.efi with the same layout.
 
 set -euo pipefail
 
@@ -47,6 +50,7 @@ CONTROLLER_IP="${CONTROLLER_IP:-}"
 SB_TARGET="${KURRENT_SB_TARGET:-snponly}"
 SB_MS_UEFI_CA_CERT="${SB_MS_UEFI_CA_CERT:-${FERRY_ROOT}/build/certs/MicrosoftUEFI-CA-2011.pem}"
 SB_OWNER_GUID="${SB_OWNER_GUID:-a0baa8a3-041d-48a8-bc87-c36d121b5e3d}"
+SB_NO_CONSOLE_SHELL="${KURRENT_SB_NO_CONSOLE_SHELL:-0}"
 
 log() { echo -e "\033[1;32m[secureboot]\033[0m $*"; }
 die() { echo -e "\033[1;31m[secureboot] ERROR: $*" >&2; exit 1; }
@@ -63,6 +67,10 @@ command -v realpath >/dev/null || die "缺少 realpath（coreutils）"
 case "$SB_TARGET" in
   snponly|ipxe) ;;
   *) die "KURRENT_SB_TARGET must be snponly or ipxe" ;;
+esac
+case "$SB_NO_CONSOLE_SHELL" in
+  0|1) ;;
+  *) die "KURRENT_SB_NO_CONSOLE_SHELL must be 0 or 1" ;;
 esac
 
 [[ -n "${SB_KEY:-}" && -f "${SB_KEY}" ]] || die "SB_KEY missing or not a file"
@@ -163,10 +171,32 @@ render_embed() {
   local dst="$SRC_DIR/src/embed/secureboot"
   mkdir -p "$dst"
   cp "$src/auto.ipxe" "$dst/auto.ipxe"
+  cp "$src/auto-noshell.ipxe" "$dst/auto-noshell.ipxe"
   sed -e "s|@BOOT_HTTPS_PORT@|$BOOT_HTTPS_PORT|g" \
       -e "s|@CONTROLLER_EXPR@|$CONTROLLER_EXPR|g" \
       "$src/sb-boot.ipxe.cfg" > "$dst/sb-boot.ipxe.cfg"
   cp "$src/sb-menu.ipxe" "$dst/sb-menu.ipxe"
+  cp "$src/sb-menu-noshell.ipxe" "$dst/sb-menu-noshell.ipxe"
+}
+
+# Generate the local override used by the no-console-shell variant: remove the
+# shell command and disable the Ctrl-B banner.
+install_noshell_config() {
+  local dir="$SRC_DIR/src/config/local/noshell"
+  mkdir -p "$dir"
+  cat > "$dir/general.h" <<'EOF'
+#ifndef CONFIG_LOCAL_NOSHELL_GENERAL_H
+#define CONFIG_LOCAL_NOSHELL_GENERAL_H
+
+#undef SHELL_CMD
+#undef BANNER_TIMEOUT
+#define BANNER_TIMEOUT 0
+#undef ROM_BANNER_TIMEOUT
+#define ROM_BANNER_TIMEOUT 0
+
+#endif /* CONFIG_LOCAL_NOSHELL_GENERAL_H */
+EOF
+  log "生成无 shell 配置: src/config/local/noshell/general.h"
 }
 
 render_sbenroll() {
@@ -183,24 +213,40 @@ render_sbenroll() {
     --owner-guid "$SB_OWNER_GUID" --output "$header"
 }
 
-build_and_sign() {
+build_variant() {
+  local artifact="$1"
+  local config_arg="$2"
+  local embed="$3"
   local target="bin-x86_64-efi/${SB_TARGET}.efi"
-  local embed="embed/secureboot/auto.ipxe,embed/secureboot/sb-boot.ipxe.cfg,embed/secureboot/sb-menu.ipxe"
-  log "构建 $target（EMBED 多脚本 + TRUST/CERT=boot CA）"
+
+  log "构建 $target -> $artifact（EMBED 多脚本 + TRUST/CERT=boot CA）"
   rm -f "$SRC_DIR/src/$target"
   # TRUST pins the CA fingerprint; CERT embeds the CA certificate so the chain
   # can be built even though TLS servers normally omit the root certificate.
   ( cd "$SRC_DIR/src" && make "$target" EMBED="$embed" \
-      TRUST="$BOOT_CA_CERT" CERT="$BOOT_CA_CERT" -j"$JOBS" )
+      TRUST="$BOOT_CA_CERT" CERT="$BOOT_CA_CERT" $config_arg -j"$JOBS" )
+
+  local unsigned="$SRC_DIR/src/$target"
+  local signed="$OUT_DIR/$artifact"
+  sbsign --key "$SB_KEY" --cert "$SB_CERT" --output "$signed" "$unsigned"
+  sbverify --cert "$SB_CERT" "$signed"
+  cp "$signed" "$OUT_DIR/pxe-uefi/$artifact"
+  cp "$signed" "$OUT_DIR/direct-uefi/$artifact"
+}
+
+build_and_sign() {
+  local embed="embed/secureboot/auto.ipxe,embed/secureboot/sb-boot.ipxe.cfg,embed/secureboot/sb-menu.ipxe"
 
   rm -rf "$OUT_DIR"
   mkdir -p "$OUT_DIR/pxe-uefi" "$OUT_DIR/direct-uefi"
-  local unsigned="$SRC_DIR/src/$target"
-  local signed="$OUT_DIR/${SB_TARGET}-sb.efi"
-  sbsign --key "$SB_KEY" --cert "$SB_CERT" --output "$signed" "$unsigned"
-  sbverify --cert "$SB_CERT" "$signed"
-  cp "$signed" "$OUT_DIR/pxe-uefi/${SB_TARGET}-sb.efi"
-  cp "$signed" "$OUT_DIR/direct-uefi/${SB_TARGET}-sb.efi"
+  build_variant "${SB_TARGET}-sb.efi" "" "$embed"
+
+  if [[ "$SB_NO_CONSOLE_SHELL" == "1" ]]; then
+    local noshell_embed="embed/secureboot/auto-noshell.ipxe,embed/secureboot/sb-boot.ipxe.cfg,embed/secureboot/sb-menu-noshell.ipxe"
+    install_noshell_config
+    build_variant "${SB_TARGET}-sb-noshell.efi" "CONFIG=noshell" \
+      "$noshell_embed"
+  fi
 }
 
 write_manifest() {
@@ -209,10 +255,18 @@ write_manifest() {
   ca_fp="$(openssl x509 -in "$BOOT_CA_CERT" -noout -fingerprint -sha256 | sed 's/^.*=//' | tr -d ':')"
   artifact_sha="$(sha256sum "$OUT_DIR/${SB_TARGET}-sb.efi" | awk '{print $1}')"
   size="$(stat -c '%s' "$OUT_DIR/${SB_TARGET}-sb.efi")"
+  local noshell_artifact="" noshell_sha="" noshell_size=""
+  if [[ "$SB_NO_CONSOLE_SHELL" == "1" ]]; then
+    noshell_artifact="${SB_TARGET}-sb-noshell.efi"
+    noshell_sha="$(sha256sum "$OUT_DIR/$noshell_artifact" | awk '{print $1}')"
+    noshell_size="$(stat -c '%s' "$OUT_DIR/$noshell_artifact")"
+  fi
   python3 - "$OUT_DIR" "$UPSTREAM_COMMIT" "$BOOT_HTTPS_PORT" "$CONTROLLER_DESC" \
-    "$signer" "$ca_fp" "$artifact_sha" "$size" "${SB_TARGET}-sb.efi" <<'PY'
+    "$signer" "$ca_fp" "$artifact_sha" "$size" "${SB_TARGET}-sb.efi" \
+    "$noshell_artifact" "$noshell_sha" "$noshell_size" <<'PY'
 import datetime, json, os, sys
-(out, upstream, port, controller, signer, ca_fp, artifact_sha, size, artifact) = sys.argv[1:]
+(out, upstream, port, controller, signer, ca_fp, artifact_sha, size, artifact,
+ noshell_artifact, noshell_sha, noshell_size) = sys.argv[1:]
 doc = {
     "profile": "secureboot",
     "upstream_commit": upstream,
@@ -226,6 +280,10 @@ doc = {
     "built_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     "tofu": False,
 }
+if noshell_artifact:
+    doc["noshell_artifact"] = noshell_artifact
+    doc["noshell_artifact_sha256"] = noshell_sha
+    doc["noshell_artifact_size"] = int(noshell_size)
 with open(os.path.join(out, "manifest.json"), "w", encoding="utf-8") as fh:
     json.dump(doc, fh, indent=2, sort_keys=True)
     fh.write("\n")

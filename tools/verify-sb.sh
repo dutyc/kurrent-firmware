@@ -41,14 +41,16 @@ fi
 
 # Any .efi that is not a signed profile artifact means an unsigned build was
 # mixed into the output directory.
-UNSIGNED="$(find "$DIR" -type f -name '*.efi' ! -name '*-sb.efi' | sort)"
+UNSIGNED="$(find "$DIR" -type f -name '*.efi' \
+  ! -name '*-sb.efi' ! -name '*-sb-noshell.efi' | sort)"
 if [[ -n "$UNSIGNED" ]]; then
   echo "verify-sb: unsigned EFI artifact(s) in $DIR:" >&2
   echo "$UNSIGNED" >&2
   exit 1
 fi
 
-mapfile -t EFIS < <(find "$DIR" -type f -name '*-sb.efi' | sort)
+mapfile -t EFIS < <(find "$DIR" -type f \
+  \( -name '*-sb.efi' -o -name '*-sb-noshell.efi' \) | sort)
 [[ ${#EFIS[@]} -gt 0 ]] || { echo "verify-sb: no signed EFI artifacts in $DIR" >&2; exit 1; }
 
 for efi in "${EFIS[@]}"; do
@@ -134,6 +136,24 @@ if manifest["signer"] != expected_signer:
 
 if manifest["tofu"] is not False:
     fail(f"tofu must be false, manifest has {manifest['tofu']!r}")
+
+if "noshell_artifact" in manifest:
+    noshell = manifest["noshell_artifact"]
+    if not isinstance(noshell, str) or os.path.basename(noshell) != noshell:
+        fail("manifest noshell_artifact must be a plain file name")
+    if not noshell.endswith("-sb-noshell.efi"):
+        fail(f"manifest noshell_artifact {noshell!r} is not a *-sb-noshell.efi")
+    noshell_path = os.path.join(directory, noshell)
+    if not os.path.isfile(noshell_path):
+        fail(f"manifest noshell_artifact missing: {noshell}")
+    digest = hashlib.sha256()
+    with open(noshell_path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    if manifest.get("noshell_artifact_sha256") != digest.hexdigest():
+        fail("noshell_artifact_sha256 mismatch")
+    if manifest.get("noshell_artifact_size") != os.path.getsize(noshell_path):
+        fail("noshell_artifact_size mismatch")
 
 if expected_ca_fp:
     if "boot_ca_sha256" not in manifest:

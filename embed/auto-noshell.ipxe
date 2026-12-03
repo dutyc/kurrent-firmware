@@ -1,0 +1,28 @@
+#!ipxe
+
+# 自动网络引导脚本（EMBED，无控制台 shell 变体）
+#
+# 与 auto.ipxe 的差异仅在失败路径：不进入 iPXE shell，而是直接重启。
+#
+# 用法：
+#   UEFI:  GRUB2  chainloader /EFI/ipxe/ipxe-noshell.efi
+#          （或 UEFI 固件直接引导该镜像）
+#
+# 引导链：DHCP -> tftp://${next-server}/boot.ipxe
+#         -> boot.ipxe.cfg（变量 + 控制面 /boot-vars）
+#         -> menu.ipxe -> sanboot
+
+# 获取网络配置（next-server 由 DHCP 提供，同机部署时即控制面 IP）
+dhcp || goto failed
+
+# 进入第一代引导链
+chain --autofree tftp://${next-server}/boot.ipxe || goto failed
+
+# 引导链正常返回（如菜单选择 exit）时退出
+exit
+
+:failed
+echo
+echo *** Network boot failed: rebooting ***
+echo
+reboot
