@@ -6,6 +6,8 @@
 #
 # 用法：
 #   ./build/build.sh                 # 默认配置完整构建
+#   ./build/build.sh --no-console-shell      # 同时构建无控制台 shell 变体
+#   NO_CONSOLE_SHELL=1 ./build/build.sh      # 同上（环境变量形式）
 #   UPSTREAM_COMMIT=<sha> ./build/build.sh   # 指定上游基线
 #   JOBS=8 ./build/build.sh          # 指定并行度
 #
@@ -37,8 +39,39 @@ BUILD_TARGETS=(
   "direct-uefi/snponly.efi|bin-x86_64-efi/snponly.efi|EMBED=embed/auto.ipxe"
 )
 
+# 无控制台 shell 变体：CONFIG=noshell 选择 config/local/noshell/general.h，
+# 内嵌脚本改用失败即重启的变体，产物名加 -noshell 后缀。
+BUILD_TARGETS_NOSHELL=(
+  "pxe-uefi/ipxe-noshell.efi|bin-x86_64-efi/ipxe.efi|CONFIG=noshell"
+  "pxe-uefi/ipxe-debug-noshell.efi|bin-x86_64-efi/ipxe-debug.efi|DEBUG=realtek:3 CONFIG=noshell"
+  "pxe-uefi/snponly-noshell.efi|bin-x86_64-efi/snponly.efi|CONFIG=noshell"
+  "pxe-uefi/snponly-debug-noshell.efi|bin-x86_64-efi/snponly-debug.efi|DEBUG=realtek:3 CONFIG=noshell"
+  "direct-uefi/ipxe-noshell.efi|bin-x86_64-efi/ipxe.efi|EMBED=embed/auto-noshell.ipxe CONFIG=noshell"
+  "direct-uefi/ipxe-debug-noshell.efi|bin-x86_64-efi/ipxe-debug.efi|EMBED=embed/auto-noshell.ipxe DEBUG=realtek:3 CONFIG=noshell"
+  "direct-uefi/snponly-noshell.efi|bin-x86_64-efi/snponly.efi|EMBED=embed/auto-noshell.ipxe CONFIG=noshell"
+)
+
+NO_CONSOLE_SHELL="${NO_CONSOLE_SHELL:-0}"
+
 log() { echo -e "\033[1;32m[kurrent-firmware]\033[0m $*"; }
 die() { echo -e "\033[1;31m[kurrent-firmware]\033[0m ERROR: $*" >&2; exit 1; }
+
+usage() {
+  echo "usage: $0 [--no-console-shell]"
+}
+
+while (( $# )); do
+  case "$1" in
+    --no-console-shell) NO_CONSOLE_SHELL=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; die "unknown argument: $1" ;;
+  esac
+  shift
+done
+case "$NO_CONSOLE_SHELL" in
+  0|1) ;;
+  *) die "NO_CONSOLE_SHELL must be 0 or 1" ;;
+esac
 
 command -v git  >/dev/null || die "缺少 git"
 command -v make >/dev/null || die "缺少 make"
@@ -87,18 +120,39 @@ apply_patches() {
     git -C "${SRC_DIR}" apply "${patch}"
   done
 
-  log "安装嵌入脚本: embed/auto.ipxe"
+  log "安装嵌入脚本: embed/auto.ipxe, embed/auto-noshell.ipxe"
   mkdir -p "${SRC_DIR}/src/embed"
   cp "${FERRY_ROOT}/embed/auto.ipxe" "${SRC_DIR}/src/embed/auto.ipxe"
+  cp "${FERRY_ROOT}/embed/auto-noshell.ipxe" \
+     "${SRC_DIR}/src/embed/auto-noshell.ipxe"
+}
+
+# 生成无控制台 shell 的本地配置覆盖：去掉 shell 命令，并把启动横幅超时
+# 置零，使 Ctrl-B 不再进入交互命令行。
+install_noshell_config() {
+  local dir="${SRC_DIR}/src/config/local/noshell"
+  mkdir -p "${dir}"
+  cat > "${dir}/general.h" <<'EOF'
+#ifndef CONFIG_LOCAL_NOSHELL_GENERAL_H
+#define CONFIG_LOCAL_NOSHELL_GENERAL_H
+
+#undef SHELL_CMD
+#undef BANNER_TIMEOUT
+#define BANNER_TIMEOUT 0
+#undef ROM_BANNER_TIMEOUT
+#define ROM_BANNER_TIMEOUT 0
+
+#endif /* CONFIG_LOCAL_NOSHELL_GENERAL_H */
+EOF
+  log "生成无 shell 配置: src/config/local/noshell/general.h"
 }
 
 # ------------------------------------------------------------------ 3. 构建
-build_all() {
+build_list() {
+  local -n entries="$1"
   local entry name target params
-  rm -rf "${OUT_DIR}"
-  mkdir -p "${OUT_DIR}"
 
-  for entry in "${BUILD_TARGETS[@]}"; do
+  for entry in "${entries[@]}"; do
     IFS='|' read -r name target params <<< "${entry}"
     log "构建 ${name}  (make ${target} ${params})"
     # 强制重建：同目标多参数构建时 make 不会因命令行变量变化而重建
@@ -107,6 +161,17 @@ build_all() {
     mkdir -p "${OUT_DIR}/$(dirname "${name}")"
     cp "${SRC_DIR}/src/${target}" "${OUT_DIR}/${name}"
   done
+}
+
+build_all() {
+  rm -rf "${OUT_DIR}"
+  mkdir -p "${OUT_DIR}"
+
+  build_list BUILD_TARGETS
+  if [[ "${NO_CONSOLE_SHELL}" == "1" ]]; then
+    install_noshell_config
+    build_list BUILD_TARGETS_NOSHELL
+  fi
 }
 
 # ---------------------------------------------------------------- 4. 校验

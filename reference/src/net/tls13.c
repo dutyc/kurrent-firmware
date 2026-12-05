@@ -397,6 +397,8 @@ static int tls13_psk_server_hello ( struct tls13_psk *tls, const void *msg,
 		return -EINVAL;
 	if ( ! hello.has_psk )
 		return -EINVAL;
+	if ( hello.selected_identity != 0 )
+		return -EPROTO;
 
 	/* Append to the transcript, then perform the key exchange */
 	if ( ( rc = tls13_handshake_update ( &tls->hs, msg, len ) ) != 0 )
@@ -768,6 +770,21 @@ static struct interface_descriptor tls13_psk_cipherstream_desc =
 	INTF_DESC ( struct tls13_psk, cipherstream, tls13_psk_cipherstream_ops );
 
 /**
+ * Wipe sensitive data
+ *
+ * @v data		Data to wipe
+ * @v len		Length of data
+ */
+static void tls13_psk_wipe ( void *data, size_t len ) {
+
+	if ( ! data || ! len )
+		return;
+	memset ( data, 0, len );
+	/* Prevent the compiler from discarding the store */
+	__asm__ __volatile__ ( "" : : "r" ( data ) : "memory" );
+}
+
+/**
  * Free TLS 1.3 PSK connection
  *
  * @v refcnt		Reference count
@@ -778,6 +795,23 @@ static void tls13_psk_free ( struct refcnt *refcnt ) {
 
 	if ( tls->tx_iobuf )
 		free_iob ( tls->tx_iobuf );
+
+	/* Wipe all key material before releasing the structure */
+	tls13_psk_wipe ( tls->psk, tls->psk_len );
+	tls13_psk_wipe ( tls->hs.early, sizeof ( tls->hs.early ) );
+	tls13_psk_wipe ( tls->hs.handshake, sizeof ( tls->hs.handshake ) );
+	tls13_psk_wipe ( tls->hs.master, sizeof ( tls->hs.master ) );
+	tls13_psk_wipe ( tls->hs.key.private_key,
+			 sizeof ( tls->hs.key.private_key ) );
+	tls13_psk_wipe ( tls->client_hs, sizeof ( tls->client_hs ) );
+	tls13_psk_wipe ( tls->server_hs, sizeof ( tls->server_hs ) );
+	tls13_psk_wipe ( tls->client_ap, sizeof ( tls->client_ap ) );
+	tls13_psk_wipe ( tls->server_ap, sizeof ( tls->server_ap ) );
+	tls13_psk_wipe ( tls->tx_key, sizeof ( tls->tx_key ) );
+	tls13_psk_wipe ( tls->tx_iv, sizeof ( tls->tx_iv ) );
+	tls13_psk_wipe ( tls->rx_key, sizeof ( tls->rx_key ) );
+	tls13_psk_wipe ( tls->rx_iv, sizeof ( tls->rx_iv ) );
+
 	free ( tls->psk );
 	free ( tls->identity );
 	free ( tls );

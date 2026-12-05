@@ -30,14 +30,16 @@ UEFI → iPXE nvmetcp（TLS 1.3 PSK）→ NVMe/TCP :4421 → nvmet target
 - **母盘定制矩阵**——Debian 12/13、Ubuntu 24.04/26.04、Fedora 44、AlmaLinux 10.2、openSUSE Leap 16.0 与 Arch Linux 的 SAN 母盘均完成冷启动验收：[发行版矩阵](docs/zh/distributions.md)。
 - **网卡与固件定制**——RTL8125/RTL8126 原生驱动、SNP 本地引导回退、设备身份密钥与 TOFU 指纹链路；十二个补丁，另有一个可选的 Secure Boot 叠加补丁：[构建与产物](docs/zh/build.md)。
 - **可选 Secure Boot 配置**——独立于默认 L1 固件构建的签名形态：内置引导脚本与固定引导 CA：[构建与产物](docs/zh/build.md)。
+- **可选无控制台 shell 构建**——`--no-console-shell` 产出不含 iPXE 命令行与 Ctrl-B 入口、失败即重启的 `-noshell` 镜像；默认构建保留 shell：[构建与产物](docs/zh/build.md)。
 
 ## 快速开始
 
 ```bash
-./build/build.sh    # 完整构建：拉取源码 -> 应用补丁 -> 构建 -> 归档
+./build/build.sh                     # 完整构建：拉取源码 -> 应用补丁 -> 构建 -> 归档
+./build/build.sh --no-console-shell  # 同时构建无控制台 shell 变体
 ```
 
-环境要求 Linux + `git` / `make` / `gcc`；产物输出至 `dist/`（7 种 UEFI 形态 + `SHA256SUMS`）。构建与部署步骤见文档站的[固件构建与部署](https://dutyc.github.io/kurrent/firmware/build-deploy.html)。
+环境要求 Linux + `git` / `make` / `gcc`；产物输出至 `dist/`（7 种 UEFI 形态 + `SHA256SUMS`；可选开关另增 7 个 `-noshell` 变体）。构建与部署步骤见文档站的[固件构建与部署](https://dutyc.github.io/kurrent/firmware/build-deploy.html)。
 
 ## 文档
 

@@ -397,6 +397,7 @@ static int tls13_conn_client_key_share ( const uint8_t *record, size_t len,
  * Construct the server flight (ServerHello, EncryptedExtensions, Finished)
  *
  * @v hs		Server handshake context (already keyed)
+ * @v selected_identity	Selected pre-shared key identity
  * @v server_hello	Buffer for the ServerHello handshake message
  * @v server_hello_len	Length of ServerHello, or 0 on error
  * @v record		Buffer for the encrypted records
@@ -405,6 +406,7 @@ static int tls13_conn_client_key_share ( const uint8_t *record, size_t len,
  * @ret rc		Return status code
  */
 static int tls13_conn_server_flight ( struct tls13_handshake *hs,
+				      uint8_t selected_identity,
 				      uint8_t *server_hello,
 				      size_t *server_hello_len,
 				      uint8_t *record, size_t *record_len ) {
@@ -460,10 +462,10 @@ static int tls13_conn_server_flight ( struct tls13_handshake *hs,
 	sh[n++] = 0x00; sh[n++] = 0x20;
 	memcpy ( &sh[n], hs->key.public_key, 32 ); n += 32;
 
-	/* pre_shared_key = { selected_identity = 0 } */
+	/* pre_shared_key = { selected_identity } */
 	sh[n++] = 0x00; sh[n++] = TLS_PRE_SHARED_KEY;
 	sh[n++] = 0x00; sh[n++] = 0x02;
-	sh[n++] = 0x00; sh[n++] = 0x00;
+	sh[n++] = 0x00; sh[n++] = selected_identity;
 
 	/* Fill in the extension and message lengths */
 	ext_len = ( n - ext_start );
@@ -636,7 +638,7 @@ static void tls13_conn_handshake_test ( void ) {
 	ok ( tls13_handshake_exchange ( &hs, client_key ) == 0 );
 
 	/* Construct and absorb the ServerHello */
-	ok ( tls13_conn_server_flight ( &hs, server_hello, &server_hello_len,
+	ok ( tls13_conn_server_flight ( &hs, 0, server_hello, &server_hello_len,
 					record, &record_len ) == 0 );
 	ok ( server_hello_len > 0 );
 	ok ( record_len > 0 );
@@ -680,12 +682,59 @@ static void tls13_conn_handshake_test ( void ) {
 }
 
 /**
+ * Report a selected-identity test for the connection layer
+ *
+ * The client offers a single pre-shared key identity, so a ServerHello
+ * that selects any other identity must abort the handshake.
+ */
+static void tls13_conn_selected_identity_test ( void ) {
+	struct tls13_handshake hs;
+	uint8_t client_key[32];
+	uint8_t server_hello[128];
+	uint8_t record[256];
+	uint8_t psk[TLS13_CONN_PSK_LEN];
+	size_t server_hello_len;
+	size_t record_len;
+	size_t msg_len;
+
+	tls13_conn_reset();
+	memset ( psk, 0x5a, sizeof ( psk ) );
+
+	/* Establish the connection and capture its ClientHello */
+	ok ( tls13_conn_create() == 0 );
+	ok ( tls13_conn_client_key_share ( mock.first, mock.first_len,
+					   client_key ) == 0 );
+	msg_len = ( ( ( size_t ) mock.first[3] << 8 ) | mock.first[4] );
+	tls13_handshake_init ( &hs, &sha256_algorithm, psk, sizeof ( psk ),
+			       "res binder" );
+	ok ( tls13_handshake_update ( &hs, &mock.first[5], msg_len ) == 0 );
+	ok ( tls13_generate_key ( &hs.key ) == 0 );
+	ok ( tls13_handshake_exchange ( &hs, client_key ) == 0 );
+
+	/* Construct a ServerHello that selects a different identity */
+	ok ( tls13_conn_server_flight ( &hs, 1, server_hello,
+					&server_hello_len, record,
+					&record_len ) == 0 );
+	ok ( server_hello_len > 0 );
+
+	/* The client must abort the handshake */
+	ok ( tls13_conn_deliver_handshake ( server_hello, server_hello_len )
+	     == 0 );
+	ok ( consumer.close_rc != 0 );
+	ok ( mock.close_rc != 0 );
+	ok ( mock.records == 1 );
+
+	tls13_conn_done();
+}
+
+/**
  * Report all TLS 1.3 connection self-tests
  */
 static void tls13_conn_test_exec ( void ) {
 
 	tls13_conn_window_test();
 	tls13_conn_handshake_test();
+	tls13_conn_selected_identity_test();
 }
 
 /** TLS 1.3 connection self-test */

@@ -22,6 +22,23 @@ checksum list.
 `dist/SHA256SUMS` lists the SHA-256 checksums; verify with
 `sha256sum -c SHA256SUMS` inside `dist/`.
 
+## No-console-shell builds
+
+`build/build.sh --no-console-shell` (equivalent to `NO_CONSOLE_SHELL=1`)
+additionally builds seven `-noshell` artifacts in the same directories, and
+writes all fourteen artifacts to `dist/SHA256SUMS`. Without the option the
+build and the seven default paths above are unchanged.
+
+The variant removes the `shell` command and disables the Ctrl-B banner, and it
+embeds `embed/auto-noshell.ipxe` in the local-boot images. The embedded
+local-boot and Secure Boot scripts reboot on network or menu failure instead of
+dropping to a command line. This is a hardening option for machines whose
+physical console is exposed; the default build retains the shell for debugging.
+
+Names follow the default set with `-noshell` before the extension, for example
+`dist/pxe-uefi/ipxe-noshell.efi`, `dist/pxe-uefi/snponly-debug-noshell.efi`
+and `dist/direct-uefi/snponly-noshell.efi`.
+
 To see `nvmetcp` driver logs, rebuild with `DEBUG=nvmetcp:3`; the authentication
 module is a separate source file, so use `DEBUG=nvmetcp,nvmetcp_auth:3`.
 
@@ -40,6 +57,7 @@ does not replace the seven artifacts above and never applies anything from
 | `BOOT_HTTPS_PORT` | Boot endpoint port baked into the image (default 4443) |
 | `CONTROLLER_IP` | Fixed controller IPv4 address; default is DHCP `next-server` |
 | `KURRENT_SB_TARGET` | `snponly` (default) or `ipxe` (all-drivers first hop) |
+| `KURRENT_SB_NO_CONSOLE_SHELL` | `1` adds a signed `<target>-sb-noshell.efi` variant |
 | `KURRENT_SB_OUT_DIR` | Output directory; default `dist/secureboot` |
 
 The build applies the `patches/secureboot/0001-no-tofu.patch` overlay so that a
@@ -55,10 +73,12 @@ dist/secureboot/
   SHA256SUMS
 ```
 
-`KURRENT_SB_TARGET=ipxe` produces `ipxe-sb.efi` with the same layout. The two
+`KURRENT_SB_TARGET=ipxe` produces `ipxe-sb.efi` with the same layout. Setting
+`KURRENT_SB_NO_CONSOLE_SHELL=1` adds `<target>-sb-noshell.efi` and its two
+directory copies; the manifest records its name, size and SHA-256. The two
 directory copies are byte-identical to the root artifact. `tools/verify-sb.sh`
-checks the signatures, the checksum list, the manifest and that no key or PEM
-file ended up in the output.
+checks the signatures, the checksum list, the manifest (including the optional
+no-shell fields) and that no key or PEM file ended up in the output.
 
 The signed image boots in Setup Mode (or with Secure Boot off), and when a
 registration window is open it runs `sbenroll` to install PK/KEK/db and reboot

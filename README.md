@@ -30,14 +30,16 @@ Protocol design, message formats and wire details: [nvmeof-research.md](docs/zh/
 - **Golden image matrix** — SAN golden images for Debian 12/13, Ubuntu 24.04/26.04, Fedora 44, AlmaLinux 10.2, openSUSE Leap 16.0 and Arch Linux have all passed cold-boot acceptance: [distribution matrix](docs/en/distributions.md).
 - **NIC & firmware customizations** — native RTL8125/RTL8126 drivers, SNP local-boot fallback, device identity keys and TOFU fingerprinting; twelve patches plus an optional Secure Boot overlay: [build and artifacts](docs/en/build.md).
 - **Optional Secure Boot profile** — signed firmware with embedded boot scripts and a pinned boot CA, built separately from the default L1 firmware: [build and artifacts](docs/en/build.md).
+- **Optional no-console-shell build** — `--no-console-shell` produces `-noshell` images without the iPXE command line or Ctrl-B entry, and with reboot-on-failure scripts; the default build keeps the shell: [build and artifacts](docs/en/build.md).
 
 ## Quick Start
 
 ```bash
-./build/build.sh    # Full build: fetch source -> apply patches -> build -> archive
+./build/build.sh                     # Full build: fetch source -> apply patches -> build -> archive
+./build/build.sh --no-console-shell  # Also build the no-console-shell variants
 ```
 
-Requirements: Linux with `git` / `make` / `gcc`. Artifacts are written to `dist/` (7 UEFI form factors + `SHA256SUMS`). See [Firmware Build and Deployment](https://dutyc.github.io/kurrent/en/firmware/build-deploy.html) for the build and deployment flow.
+Requirements: Linux with `git` / `make` / `gcc`. Artifacts are written to `dist/` (7 UEFI form factors + `SHA256SUMS`; the optional flag adds 7 `-noshell` variants). See [Firmware Build and Deployment](https://dutyc.github.io/kurrent/en/firmware/build-deploy.html) for the build and deployment flow.
 
 ## Documentation
 
