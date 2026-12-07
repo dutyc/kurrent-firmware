@@ -49,8 +49,14 @@ ak_public, ak_name, ak_type, sb
 ### `GET /boot-vars`
 
 ```
-mac, hostname, nonce, quote, quote_sig
+mac, hostname, nonce, attestation
 ```
+
+`attestation` 是 URL 编码的 v2 证明信封 JSON，字段为 `version`（固定 `2`）、
+`ak.type` / `ak.public`、`signature.alg` / `signature.value`、`quote` 与
+`pcr.bank` / `pcr.selection`。`pcr.bank` 固定 `sha256`，`pcr.selection` 固定
+`[0,2,4,7]`；`signature.alg` 由 `ak.type` 决定：`ecc_p256` 对应
+`ecdsa-sha256-p256`，`rsa2048` 对应 `rsassa-pkcs1v15-sha256-2048`。
 
 识别链为 `mac → 设备台账 → 绑定 worker`；`hostname` 仅作回退查找，不作为数据面
 身份。凭据变量只在所发 nonce 的 TPM quote 验签通过后下发；未验签时只返回菜单

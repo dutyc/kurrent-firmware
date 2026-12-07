@@ -53,8 +53,14 @@ the TPM attestation key identity and `sb` is the EFI Secure Boot state (`1`/`0`)
 ### `GET /boot-vars`
 
 ```
-mac, hostname, nonce, quote, quote_sig
+mac, hostname, nonce, attestation
 ```
+
+`attestation` is the URL-encoded v2 envelope JSON: `version` (always `2`),
+`ak.type` / `ak.public`, `signature.alg` / `signature.value`, `quote`, and
+`pcr.bank` / `pcr.selection`. `pcr.bank` is `sha256` and `pcr.selection` is
+`[0,2,4,7]`; `signature.alg` follows `ak.type`: `ecc_p256` maps to
+`ecdsa-sha256-p256`, `rsa2048` maps to `rsassa-pkcs1v15-sha256-2048`.
 
 Identification is `mac → device ledger → bound worker`; `hostname` is only a
 lookup fallback, never the identity for the data plane. The credential
