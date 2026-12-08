@@ -3,10 +3,16 @@
 
 The tracked golden/<distro>/golden-image-setup-*.sh files are templates whose
 EMBED_B64_* variables are empty. This tool fills them from the repository
-sources and the GRUB EFI image in dist/grub, writing the runnable scripts to
---out (default dist/golden). The tracked files are never modified.
+sources, the pinned GRUB EFI image in dist/grub, and the verified Secure Boot
+components in dist/sb (built by golden/shared/build-sb-components.sh), writing
+the runnable scripts to --out (default dist/golden). The tracked files are
+never modified.
 
-Usage: python3 golden/shared/embed-components.py [--out DIR] [--efi FILE]
+Distributions in SB_DISTROS embed their official shim and GRUB images and use
+the Secure Boot ESP chain. Arch has no SB component set yet and keeps the
+generic GRUB image.
+
+Usage: python3 golden/shared/embed-components.py [--out DIR] [--efi FILE] [--sb-dir DIR]
 """
 import argparse
 import base64
@@ -17,6 +23,16 @@ import sys
 repo = pathlib.Path(__file__).resolve().parent.parent.parent
 setups = sorted(repo.glob("golden/*/golden-image-setup-*.sh"))
 comp = repo / "initramfs-nbft"
+
+SB_DISTROS = {
+    "almalinux10",
+    "debian12",
+    "debian13",
+    "opensuse-leap16",
+    "ubuntu2604",
+    "ubuntu2404",
+    "fedora44",
+}
 
 items = {
     "EMBED_B64_CONNECT": comp / "nbft-connect",
@@ -34,6 +50,16 @@ optional = {
 }
 
 
+def fill(text, var, src, optional_var=False):
+    if not src.is_file():
+        sys.exit(f"ERROR: source missing: {src}")
+    b64 = base64.b64encode(src.read_bytes()).decode()
+    text, n = re.subn(rf"^{var}='[^']*'", f"{var}='{b64}'", text, count=1, flags=re.M)
+    if n != 1 and not optional_var:
+        sys.exit(f"ERROR: placeholder {var} not found")
+    return text
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=pathlib.Path, default=repo / "dist" / "golden")
@@ -42,32 +68,38 @@ def main():
         type=pathlib.Path,
         default=repo / "dist" / "grub" / "BOOTX64-2.14-generic.EFI",
     )
+    parser.add_argument(
+        "--sb-dir",
+        type=pathlib.Path,
+        default=repo / "dist" / "sb",
+    )
     args = parser.parse_args()
 
+    if not setups:
+        sys.exit("ERROR: no golden/*/golden-image-setup-*.sh templates")
+
     efi = args.efi
-    if not efi.is_file():
+    if not efi.is_file() and any(p.parent.name not in SB_DISTROS for p in setups):
         sys.exit(
             f"ERROR: GRUB EFI missing: {efi} "
             "(run golden/shared/build-grub-efi.sh)"
         )
-    if not setups:
-        sys.exit("ERROR: no golden/*/golden-image-setup-*.sh templates")
 
-    payloads = {**items, "EMBED_B64_BOOTX64": efi, **optional}
     args.out.mkdir(parents=True, exist_ok=True)
-
     for setup in setups:
+        distro = setup.parent.name
         text = setup.read_text()
-        for var, path in payloads.items():
-            if not path.is_file():
-                sys.exit(f"ERROR: source missing: {path}")
-            b64 = base64.b64encode(path.read_bytes()).decode()
-            text, n = re.subn(
-                rf"^{var}='[^']*'", f"{var}='{b64}'", text, count=1, flags=re.M
-            )
-            if n != 1 and var not in optional:
-                sys.exit(f"ERROR: {setup.name} placeholder {var} not found")
-        dest = args.out / setup.parent.name / setup.name
+        for var, path in items.items():
+            text = fill(text, var, path)
+        for var, path in optional.items():
+            text = fill(text, var, path, optional_var=True)
+        if distro in SB_DISTROS:
+            sb_dir = args.sb_dir / distro
+            text = fill(text, "EMBED_B64_SHIM", sb_dir / "shimx64.efi")
+            text = fill(text, "EMBED_B64_GRUB", sb_dir / "grubx64.efi")
+        else:
+            text = fill(text, "EMBED_B64_BOOTX64", efi)
+        dest = args.out / distro / setup.name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(text)
         dest.chmod(0o755)

@@ -16,7 +16,8 @@
 #   VMLINUZ_ESP_NAME_TEMPLATE (default vmlinuz-@KVER@; Arch images use the
 #   unversioned /boot/vmlinuz-linux),
 #   NBFT_SHELL (default bash), GRUB_CFG (default /boot/grub2/grub.cfg),
-#   GRUB_MKCONFIG (default grub2-mkconfig; Arch uses grub-mkconfig)
+#   GRUB_MKCONFIG (default grub2-mkconfig; Arch uses grub-mkconfig),
+#   SB_GRUB_ALIAS (second-stage name required by the shim; Leap uses grub.efi)
 
 ESP_VOLID=${ESP_VOLID:-855B91DF}
 ESP_UUID=${ESP_UUID:-855B-91DF}
@@ -33,6 +34,7 @@ MKFS_FAT_OPTS=${MKFS_FAT_OPTS:--S 4096}
 GRUB_MKIMAGE=${GRUB_MKIMAGE:-grub2-mkimage}
 GRUB_MKCONFIG=${GRUB_MKCONFIG:-grub2-mkconfig}
 GRUB_REGEN=${GRUB_REGEN:-mkconfig}
+SB_GRUB_ALIAS=${SB_GRUB_ALIAS:-}
 GRUB_DEFAULT_ONLY=${GRUB_DEFAULT_ONLY:-0}
 GRUB_DROP_WORDS=${GRUB_DROP_WORDS:-quiet rhgb}
 PHASE_C_NETWORKD=${PHASE_C_NETWORKD:-0}
@@ -123,6 +125,12 @@ GOLDEN_KTLS_UTILS_COMMIT="d0b4de1ba000fe6baf739e85f17bca33b821a16f"
 GOLDEN_KTLS_UTILS_SHA256="2a40edd383dc5910c375c36606ed941d013dbf4eaf7b9421b7b5bb09dc194ec4"
 GOLDEN_KTLS_UTILS_URL="https://codeload.github.com/oracle/ktls-utils/tar.gz/refs/tags/${GOLDEN_KTLS_UTILS_TAG}"
 
+# grep -q would close the pipe on the first match; nm then dies of SIGPIPE and
+# pipefail fails the check despite the symbol being present.
+golden_tlshd_has_psk() { # $1 binary
+    nm -D "$1" 2>/dev/null | grep gnutls_psk_allocate_client_credentials >/dev/null
+}
+
 golden_build_ktls_utils() {
     local state=/usr/lib/ktls-utils.golden-version
     if [ -x /usr/sbin/tlshd ] && [ "$(cat "$state" 2>/dev/null)" = "$GOLDEN_KTLS_UTILS_TAG" ]; then
@@ -156,7 +164,7 @@ golden_build_ktls_utils() {
     )
     rm -rf "$work"
     [ -x /usr/sbin/tlshd ] || { echo "ERROR: ktls-utils installed without /usr/sbin/tlshd" >&2; exit 1; }
-    nm -D /usr/sbin/tlshd 2>/dev/null | grep -q gnutls_psk_allocate_client_credentials || {
+    golden_tlshd_has_psk /usr/sbin/tlshd || {
         echo "ERROR: installed tlshd has no GnuTLS PSK support" >&2
         exit 1
     }
@@ -266,8 +274,25 @@ EOF
 # ---------------------------------------------------------------- D ----------
 phase_d() {
     log "[D] GRUB boot parameters"
-    local grub=/etc/default/grub
+    local grub=/etc/default/grub rootdev vglv
     [ -f "$grub" ] || { echo "ERROR: $grub missing"; exit 1; }
+    # LVM root activation: the generic ESP config appends rd.lvm.lv explicitly.
+    # The distro config must carry it too now that the ESP config only delegates
+    # to the distro GRUB config.
+    if [ "$PHASE_E_LVM_PARAM" = 1 ] && command -v lvs >/dev/null 2>&1; then
+        rootdev=$(lsblk -no SOURCE / 2>/dev/null || findmnt -no SOURCE / 2>/dev/null || true)
+        if [ -n "$rootdev" ] && lvs --noheadings -o vg_name,lv_name "$rootdev" >/dev/null 2>&1; then
+            vglv=$(lvs --noheadings -o vg_name,lv_name "$rootdev" 2>/dev/null | awk '{print $1"/"$2}')
+            if [ -n "$vglv" ]; then
+                GRUB_ARGS="$GRUB_ARGS rd.lvm.lv=$vglv"
+            fi
+        fi
+    fi
+    # The distro GRUB config is now authoritative; the generic ESP config used
+    # to append CONSOLE separately, so add it to the distro cmdline here.
+    if [ -n "$CONSOLE" ]; then
+        GRUB_ARGS="$GRUB_ARGS $CONSOLE"
+    fi
     python3 - "$GRUB_ARGS" "$GRUB_DEFAULT_ONLY" "$GRUB_DROP_WORDS" <<'PYEOF'
 import shutil, sys, time
 path = '/etc/default/grub'
@@ -310,13 +335,14 @@ PYEOF
         update-grub
         echo "    update-grub done"
     else
-        # 盘内 grub.cfg 再生成（SAN 实引导走 ESP/grub.cfg，此处保盘内一致性）。
-        # Arch 安装未创建 /boot/grub，先补目录，避免 grub-mkconfig 写临时文件失败。
+        # 盘内 grub.cfg 再生成：SB 链的 ESP stub 用 configfile 指向它，
+        # 盘内配置为权威；Arch 非 SB 路径由 ESP menuentry 引导。
         mkdir -p "$(dirname "$GRUB_CFG")"
         "$GRUB_MKCONFIG" -o "$GRUB_CFG" >/dev/null || \
-            echo "WARN: $GRUB_MKCONFIG failed (non-fatal: SAN boot uses ESP/grub.cfg)"
+            echo "WARN: $GRUB_MKCONFIG failed; check $GRUB_CFG before boot"
         echo "    $GRUB_MKCONFIG done"
     fi
+    golden_update_bls_if_present
 }
 
 # ---------------------------------------------------------------- E ----------
@@ -371,6 +397,95 @@ with open(sys.argv[1], 'rb') as f:
 ok = len(b) == 512 and b[11] | (b[12] << 8) == 4096 and b[67:71] == b'\xdf\x91\x5b\x85'
 sys.exit(0 if ok else 1)
 PYEOF
+}
+
+# BLS entries are generated outside grub2-mkconfig on RHEL/Fedora/SUSE; without
+# this, the distro GRUB config boots its kernel without the SAN parameters.
+# The entries directory argument is exercised by the regression test.
+# shellcheck disable=SC2120
+golden_update_bls_if_present() { # $1 entries dir (default /boot/loader/entries)
+    local dir=${1:-/boot/loader/entries}
+    [ -d "$dir" ] || return 0
+    golden_update_bls_cmdline "$dir"
+}
+
+golden_update_bls_cmdline() { # $1 entries dir (default /boot/loader/entries)
+    local dir=${1:-/boot/loader/entries}
+    [ -d "$dir" ] || return 0
+    if command -v grubby >/dev/null 2>&1 &&
+        grubby --update-kernel=ALL --args="$GRUB_ARGS" >/dev/null; then
+        echo "    grubby: BLS kernel options updated"
+        return 0
+    fi
+    python3 - "$GRUB_ARGS" "$dir" <<'PYEOF'
+import glob, os, sys
+extra = sys.argv[1].split()
+
+def merge(value):
+    tokens = value.split()
+    for token in extra:
+        if token not in tokens:
+            tokens.append(token)
+    return " ".join(tokens)
+
+for path in glob.glob(os.path.join(sys.argv[2], '*.conf')):
+    with open(path) as fh:
+        lines = fh.readlines()
+    out = []
+    for line in lines:
+        if line.startswith('options '):
+            line = 'options ' + merge(line[len('options '):].rstrip('\n')) + '\n'
+        out.append(line)
+    with open(path, 'w') as fh:
+        fh.writelines(out)
+    print(f'    BLS options updated: {path}')
+
+# Keep future kernel package updates on the same command line.
+cmdline = os.environ.get('GOLDEN_KERNEL_CMDLINE', '/etc/kernel/cmdline')
+if os.path.isfile(cmdline):
+    with open(cmdline) as fh:
+        value = fh.read().strip()
+    with open(cmdline, 'w') as fh:
+        fh.write(merge(value) + '\n')
+    print(f'    BLS options updated: {cmdline}')
+PYEOF
+    echo "    BLS kernel options updated"
+}
+
+# Install the signed chain: BOOTX64.EFI (shim) -> grubx64.efi (distro GRUB)
+# -> the distro GRUB config on its own filesystem. The ESP config contains no
+# kernel command line of its own; the distro config is authoritative.
+install_sb_chain() { # $1 ESP mount, $2 shim, $3 GRUB
+    local esp=$1 shim=$2 grub=$3 cfg=${GRUB_CFG:-/boot/grub2/grub.cfg}
+    local src mnt uuid rel
+    [ -f "$cfg" ] || {
+        echo "ERROR: distro GRUB config not found: $cfg" >&2
+        return 1
+    }
+    src=$(findmnt -no SOURCE --target "$cfg" 2>/dev/null || true)
+    mnt=$(findmnt -no TARGET --target "$cfg" 2>/dev/null || true)
+    [ -n "$src" ] && [ -n "$mnt" ] || {
+        echo "ERROR: cannot resolve the filesystem holding $cfg" >&2
+        return 1
+    }
+    uuid=$(blkid -s UUID -o value "$src" 2>/dev/null || true)
+    [ -n "$uuid" ] || {
+        echo "ERROR: no filesystem UUID for $src ($cfg)" >&2
+        return 1
+    }
+    rel=${cfg#"$mnt"}
+    case "$rel" in
+    /*) ;;
+    *) rel="/$rel" ;;
+    esac
+    install -m 0644 "$shim" "$esp/EFI/BOOT/BOOTX64.EFI"
+    install -m 0644 "$grub" "$esp/EFI/BOOT/grubx64.efi"
+    [ -n "$SB_GRUB_ALIAS" ] && install -m 0644 "$grub" "$esp/EFI/BOOT/$SB_GRUB_ALIAS"
+    cat >"$esp/EFI/BOOT/grub.cfg" <<EOF
+search --no-floppy --fs-uuid --set=root $uuid
+configfile $rel
+EOF
+    echo "    SB chain: shim + distro GRUB; configfile $rel on UUID=$uuid"
 }
 
 phase_e() {
@@ -451,51 +566,63 @@ PYEOF
         echo "    mounted ESP at /boot/efi"
     fi
     find /boot/efi -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-
-    cp -a "$VMLINUZ_SRC" "/boot/efi/$VMLINUZ_ESP_NAME"
-    cp -a "$INITRD_SRC" "/boot/efi/$INITRD_ESP_NAME"
     mkdir -p /boot/efi/EFI/BOOT
 
-    local grub_mods="normal search search_fs_uuid part_gpt part_msdos ext2 fat linux xzio gzio serial terminal echo ls configfile test"
-    if [ -z "${GRUB_EFI:-}" ] && [ -n "$EMBED_B64_BOOTX64" ]; then
-        # 默认: 脚本内嵌的 GRUB 2.14 产物(实测引导基线),零宿主依赖
-        GRUB_EFI=$(mktemp /tmp/BOOTX64.XXXXXX.EFI)
-        echo "$EMBED_B64_BOOTX64" | base64 -d > "$GRUB_EFI"
-        echo "    using the embedded GRUB 2.14 image"
-    fi
-    if [ -n "${GRUB_EFI:-}" ]; then
-        [ -f "$GRUB_EFI" ] || { echo "ERROR: --grub-efi file missing: $GRUB_EFI"; exit 1; }
-        install -m 0644 "$GRUB_EFI" /boot/efi/EFI/BOOT/BOOTX64.EFI
-        echo "    BOOTX64.EFI injected from $GRUB_EFI"
-    else
-        # 发行版 grub-mkimage 版本门控：Debian 12 自带 2.06 的产物在 SAN 引导路径
-        # 实测卡死（发行版缺陷，与 4K 逻辑块无关；2026-09-04 实测，见文档 6.3）
-        local gver
-        gver=$("$GRUB_MKIMAGE" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -1) || gver=""
-        # 版本比较统一用 awk 数值比较（Debian 侧原先用 dpkg --compare-versions，
-        # 对 2.x 形式结果一致）；< 2.12 的产物在 SAN 引导路径实测卡死。
-        if [ -z "$gver" ] || ! awk -v v="$gver" 'BEGIN { exit !(v + 0 >= 2.12) }'; then
-            echo "ERROR: golden image $GRUB_MKIMAGE version ${gver:-unknown} < 2.12; its BOOTX64.EFI hangs on the SAN boot path. Options:" >&2
-            echo "       a) build it on the host (grub 2.14+) and inject with --grub-efi;" >&2
-            echo "       b) upgrade grub2/grub-efi to >= 2.12 in the image and rerun." >&2
+    if [ -n "${EMBED_B64_SHIM:-}" ] && [ -n "${EMBED_B64_GRUB:-}" ]; then
+        local shim grub
+        shim=$(mktemp /tmp/shim.XXXXXX.efi)
+        grub=$(mktemp /tmp/grubx64.XXXXXX.efi)
+        printf '%s' "$EMBED_B64_SHIM" | base64 -d >"$shim"
+        printf '%s' "$EMBED_B64_GRUB" | base64 -d >"$grub"
+        if ! install_sb_chain /boot/efi "$shim" "$grub"; then
+            rm -f "$shim" "$grub"
             exit 1
         fi
-        if ! "$GRUB_MKIMAGE" -O x86_64-efi -o /boot/efi/EFI/BOOT/BOOTX64.EFI -p /EFI/BOOT $grub_mods; then
-            echo "WARN: $GRUB_MKIMAGE with echo failed, retrying without it"
-            grub_mods=${grub_mods/ echo/}
-            "$GRUB_MKIMAGE" -O x86_64-efi -o /boot/efi/EFI/BOOT/BOOTX64.EFI -p /EFI/BOOT $grub_mods
-        fi
-        echo "    BOOTX64.EFI generated ($GRUB_MKIMAGE $gver)"
-    fi
+        rm -f "$shim" "$grub"
+    else
+        cp -a "$VMLINUZ_SRC" "/boot/efi/$VMLINUZ_ESP_NAME"
+        cp -a "$INITRD_SRC" "/boot/efi/$INITRD_ESP_NAME"
 
-    local rootuuid rd_lvm="" vglv
-    rootuuid=$(blkid -s UUID -o value "$rootdev")
-    # LVM root（RHEL/SUSE 安装器默认布局）：需显式激活 VG/LV，否则 dracut 找不到 root
-    if [ "$PHASE_E_LVM_PARAM" = 1 ] && lvs --noheadings -o vg_name,lv_name "$rootdev" >/dev/null 2>&1; then
-        vglv=$(lvs --noheadings -o vg_name,lv_name "$rootdev" 2>/dev/null | awk '{print $1"/"$2}')
-        [ -n "$vglv" ] && rd_lvm="rd.lvm.lv=$vglv"
-    fi
-    cat > /boot/efi/EFI/BOOT/grub.cfg <<EOF
+        local grub_mods="normal search search_fs_uuid part_gpt part_msdos ext2 fat linux xzio gzio serial terminal echo ls configfile test"
+        if [ -z "${GRUB_EFI:-}" ] && [ -n "$EMBED_B64_BOOTX64" ]; then
+            # 默认: 脚本内嵌的 GRUB 2.14 产物(实测引导基线),零宿主依赖
+            GRUB_EFI=$(mktemp /tmp/BOOTX64.XXXXXX.EFI)
+            echo "$EMBED_B64_BOOTX64" | base64 -d > "$GRUB_EFI"
+            echo "    using the embedded GRUB 2.14 image"
+        fi
+        if [ -n "${GRUB_EFI:-}" ]; then
+            [ -f "$GRUB_EFI" ] || { echo "ERROR: --grub-efi file missing: $GRUB_EFI"; exit 1; }
+            install -m 0644 "$GRUB_EFI" /boot/efi/EFI/BOOT/BOOTX64.EFI
+            echo "    BOOTX64.EFI injected from $GRUB_EFI"
+        else
+            # 发行版 grub-mkimage 版本门控：Debian 12 自带 2.06 的产物在 SAN 引导路径
+            # 实测卡死（发行版缺陷，与 4K 逻辑块无关；2026-09-04 实测，见文档 6.3）
+            local gver
+            gver=$("$GRUB_MKIMAGE" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -1) || gver=""
+            # 版本比较统一用 awk 数值比较（Debian 侧原先用 dpkg --compare-versions，
+            # 对 2.x 形式结果一致）；< 2.12 的产物在 SAN 引导路径实测卡死。
+            if [ -z "$gver" ] || ! awk -v v="$gver" 'BEGIN { exit !(v + 0 >= 2.12) }'; then
+                echo "ERROR: golden image $GRUB_MKIMAGE version ${gver:-unknown} < 2.12; its BOOTX64.EFI hangs on the SAN boot path. Options:" >&2
+                echo "       a) build it on the host (grub 2.14+) and inject with --grub-efi;" >&2
+                echo "       b) upgrade grub2/grub-efi to >= 2.12 in the image and rerun." >&2
+                exit 1
+            fi
+            if ! "$GRUB_MKIMAGE" -O x86_64-efi -o /boot/efi/EFI/BOOT/BOOTX64.EFI -p /EFI/BOOT $grub_mods; then
+                echo "WARN: $GRUB_MKIMAGE with echo failed, retrying without it"
+                grub_mods=${grub_mods/ echo/}
+                "$GRUB_MKIMAGE" -O x86_64-efi -o /boot/efi/EFI/BOOT/BOOTX64.EFI -p /EFI/BOOT $grub_mods
+            fi
+            echo "    BOOTX64.EFI generated ($GRUB_MKIMAGE $gver)"
+        fi
+
+        local rootuuid rd_lvm="" vglv
+        rootuuid=$(blkid -s UUID -o value "$rootdev")
+        # LVM root（RHEL/SUSE 安装器默认布局）：需显式激活 VG/LV，否则 dracut 找不到 root
+        if [ "$PHASE_E_LVM_PARAM" = 1 ] && lvs --noheadings -o vg_name,lv_name "$rootdev" >/dev/null 2>&1; then
+            vglv=$(lvs --noheadings -o vg_name,lv_name "$rootdev" 2>/dev/null | awk '{print $1"/"$2}')
+            [ -n "$vglv" ] && rd_lvm="rd.lvm.lv=$vglv"
+        fi
+        cat > /boot/efi/EFI/BOOT/grub.cfg <<EOF
 set default=0
 set timeout=5
 menuentry '${MENU_LABEL} (SAN, ${KVER})' {
@@ -504,7 +631,8 @@ menuentry '${MENU_LABEL} (SAN, ${KVER})' {
     initrd /${INITRD_ESP_NAME}
 }
 EOF
-    echo "    grub.cfg written (ESP UUID=$ESP_UUID, root UUID=$rootuuid${rd_lvm:+, $rd_lvm})"
+        echo "    grub.cfg written (ESP UUID=$ESP_UUID, root UUID=$rootuuid${rd_lvm:+, $rd_lvm})"
+    fi
 
     umount /boot/efi
     echo "    ESP content ready, unmounted"
@@ -624,10 +752,15 @@ phase_f() {
     else
         echo "    identity: no hostnqn/dhchap/secret/tls_psk hard-coded in system config"
     fi
-    # 连接信息（target 地址/端口/NQN）只允许出现在内存中的 NBCT：
-    if grep -rlnE 'nvme://|traddr|trsvcid|tls_psk|nbft-secret' /etc 2>/dev/null \
-        | grep -vE '^/etc/(ssl|pki|crypto-policies)/' | head -5 | grep -q .; then
-        echo "WARN: possible connection hard-coding under /etc (see above)"
+    # 连接信息（target 地址/端口/NQN）只允许出现在内存中的 NBCT。
+    # 先收齐再判断：head 早退会让上游 grep 收到 SIGPIPE，在 pipefail 下
+    # 把“有命中”误判成失败。
+    local conn_hits
+    conn_hits=$(grep -rlnE 'nvme://|traddr|trsvcid|tls_psk|nbft-secret' /etc 2>/dev/null \
+        | grep -vE '^/etc/(ssl|pki|crypto-policies)/' | head -5) || true
+    if [ -n "$conn_hits" ]; then
+        echo "$conn_hits"
+        echo "WARN: possible connection hard-coding under /etc"
     else
         echo "    connection: no nvme:// / traddr / trsvcid / tls_psk under /etc"
     fi

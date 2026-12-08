@@ -100,21 +100,24 @@ gate_embed() {
         rc=1
     fi
     local efi=${GOLDEN_EFI:-dist/grub/BOOTX64-2.14-generic.EFI}
+    local sb=${GOLDEN_SB_DIR:-dist/sb}
     if [ -n "${GOLDEN_EFI:-}" ] && [ ! -f "$efi" ]; then
         echo "ERROR: GOLDEN_EFI does not exist: $efi" >&2
         rc=1
-    elif [ -f "$efi" ]; then
+    elif [ ! -f "$efi" ]; then
+        echo "embed: tracked templates carry no payloads (GRUB EFI absent; generation skipped)"
+    elif [ ! -d "$sb" ]; then
+        echo "embed: tracked templates carry no payloads (Secure Boot components absent; generation skipped)"
+    else
         local tmp
         tmp=$(mktemp -d "${TMPDIR:-/tmp}/golden-embed.XXXXXX")
-        if python3 golden/shared/embed-components.py --out "$tmp" --efi "$efi" &&
-            python3 test/shared/verify-embed.py --dir "$tmp" --efi "$efi"; then
+        if python3 golden/shared/embed-components.py --out "$tmp" --efi "$efi" --sb-dir "$sb" &&
+            python3 test/shared/verify-embed.py --dir "$tmp" --efi "$efi" --sb-dir "$sb"; then
             echo "embed: generated scripts match their sources"
         else
             rc=1
         fi
         rm -rf "$tmp"
-    else
-        echo "embed: tracked templates carry no payloads (GRUB EFI absent; generation skipped)"
     fi
     return "$rc"
 }
