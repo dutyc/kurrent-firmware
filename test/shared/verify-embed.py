@@ -23,17 +23,12 @@ import re
 import sys
 
 repo = pathlib.Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(repo / "golden" / "shared"))
+from sb_lock import distros  # noqa: E402
+
 templates = sorted(repo.glob("golden/*/golden-image-setup-*.sh"))
 
-SB_DISTROS = {
-    "almalinux10",
-    "debian12",
-    "debian13",
-    "opensuse-leap16",
-    "ubuntu2604",
-    "ubuntu2404",
-    "fedora44",
-}
+SB_DISTROS = distros()
 
 sources = {
     "EMBED_B64_CONNECT": repo / "initramfs-nbft" / "nbft-connect",

@@ -8,9 +8,9 @@ components in dist/sb (built by golden/shared/build-sb-components.sh), writing
 the runnable scripts to --out (default dist/golden). The tracked files are
 never modified.
 
-Distributions in SB_DISTROS embed their official shim and GRUB images and use
-the Secure Boot ESP chain. Arch has no SB component set yet and keeps the
-generic GRUB image.
+Distributions listed in sb-components.lock embed their official shim and GRUB
+images and use the Secure Boot ESP chain. Arch has no SB component set yet and
+keeps the generic GRUB image.
 
 Usage: python3 golden/shared/embed-components.py [--out DIR] [--efi FILE] [--sb-dir DIR]
 """
@@ -20,19 +20,13 @@ import pathlib
 import re
 import sys
 
+from sb_lock import distros
+
 repo = pathlib.Path(__file__).resolve().parent.parent.parent
 setups = sorted(repo.glob("golden/*/golden-image-setup-*.sh"))
 comp = repo / "initramfs-nbft"
 
-SB_DISTROS = {
-    "almalinux10",
-    "debian12",
-    "debian13",
-    "opensuse-leap16",
-    "ubuntu2604",
-    "ubuntu2404",
-    "fedora44",
-}
+SB_DISTROS = distros()
 
 items = {
     "EMBED_B64_CONNECT": comp / "nbft-connect",
