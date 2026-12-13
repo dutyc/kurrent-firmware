@@ -5,15 +5,17 @@
 Each distribution has one `golden/<distro>/golden-image-setup-<distro>.sh`
 template that runs the shared A–F customization flow; the host-side helpers and
 the generator live under `golden/shared/`. Build-time generation fills the
-templates with the `initramfs-nbft` components and the GRUB 2.14 image, writing
-single-file scripts under `dist/golden/`; the CI `golden` job uploads that
-directory with `SHA256SUMS` as the `golden-image-setup` build artifact. A
-generated script can be copied into a golden image and run there. The GRUB
-image is fetched from the `grub-efi-2.14` Release and checked against
-`golden/shared/grub-efi.lock`. After a component change, regenerate:
+templates with the `initramfs-nbft` components, the GRUB 2.14 image and each
+distribution's official Secure Boot components, writing single-file scripts
+under `dist/golden/`; the CI `golden` job uploads that directory with
+`SHA256SUMS` as the `golden-image-setup` build artifact. A generated script can
+be copied into a golden image and run there. The GRUB image is fetched from the
+`grub-efi-2.14` Release and checked against `golden/shared/grub-efi.lock`.
+After a component change, regenerate:
 
 ```bash
 bash golden/shared/build-grub-efi.sh
+bash golden/shared/build-sb-components.sh
 python3 golden/shared/embed-components.py
 ```
 
@@ -70,6 +72,43 @@ TLS path records `..., TLS.` and adds a capture criterion: every client
 connection to the data port starts with `0x16` and the packet count to
 plaintext port 4420 is 0 (decided by `test/shared/pcap-flows.py`). The serial
 console shows a login prompt.
+
+## Secure Boot chain
+
+Except for Arch Linux, the distributions in the support table cold boot to a
+login prompt through the control plane under Secure Boot and TPM. The generated
+script installs each distribution's official chain in stage E:
+
+- `golden/shared/build-sb-components.sh` reads
+  `golden/shared/sb-components.lock` and fetches each distribution's official
+  package, pinning the package URL, package SHA-256, member path and EFI
+  SHA-256. After unpacking, it verifies that the shim is signed by the
+  Microsoft UEFI CA 2011 and that GRUB chains to the signer certificate through
+  the vendor CA embedded in the shim. The output is written to
+  `dist/sb/<distro>/` and filled into `EMBED_B64_SHIM` and `EMBED_B64_GRUB` at
+  build time.
+- The ESP holds `EFI/BOOT/BOOTX64.EFI` (shim), `EFI/BOOT/grubx64.efi` (the
+  distribution-signed GRUB) and a two-line `EFI/BOOT/grub.cfg` that searches by
+  boot-partition UUID and then loads the distribution's own configuration with
+  `configfile`. AlmaLinux and Fedora use `/boot/grub2/grub.cfg`; Debian and
+  Ubuntu use `/boot/grub/grub.cfg`. The openSUSE Leap shim requests `grub.efi`,
+  so the script installs a copy under that name as well. The Secure Boot branch
+  does not copy a kernel or initrd to the ESP; the distribution's `grub.cfg`
+  and BLS entries remain authoritative.
+- Stage D writes the SAN and console arguments (`net.ifnames=0 ip=dhcp
+  rd.neednet=1 nbft_auto systemd.mask=NetworkManager.service
+  console=ttyS0,115200`, plus `rd.lvm.lv=<vg>/<lv>` for an LVM root) into the
+  distribution GRUB configuration. Distributions using BLS mirror them into
+  `/boot/loader/entries/*.conf` through `grubby --update-kernel=ALL`.
+- Debian 12 requires a matching shim and GRUB pair; the lock pins shim 15.8
+  with GRUB 2.06. Its initramfs must contain `tlshd` and an nvme-cli that
+  supports `--tls`.
+- Arch Linux has no official component set yet; its generated script embeds
+  only the generic GRUB image.
+
+Acceptance uses OVMF Secure Boot variables with swtpm and cold boots to a login
+prompt through the deployed control plane. A disk without the chain fails in
+the same flow with a firmware rejection (`0x7f22208f`).
 
 ## A–F customization flow
 
