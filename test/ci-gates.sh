@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Repository gates shared by CI and local runs.
 #
-# Usage: bash test/ci-gates.sh <layout|syntax|shellcheck|embed|boot|pcap|replay|build>
+# Usage: bash test/ci-gates.sh <layout|syntax|shellcheck|embed|regress|boot|pcap|replay|build>
 #
 #   layout      test/ holds tests and fixtures only; golden/ holds provisioning
 #   syntax      bash -n / sh -n for every tracked shell script
 #   `shellcheck`  ShellCheck at error severity on the same set
 #   embed       tracked templates carry no payloads; with a GRUB EFI available,
 #               generate the scripts and verify them against their sources
+#   regress     golden script regressions under stubbed external commands
 #   boot        initramfs TLS wiring: config path shipped, kTLS ciphers added
 #   pcap        pcap flow aggregation tests (synthetic captures, no real pcap)
 #   replay      apply patches 0001.. in order to the pinned upstream commit
@@ -122,6 +123,11 @@ gate_embed() {
     return "$rc"
 }
 
+gate_regress() {
+    bash test/shared/test-golden-script-regressions.sh
+    echo "golden script regressions: OK"
+}
+
 gate_boot() {
     # Cache the checks that must hold for kernel-segment TLS to work in an
     # initramfs: tlshd has to be told where the hook put its config, and the
@@ -223,12 +229,13 @@ layout) gate_layout ;;
 syntax) gate_syntax ;;
 shellcheck) gate_shellcheck ;;
 embed) gate_embed ;;
+regress) gate_regress ;;
 boot) gate_boot ;;
 pcap) gate_pcap ;;
 replay) gate_replay ;;
 build) gate_build ;;
 *)
-    echo "usage: $0 <layout|syntax|shellcheck|embed|boot|pcap|replay|build>" >&2
+    echo "usage: $0 <layout|syntax|shellcheck|embed|regress|boot|pcap|replay|build>" >&2
     exit 1
     ;;
 esac
