@@ -277,7 +277,7 @@ verify_kernel_tls() {
     deps=$(modinfo -F depends nvme_tcp 2>/dev/null) || {
         echo "ERROR: nvme_tcp module not found"; exit 1
     }
-    echo "$deps" | tr ',' '\n' | grep -qx 'nvme-keyring' || {
+    echo "$deps" | tr ',' '\n' | grep -x 'nvme-keyring' >/dev/null || {
         echo "ERROR: nvme_tcp does not depend on nvme-keyring (CONFIG_NVME_TCP_TLS disabled?)"; exit 1
     }
     for sym in nvme_auth nvme_keyring tls; do

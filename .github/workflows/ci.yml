@@ -31,6 +31,9 @@ jobs:
       - name: Embedded asset consistency
         run: bash test/ci-gates.sh embed
 
+      - name: Golden script regressions
+        run: bash test/ci-gates.sh regress
+
       - name: Initramfs TLS wiring
         run: bash test/ci-gates.sh boot
 
@@ -50,6 +53,12 @@ jobs:
 
       - name: Fetch the pinned GRUB EFI
         run: bash golden/shared/build-grub-efi.sh
+
+      - name: Install package extraction and signature tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends p7zip-full cpio sbsigntool
+
+      - name: Fetch the pinned Secure Boot components
+        run: bash golden/shared/build-sb-components.sh
 
       - name: Generate the setup scripts
         run: python3 golden/shared/embed-components.py

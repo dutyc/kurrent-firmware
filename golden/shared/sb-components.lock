@@ -1,0 +1,32 @@
+# Pinned official shim/GRUB packages for the golden image setup scripts.
+#
+# Every row is verified by golden/shared/build-sb-components.sh:
+#   distro | kind | package name | package URL | package SHA-256 |
+#   member path inside the package | EFI SHA-256
+#
+# The package must be the distribution's own signed build. The script verifies
+# the shim against build/certs/MicrosoftUEFI-CA-2011.pem, extracts the signer
+# certificate from the GRUB signature, proves it chains to a certificate inside
+# the shim's .vendor_cert section, and then runs sbverify on the GRUB image.
+# Update this file only together with the component hashes.
+
+almalinux10|shim|shim-x64-16.1-4.el10.alma.1.x86_64.rpm|https://repo.almalinux.org/almalinux/10/BaseOS/x86_64/os/Packages/shim-x64-16.1-4.el10.alma.1.x86_64.rpm|01d90ad9c1773adc19b647a29b955185bf897ff48787ab972f1df1216cba8ff2|boot/efi/EFI/BOOT/BOOTX64.EFI|ce4d765fc7d7b4ddc18f0946a6d37fd5f1aef6c18c631bc30ae26d4bdd7a085a
+almalinux10|grub|grub2-efi-x64-2.12-56.el10.alma.1.x86_64.rpm|https://repo.almalinux.org/almalinux/10/BaseOS/x86_64/os/Packages/grub2-efi-x64-2.12-56.el10.alma.1.x86_64.rpm|0343ebe49d67f844c3cfc6b7773b992bfdfd1ecd7c14cc814440d5206c274f16|boot/efi/EFI/almalinux/grubx64.efi|ad68fc570acde2982230747ae23abec69ffe7d5b22a23b2ff23864bbacd819c2
+
+debian12|shim|shim-signed_1.44~1+deb12u1+15.8-1~deb12u1_amd64.deb|https://snapshot.debian.org/archive/debian/20240816T203754Z/pool/main/s/shim-signed/shim-signed_1.44~1%2Bdeb12u1%2B15.8-1~deb12u1_amd64.deb|4525b3450756562543c2d4a92545a64f3ae379add26d86617b0bd28683856a42|usr/lib/shim/shimx64.efi.signed|c5fc5e5e74057e7a6be857eb5dc39209396dffd945a3e8c93e9cf13c103f88f8
+debian12|grub|grub-efi-amd64-signed_1+2.06+13+deb12u1_amd64.deb|https://security.debian.org/debian-security/pool/updates/main/g/grub-efi-amd64-signed/grub-efi-amd64-signed_1+2.06+13+deb12u1_amd64.deb|009cf7628c0b6cf1f4472df8b9bf5db603028185db63670686d5b985c4f4bc9d|usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed|808d78ade39fbcfbd8c77d061b6b8cbdabffeabd58e54effcb6e621accb01445
+
+debian13|shim|shim-signed_1.51~1+deb13u1+16.1-2~deb13u1_amd64.deb|https://deb.debian.org/debian/pool/main/s/shim-signed/shim-signed_1.51~1+deb13u1+16.1-2~deb13u1_amd64.deb|3c802fa303c0e6bf126adee74028d1042e3120360d159c2c05181dc9b2f61005|usr/lib/shim/shimx64.efi.signed|e103c5d02657879f141b086ed703584d28bb9e2721b423333be085ee1b4d397b
+debian13|grub|grub-efi-amd64-signed_1+2.12+9+deb13u4_amd64.deb|https://deb.debian.org/debian/pool/main/g/grub-efi-amd64-signed/grub-efi-amd64-signed_1+2.12+9+deb13u4_amd64.deb|9090ac76b1bb4d009298583c6e5af1e7b2cae8bce96a40d42a271eb2f750b536|usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed|970bccf30d50a10b6f8559474a8de0f61218431c0f969a22231f8c8542573565
+
+opensuse-leap16|shim|shim-16.1-160000.3.1.x86_64.rpm|https://download.opensuse.org/distribution/leap/16.0/repo/oss/x86_64/shim-16.1-160000.3.1.x86_64.rpm|a0227de813f683ffba1503145dd21799ab4b178340d5c8c29c321146ffb1873b|usr/share/efi/x86_64/shim-sles.efi|60ee15d61796efeca0a6b90a5ad99f5911578853a16df60ee9b8b235e0f21565
+opensuse-leap16|grub|grub2-x86_64-efi-2.12-160000.8.1.noarch.rpm|https://download.opensuse.org/distribution/leap/16.0/repo/oss/noarch/grub2-x86_64-efi-2.12-160000.8.1.noarch.rpm|e137be5eb65b212f5cbe333991a54cb9b4811cb97ca50f196bdae547e9a49e88|usr/share/grub2/x86_64-efi/grub.efi|3726eda05ffefbeb2f386204f608d54a3571db9ba5b4e36bb7e49aa116343309
+
+ubuntu2604|shim|shim-signed_1.59+15.8-0ubuntu2_amd64.deb|https://launchpad.net/ubuntu/+archive/primary/+files/shim-signed_1.59+15.8-0ubuntu2_amd64.deb|f8ed71ce2d91a304b6d5eb84997f846f331b554578bc02dbfe78e13ad8ac81a9|usr/lib/shim/shimx64.efi.signed.latest|4c89145e958cf592a6f16552eadf112ef2c1c525e2435c2761e6a99fa88188b3
+ubuntu2604|grub|grub-efi-amd64-signed_1.215+2.14-2ubuntu1_amd64.deb|https://launchpad.net/ubuntu/+archive/primary/+files/grub-efi-amd64-signed_1.215+2.14-2ubuntu1_amd64.deb|603fe7db065634780d9576bab48fce8143a0451697c5be75a6cdb1f6a5e39188|usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed|33e1d46cb68e41a293c767750078bbdb857ad7c1197a2206dea737bc9ccb8dbf
+
+ubuntu2404|shim|shim-signed_1.58+15.8-0ubuntu1_amd64.deb|https://launchpad.net/ubuntu/+archive/primary/+files/shim-signed_1.58+15.8-0ubuntu1_amd64.deb|ba9b5d80e5d886c30664f2bebfb5c2fcce3b9b40f16fc46cba49c19a91c8059c|usr/lib/shim/shimx64.efi.signed.latest|6fe6e1bcbe6cf6baec8e056d40361ca1aa715cc04ddcc2855351de060b84350b
+ubuntu2404|grub|grub-efi-amd64-signed_1.202.5+2.12-1ubuntu7.3_amd64.deb|https://launchpad.net/ubuntu/+archive/primary/+files/grub-efi-amd64-signed_1.202.5+2.12-1ubuntu7.3_amd64.deb|8bd5cd99c3af82aab23af0f15f54c91799f343416412e122df661ef36a44a511|usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed|a831af01e4fb5e3c9457120e1d08ea13d98a0a47b62728c284b7f502d535965c
+
+fedora44|shim|shim-x64-16.1-5.x86_64.rpm|https://download.fedoraproject.org/pub/fedora/linux/releases/44/Everything/x86_64/os/Packages/s/shim-x64-16.1-5.x86_64.rpm|a1bbabaca8e4398b2483c678240f4be4803e91390b512a7b618da3bc88e49917|usr/lib/efi/shim/16.1-5/EFI/BOOT/BOOTX64.EFI|571ea56b855dcf73bec6acb63c5ded44c2a191138bca0d8cfa5aa93f60f46fff
+fedora44|grub|grub2-efi-x64-2.12-56.fc44.x86_64.rpm|https://download.fedoraproject.org/pub/fedora/linux/releases/44/Everything/x86_64/os/Packages/g/grub2-efi-x64-2.12-56.fc44.x86_64.rpm|567c34501ac6f00af8a809cf16291711148f19a777834d9b35985407374c11d3|usr/lib/efi/grub2/1:2.12-56.fc44/EFI/fedora/grubx64.efi|b8e335da604169cb5bf61cfe474a9ef9c4f88f3c3140f77d94cca50021b3882b

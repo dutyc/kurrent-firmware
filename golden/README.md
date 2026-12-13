@@ -15,8 +15,21 @@ The GRUB image is not tracked. `golden/shared/build-grub-efi.sh` downloads
 SHA-256 recorded in `golden/shared/grub-efi.lock`; `--from-file` accepts a
 local copy and `--rebuild` rebuilds it from the pinned Ubuntu package.
 
+The Secure Boot components are not tracked either.
+`golden/shared/build-sb-components.sh` reads
+`golden/shared/sb-components.lock`, which pins each distribution's official
+shim and GRUB package (URL, package SHA-256, member path and EFI SHA-256). It
+unpacks the packages under a temporary directory and verifies that the shim is
+signed by the Microsoft UEFI CA 2011 and that GRUB chains to the shim vendor
+CA, writing `dist/sb/<distro>/{shimx64.efi,grubx64.efi}` and
+`dist/sb/SHA256SUMS`. Downloads honour `HTTPS_PROXY`; `--from-packages DIR`
+uses an existing package tree and `--out DIR` changes the output directory.
+The host needs `curl`, `openssl`, `sbverify` (sbsigntool), `dpkg-deb`, and
+`7z` or `rpm2cpio` plus `cpio`.
+
 ```bash
 bash golden/shared/build-grub-efi.sh
+bash golden/shared/build-sb-components.sh
 python3 golden/shared/embed-components.py
 python3 test/shared/verify-embed.py
 ```

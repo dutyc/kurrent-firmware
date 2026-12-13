@@ -58,6 +58,7 @@ INITRD_SRC_TEMPLATE="/boot/initrd-@KVER@"
 INITRD_ESP_NAME_TEMPLATE="initramfs-@KVER@"
 IDENTITY_DIRS=(/etc/NetworkManager/system-connections)
 NBFT_SHELL=bash   # 发行版基础仓库无 dash；nbft-connect 显式剥离 NUL，bash 语义已验证
+SB_GRUB_ALIAS=grub.efi
 
 # ==== EMBEDDED initramfs-nbft components ====
 # 由 golden/shared/embed-components.py 从仓库 initramfs-nbft/ 生成(勿手改);
@@ -66,6 +67,8 @@ EMBED_B64_CONNECT=''
 EMBED_B64_HOOK=''
 EMBED_B64_LOCALTOP=''
 EMBED_B64_BOOTX64=''
+EMBED_B64_SHIM=''
+EMBED_B64_GRUB=''
 # ==== END EMBEDDED ====
 
 # ==== EMBEDDED golden-common.sh ====
@@ -111,13 +114,28 @@ apply_sources() {
     fi
     local m=${MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/opensuse}
     echo "    切换 zypper 源 -> $m"
-    local rf
-    for rf in /etc/zypp/repos.d/*.repo; do
-        [ -f "$rf" ] || continue
-        cp -n "$rf" "$rf.golden-bak" 2>/dev/null || true
+    local f
+    # Leap 16 的仓库由 ZYpp 服务从本地 RIS 生成；refresh 会按 cdn 地址重写
+    # repos.d。先禁用服务，使下面的镜像替换成为唯一来源。
+    for f in /etc/zypp/services.d/*.service; do
+        [ -f "$f" ] || continue
+        cp -n "$f" "$f.golden-bak" 2>/dev/null || true
+        sed -i 's/^enabled=1$/enabled=0/' "$f"
+        echo "    disabled service: $f"
+    done
+    for f in /etc/zypp/repos.d/*.repo; do
+        [ -f "$f" ] || continue
+        cp -n "$f" "$f.golden-bak" 2>/dev/null || true
         sed -i -e "s|https://download.opensuse.org/|$m/|g" \
-               -e "s|http://download.opensuse.org/|$m/|g" "$rf"
-        echo "    switched: $rf"
+               -e "s|http://download.opensuse.org/|$m/|g" \
+               -e "s|https://cdn.opensuse.org/|$m/|g" \
+               -e "s|http://cdn.opensuse.org/|$m/|g" "$f"
+        if grep -q "^baseurl=$m/" "$f"; then
+            echo "    switched: $f"
+        else
+            sed -i 's/^enabled=1$/enabled=0/' "$f"
+            echo "    disabled (outside mirror): $f"
+        fi
     done
     zypper --non-interactive --gpg-auto-import-keys refresh
 }

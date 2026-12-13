@@ -4,14 +4,15 @@
 
 每个发行版有一个 `golden/<distro>/golden-image-setup-<distro>.sh` 模板，运行
 共享的 A–F 定制流程；宿主侧辅助脚本与生成器在 `golden/shared/` 下。构建期
-生成器把 `initramfs-nbft` 组件与 GRUB 2.14 镜像填入模板，输出到
-`dist/golden/`；CI 的 `golden` 任务把该目录连同 `SHA256SUMS` 作为
-`golden-image-setup` 构建产物上传。生成的脚本单文件即可拷入母盘运行。
-GRUB 镜像从 `grub-efi-2.14` Release 取用，并按 `golden/shared/grub-efi.lock`
-校验 SHA256。组件变更后重新生成：
+生成器把 `initramfs-nbft` 组件、GRUB 2.14 镜像与各发行版官方的 Secure Boot
+组件填入模板，输出到 `dist/golden/`；CI 的 `golden` 任务把该目录连同
+`SHA256SUMS` 作为 `golden-image-setup` 构建产物上传。生成的脚本单文件即可
+拷入母盘运行。GRUB 镜像从 `grub-efi-2.14` Release 取用，并按
+`golden/shared/grub-efi.lock` 校验 SHA256。组件变更后重新生成：
 
 ```bash
 bash golden/shared/build-grub-efi.sh
+bash golden/shared/build-sb-components.sh
 python3 golden/shared/embed-components.py
 ```
 
@@ -57,6 +58,34 @@ dracut 重排模块目录时需重验该 override。
 `..., DH-HMAC-CHAP`；TLS 路径记录 `..., TLS.`，并加抓包判据：到数据端口的每条
 客户端连接首字节为 `0x16`，明文端口 4420 的包数为 0（由
 `test/shared/pcap-flows.py` 判定）。串口出现登录提示。
+
+## Secure Boot 引导链
+
+除 Arch Linux 外，支持表中的发行版在 Secure Boot + TPM 下经控制面冷启动到
+登录提示。生成的脚本在阶段 E 安装发行版官方的签名引导链：
+
+- `golden/shared/build-sb-components.sh` 按 `golden/shared/sb-components.lock`
+  取用各发行版官方软件包，锁定包 URL、包 SHA256、包内成员路径与 EFI SHA256；
+  解包后校验 shim 由 Microsoft UEFI CA 2011 签名，并按 GRUB 签名者证书与
+  shim 内嵌 vendor CA 的签发关系校验 GRUB。产物在 `dist/sb/<distro>/`，
+  构建期填入 `EMBED_B64_SHIM` 与 `EMBED_B64_GRUB`。
+- ESP 布局为 `EFI/BOOT/BOOTX64.EFI`（shim）、`EFI/BOOT/grubx64.efi`
+  （发行版签名 GRUB）与仅含两行的 `EFI/BOOT/grub.cfg`：按引导分区 UUID
+  搜索后 `configfile` 发行版原生配置。AlmaLinux 与 Fedora 使用
+  `/boot/grub2/grub.cfg`，Debian 与 Ubuntu 使用 `/boot/grub/grub.cfg`；
+  openSUSE Leap 的 shim 请求 `grub.efi`，脚本同时安装该名称的副本。
+  Secure Boot 分支不向 ESP 复制内核与 initrd，发行版的 `grub.cfg` 与 BLS
+  条目为权威。
+- 阶段 D 把 SAN 与串口参数（`net.ifnames=0 ip=dhcp rd.neednet=1 nbft_auto
+  systemd.mask=NetworkManager.service console=ttyS0,115200`，LVM 根另加
+  `rd.lvm.lv=<vg>/<lv>`）写入发行版 GRUB 配置；使用 BLS 的发行版经
+  `grubby --update-kernel=ALL` 同步到 `/boot/loader/entries/*.conf`。
+- Debian 12 的 shim 与 GRUB 必须成对，锁固定为 shim 15.8 与 GRUB 2.06；
+  其 initramfs 需含 `tlshd` 与支持 `--tls` 的 nvme-cli。
+- Arch Linux 尚无官方组件集，生成的脚本只嵌入通用 GRUB 镜像。
+
+验收使用 OVMF Secure Boot 变量与 swtpm，经部署的控制面冷启动至登录提示；
+同一流程下未安装该链的盘被固件拒绝（`0x7f22208f`）。
 
 ## A–F 定制流程
 

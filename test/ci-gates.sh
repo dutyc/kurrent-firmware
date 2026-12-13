@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Repository gates shared by CI and local runs.
 #
-# Usage: bash test/ci-gates.sh <layout|syntax|shellcheck|embed|boot|pcap|replay|build>
+# Usage: bash test/ci-gates.sh <layout|syntax|shellcheck|embed|regress|boot|pcap|replay|build>
 #
 #   layout      test/ holds tests and fixtures only; golden/ holds provisioning
 #   syntax      bash -n / sh -n for every tracked shell script
 #   `shellcheck`  ShellCheck at error severity on the same set
 #   embed       tracked templates carry no payloads; with a GRUB EFI available,
 #               generate the scripts and verify them against their sources
+#   regress     golden script regressions under stubbed external commands
 #   boot        initramfs TLS wiring: config path shipped, kTLS ciphers added
 #   pcap        pcap flow aggregation tests (synthetic captures, no real pcap)
 #   replay      apply patches 0001.. in order to the pinned upstream commit
@@ -100,23 +101,31 @@ gate_embed() {
         rc=1
     fi
     local efi=${GOLDEN_EFI:-dist/grub/BOOTX64-2.14-generic.EFI}
+    local sb=${GOLDEN_SB_DIR:-dist/sb}
     if [ -n "${GOLDEN_EFI:-}" ] && [ ! -f "$efi" ]; then
         echo "ERROR: GOLDEN_EFI does not exist: $efi" >&2
         rc=1
-    elif [ -f "$efi" ]; then
+    elif [ ! -f "$efi" ]; then
+        echo "embed: tracked templates carry no payloads (GRUB EFI absent; generation skipped)"
+    elif [ ! -d "$sb" ]; then
+        echo "embed: tracked templates carry no payloads (Secure Boot components absent; generation skipped)"
+    else
         local tmp
         tmp=$(mktemp -d "${TMPDIR:-/tmp}/golden-embed.XXXXXX")
-        if python3 golden/shared/embed-components.py --out "$tmp" --efi "$efi" &&
-            python3 test/shared/verify-embed.py --dir "$tmp" --efi "$efi"; then
+        if python3 golden/shared/embed-components.py --out "$tmp" --efi "$efi" --sb-dir "$sb" &&
+            python3 test/shared/verify-embed.py --dir "$tmp" --efi "$efi" --sb-dir "$sb"; then
             echo "embed: generated scripts match their sources"
         else
             rc=1
         fi
         rm -rf "$tmp"
-    else
-        echo "embed: tracked templates carry no payloads (GRUB EFI absent; generation skipped)"
     fi
     return "$rc"
+}
+
+gate_regress() {
+    bash test/shared/test-golden-script-regressions.sh
+    echo "golden script regressions: OK"
 }
 
 gate_boot() {
@@ -220,12 +229,13 @@ layout) gate_layout ;;
 syntax) gate_syntax ;;
 shellcheck) gate_shellcheck ;;
 embed) gate_embed ;;
+regress) gate_regress ;;
 boot) gate_boot ;;
 pcap) gate_pcap ;;
 replay) gate_replay ;;
 build) gate_build ;;
 *)
-    echo "usage: $0 <layout|syntax|shellcheck|embed|boot|pcap|replay|build>" >&2
+    echo "usage: $0 <layout|syntax|shellcheck|embed|regress|boot|pcap|replay|build>" >&2
     exit 1
     ;;
 esac
