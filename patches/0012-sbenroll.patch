@@ -24,8 +24,7 @@
 # edits inherit the upstream licence (GPL-2.0-or-later / UBDL).
 
 diff --git a/src/config/config.c b/src/config/config.c
-diff --git a/src/config/config.c b/src/config/config.c
-index 6ed70ef08..ad6305baf 100644
+index 6ed70ef0..ad6305ba 100644
 --- a/src/config/config.c
 +++ b/src/config/config.c
 @@ -224,6 +224,9 @@ REQUIRE_OBJECT ( nvclear_cmd );
@@ -39,7 +38,7 @@ index 6ed70ef08..ad6305baf 100644
  REQUIRE_OBJECT ( config_cmd );
  #endif
 diff --git a/src/config/general.h b/src/config/general.h
-index d05c753cc..7e33cf0a6 100644
+index d05c753c..7e33cf0a 100644
 --- a/src/config/general.h
 +++ b/src/config/general.h
 @@ -147,6 +147,7 @@ FILE_SECBOOT ( PERMITTED );
@@ -52,7 +51,7 @@ index d05c753cc..7e33cf0a6 100644
  /* Disable commands not historically included in BIOS builds */
 diff --git a/src/hci/commands/sbenroll_cmd.c b/src/hci/commands/sbenroll_cmd.c
 new file mode 100644
-index 000000000..28a9a3357
+index 00000000..28a9a335
 --- /dev/null
 +++ b/src/hci/commands/sbenroll_cmd.c
 @@ -0,0 +1,306 @@
@@ -363,7 +362,7 @@ index 000000000..28a9a3357
 +
 +COMMAND ( sbenroll, sbenroll_exec );
 diff --git a/src/include/ipxe/dhcp.h b/src/include/ipxe/dhcp.h
-index e354eace5..b10229f21 100644
+index dfed5ba8..b7e41ff0 100644
 --- a/src/include/ipxe/dhcp.h
 +++ b/src/include/ipxe/dhcp.h
 @@ -446,6 +446,9 @@ struct dhcp_client_uuid {
@@ -373,11 +372,11 @@ index e354eace5..b10229f21 100644
 +/** Secure Boot key enrollment result */
 +#define DHCP_EB_SBENROLL_RESULT DHCP_ENCAP_OPT ( DHCP_EB_ENCAP, 0x66 )
 +
- /** Skip PXE DHCP protocol extensions such as ProxyDHCP
-  *
-  * If set to a non-zero value, iPXE will not wait for ProxyDHCP offers
+ /** TPM endorsement key public key fingerprint (SHA-256) */
+ #define DHCP_EB_EK_PUBLIC_FINGERPRINT DHCP_ENCAP_OPT ( DHCP_EB_ENCAP, 0x67 )
+ 
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index 8bfe6cdde..118b95042 100644
+index 8bfe6cdd..118b9504 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
 @@ -466,6 +466,7 @@ FILE_SECBOOT ( PERMITTED );
@@ -390,7 +389,7 @@ index 8bfe6cdde..118b95042 100644
  
 diff --git a/src/include/ipxe/sbenroll_data.h b/src/include/ipxe/sbenroll_data.h
 new file mode 100644
-index 000000000..19e26aa79
+index 00000000..19e26aa7
 --- /dev/null
 +++ b/src/include/ipxe/sbenroll_data.h
 @@ -0,0 +1,17 @@

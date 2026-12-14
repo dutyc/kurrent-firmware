@@ -74,9 +74,11 @@ dist/secureboot/
 `tools/verify-sb.sh` 校验签名、校验清单、manifest（含可选的 no-shell 字段），
 以及输出中没有密钥或 PEM 文件。
 
-签名镜像在 Setup Mode（或关闭 Secure Boot）下启动，平台注册窗口开启时运行
-`sbenroll` 写入 PK/KEK/db 后重启进入验签引导。`sbenroll` / `/boot/phase` 契约与
-设备身份流程见 [interface.md](interface.md)。
+签名镜像在 Setup Mode（或关闭 Secure Boot）下启动，部署注册窗口开启时运行
+`sbenroll` 写入 PK/KEK/db 后重启进入验签引导。引导流程同时执行设备身份采集
+（`akgen` / `akpub` / `quote`）与 EK 指纹采集（`ekpub` 随签名产物内嵌）。
+`sbenroll` / `/boot/phase` 契约、`/devices/report` 参数与降级语义（无 TPM 失败、
+无 EK 证书时省略证书指纹）见 [interface.md](interface.md)。
 
 ## 网卡支持
 

@@ -1,22 +1,30 @@
 #!ipxe
-# TPM attestation self-test: akgen -> akpub -> quote
+# TPM attestation self-test: akgen -> akpub -> ekpub -> quote
 #
 # Round 1 (fresh swtpm state): akgen creates the attestation key inside
-#   the TPM, akpub exports it, quote signs a fixed nonce.
+#   the TPM, akpub exports it, ekpub reports the endorsement key
+#   fingerprint (and the EK certificate fingerprint when present), and
+#   quote signs a fixed nonce.
 # Round 2 (same swtpm state, clean NVRAM): akgen must find the key and
-#   leave it alone; ak-name must be identical to round 1.
+#   leave it alone; ak-name and the EK public fingerprint must be
+#   identical to round 1.
 # Without a TPM: every command fails, the script still runs to the end
-#   (a failure is tolerated by the trailing "||", so nothing hangs).
+#   (a failure is tolerated by the trailing "||", so nothing hangs), and
+#   the EK fingerprint settings stay empty.
+# Without an EK certificate in NV: ekpub still succeeds and the
+#   ek-cert-fingerprint setting stays empty.
 #
 # The nonce is a fixed 64-character hex string, matching the shape the
 # control plane issues; it is quoted verbatim into extraData.
 echo === AK-TEST-BEGIN ===
 akgen || echo "AKGEN-FAILED"
 akpub || echo "AKPUB-FAILED"
+ekpub || echo "EKPUB-FAILED"
 echo "ak-type = ${ak-type}"
 echo "ak-name = ${ak-name}"
 echo "sb = ${sb}"
+echo "ek-public-fingerprint = ${ek-public-fingerprint}"
+echo "ek-cert-fingerprint = ${ek-cert-fingerprint}"
 quote 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff || echo "QUOTE-FAILED"
-echo "quote-sig = ${quote-sig}"
 echo === AK-TEST-DONE ===
 exit

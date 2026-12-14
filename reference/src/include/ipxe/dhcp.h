@@ -449,6 +449,12 @@ struct dhcp_client_uuid {
 /** Secure Boot key enrollment result */
 #define DHCP_EB_SBENROLL_RESULT DHCP_ENCAP_OPT ( DHCP_EB_ENCAP, 0x66 )
 
+/** TPM endorsement key public key fingerprint (SHA-256) */
+#define DHCP_EB_EK_PUBLIC_FINGERPRINT DHCP_ENCAP_OPT ( DHCP_EB_ENCAP, 0x67 )
+
+/** TPM endorsement key certificate fingerprint (SHA-256) */
+#define DHCP_EB_EK_CERT_FINGERPRINT DHCP_ENCAP_OPT ( DHCP_EB_ENCAP, 0x68 )
+
 /** Skip PXE DHCP protocol extensions such as ProxyDHCP
  *
  * If set to a non-zero value, iPXE will not wait for ProxyDHCP offers

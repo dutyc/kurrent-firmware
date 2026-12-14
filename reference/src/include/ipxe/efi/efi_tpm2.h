@@ -23,6 +23,9 @@ enum efi_tpm2_ak_type {
 /** Maximum SubjectPublicKeyInfo length (RSA-2048) */
 #define EFI_TPM2_SPKI_MAX 294
 
+/** SHA-256 fingerprint length */
+#define EFI_TPM2_FINGERPRINT_MAX 32
+
 /** Maximum TPM2B_NAME length (SHA-256) */
 #define EFI_TPM2_NAME_MAX 34
 
@@ -36,6 +39,10 @@ extern int efi_tpm2_ak_create ( int *created );
 extern int efi_tpm2_ak_public ( uint8_t *spki, size_t *spki_len,
 				uint8_t *name, size_t *name_len,
 				enum efi_tpm2_ak_type *type );
+extern int efi_tpm2_ek_public ( uint8_t *spki, size_t *spki_len,
+				enum efi_tpm2_ak_type *type );
+extern int efi_tpm2_ek_cert_fingerprint ( enum efi_tpm2_ak_type type,
+					  uint8_t *digest );
 extern int efi_tpm2_quote ( const void *nonce, size_t nonce_len,
 			    void *quote, size_t *quote_len,
 			    void *signature, size_t *signature_len );
