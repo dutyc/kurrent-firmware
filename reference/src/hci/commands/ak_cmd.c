@@ -26,14 +26,17 @@ FILE_SECBOOT ( PERMITTED );
 
 /** @file
  *
- * TPM 2.0 attestation key commands (akgen, akpub, quote)
+ * TPM 2.0 attestation key and endorsement key commands (akgen, akpub,
+ * ekpub, quote)
  *
  * The device identity is a restricted signing key held inside the
  * TPM.  "akgen" creates it on first boot and leaves it alone
  * afterwards; "akpub" exports the public half for the device report;
- * "quote" signs a control-plane nonce together with the PCR digest.
+ * "ekpub" exports SHA-256 fingerprints of the endorsement key public
+ * key and, when available, its NV certificate; "quote" signs a
+ * control-plane nonce together with the PCR digest.
  *
- * All three commands need a TPM.  Without one they fail with
+ * All four commands need a TPM.  Without one they fail with
  * -ENODEV (or -ENOENT when the key has not been created), so a boot
  * script can take its no-TPM path; there is no software fallback.
  *
@@ -53,6 +56,8 @@ FILE_SECBOOT ( PERMITTED );
 #include <ipxe/base16.h>
 #include <ipxe/efi/efi.h>
 #include <ipxe/efi/efi_tpm2.h>
+#include <ipxe/crypto.h>
+#include <ipxe/sha256.h>
 
 /** Attestation key public key setting */
 static const struct setting ak_public_setting __setting ( SETTING_CRYPTO,
@@ -60,6 +65,24 @@ static const struct setting ak_public_setting __setting ( SETTING_CRYPTO,
 	.name = "ak-public",
 	.description = "TPM attestation key public key (SPKI DER)",
 	.tag = DHCP_EB_AK_PUBLIC,
+	.type = &setting_type_hexraw,
+};
+
+/** Endorsement key public key fingerprint setting */
+static const struct setting ek_public_fingerprint_setting
+	__setting ( SETTING_CRYPTO, ek_public_fingerprint ) = {
+	.name = "ek-public-fingerprint",
+	.description = "TPM endorsement key public key SHA-256 fingerprint",
+	.tag = DHCP_EB_EK_PUBLIC_FINGERPRINT,
+	.type = &setting_type_hexraw,
+};
+
+/** Endorsement key certificate fingerprint setting */
+static const struct setting ek_cert_fingerprint_setting
+	__setting ( SETTING_CRYPTO, ek_cert_fingerprint ) = {
+	.name = "ek-cert-fingerprint",
+	.description = "TPM endorsement key certificate SHA-256 fingerprint",
+	.tag = DHCP_EB_EK_CERT_FINGERPRINT,
 	.type = &setting_type_hexraw,
 };
 
@@ -150,6 +173,28 @@ static void ak_print ( const char *label, const void *data, size_t len ) {
 	base16_encode ( data, len, encoded, encoded_len );
 	printf ( "%s: %s\n", label, encoded );
 	free ( encoded );
+}
+
+/**
+ * Compute the SHA-256 digest of a buffer
+ *
+ * @v data		Data
+ * @v len		Length of data
+ * @v digest		SHA-256 digest to fill in (32 bytes)
+ * @ret rc		Return status code
+ */
+static int ak_sha256 ( const void *data, size_t len, uint8_t *digest ) {
+	void *ctx;
+
+	ctx = malloc ( sha256_algorithm.ctxsize );
+	if ( ! ctx )
+		return -ENOMEM;
+	digest_init ( &sha256_algorithm, ctx );
+	digest_update ( &sha256_algorithm, ctx, data, len );
+	digest_final ( &sha256_algorithm, ctx, digest );
+	free ( ctx );
+
+	return 0;
 }
 
 /**
@@ -268,6 +313,71 @@ static int akpub_exec ( int argc, char **argv ) {
 }
 
 /**
+ * The "ekpub" command
+ *
+ * @v argc		Argument count
+ * @v argv		Argument list
+ * @ret rc		Return status code
+ *
+ * Reports the endorsement key fingerprint (SHA-256 of the
+ * SubjectPublicKeyInfo DER) and, when the TPM holds an EK
+ * certificate in NV, its SHA-256 fingerprint.  The certificate is
+ * optional: any failure only leaves ek-cert-fingerprint unset while
+ * the command still succeeds.  Without a TPM or an EK the command
+ * fails with -ENODEV / -ENOENT; there is no software fallback.
+ */
+static int ekpub_exec ( int argc, char **argv ) {
+	uint8_t spki[EFI_TPM2_SPKI_MAX];
+	uint8_t digest[EFI_TPM2_FINGERPRINT_MAX];
+	size_t spki_len = sizeof ( spki );
+	enum efi_tpm2_ak_type type;
+	int rc;
+
+	( void ) argv;
+
+	/* No arguments expected */
+	if ( argc != 1 ) {
+		printf ( "Usage: ekpub\n" );
+		return -EINVAL;
+	}
+
+	/* Export the endorsement key public key */
+	if ( ( rc = efi_tpm2_ek_public ( spki, &spki_len, &type ) ) != 0 ) {
+		ak_error ( "ekpub", rc );
+		return rc;
+	}
+
+	/* Store the public key fingerprint */
+	if ( ( rc = ak_sha256 ( spki, spki_len, digest ) ) != 0 ) {
+		printf ( "ekpub: %s\n", strerror ( rc ) );
+		return rc;
+	}
+	if ( ( rc = store_setting ( NULL, &ek_public_fingerprint_setting,
+				    digest, sizeof ( digest ) ) ) != 0 )
+		goto err_store;
+	ak_print ( "ek-public-fingerprint", digest, sizeof ( digest ) );
+
+	/* Optionally store the EK certificate fingerprint */
+	if ( efi_tpm2_ek_cert_fingerprint ( type, digest ) != 0 ) {
+		printf ( "ekpub: EK certificate not available\n" );
+		return 0;
+	}
+	if ( ( rc = store_setting ( NULL, &ek_cert_fingerprint_setting,
+				    digest, sizeof ( digest ) ) ) == 0 ) {
+		ak_print ( "ek-cert-fingerprint", digest, sizeof ( digest ) );
+	} else {
+		printf ( "ekpub: could not store EK certificate "
+			 "fingerprint: %s\n", strerror ( rc ) );
+	}
+
+	return 0;
+
+ err_store:
+	printf ( "ekpub: could not store settings: %s\n", strerror ( rc ) );
+	return rc;
+}
+
+/**
  * The "quote" command
  *
  * @v argc		Argument count
@@ -327,4 +437,5 @@ static int quote_exec ( int argc, char **argv ) {
 
 COMMAND ( akgen, akgen_exec );
 COMMAND ( akpub, akpub_exec );
+COMMAND ( ekpub, ekpub_exec );
 COMMAND ( quote, quote_exec );

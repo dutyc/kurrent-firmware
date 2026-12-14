@@ -28,6 +28,29 @@ make -C .cache/ipxe-upstream/src bin-x86_64-efi/tests.efi
 全量套件在串口报告 `all 11762 tests passed`（`tls13` 110、`tls13conn` 27、
 `nvmetcp` 101，加基线索）。
 
+## TPM 证明与 EK 指纹手测
+
+`test/manual/ak/` 提供 QEMU/OVMF + swtpm 的 TPM 证明与 EK 指纹自测。先按
+`test/manual/README.md` 构建内嵌 `test/manual/ak/ak-test.ipxe` 的固件并部署到
+`diag/tmp/EFI/BOOT/BOOTX64.EFI`，然后运行：
+
+```bash
+bash test/manual/ak/run-qemu-ak.sh 1               # 首轮：akgen/akpub/ekpub/quote
+bash test/manual/ak/run-qemu-ak.sh 2 --clean-nvram # 复用 AK 与 EK 指纹
+bash test/manual/ak/run-qemu-ak.sh 2 --no-tpm      # 无 TPM：失败但不挂死
+bash test/manual/ak/run-qemu-ak.sh 1 --ek-cert     # 正向：预置假测试 EK 证书
+```
+
+每轮结束后脚本自动调用 `test/manual/ak/verify-ak-quote.py` 校验串口日志：
+- `ekpub` 输出的 `ek-public-fingerprint` 必须是 64 位小写 hex；
+  `ek-cert-fingerprint` 存在时也必须是 64 位小写 hex。
+- 无 TPM（`--no-tpm`）时 `akgen` / `akpub` / `ekpub` / `quote` 全部失败、脚本
+  到达 `AK-TEST-DONE`（不挂死），指纹设置为空。
+- 无 EK 证书时 `ekpub` 仍成功并省略证书指纹，上报与引导可继续；带 `--ek-cert`
+  时（`swtpm_setup --create-ek-cert` 预置假测试 CA 证书）必须输出证书指纹。
+  `verify-ak-quote.py` 单独复核时用 `--expect-ek-cert` / `--no-ek-cert`
+  指定证书指纹预期。
+
 ## 隔离冷启动验收
 
 隔离桥不动生产 `br0/4421`：

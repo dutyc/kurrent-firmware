@@ -26,7 +26,7 @@ Secure Boot 固件（`embed/secureboot/`）：`auto.ipxe` 链接内嵌的
 
 | 端点 | 请求 | 响应 |
 |---|---|---|
-| `GET /boot/phase` | — | 平台注册窗口开启时返回运行 `sbenroll` 的 `#!ipxe` 体；否则空体 |
+| `GET /boot/phase` | — | 部署注册窗口开启时返回运行 `sbenroll` 的 `#!ipxe` 体；否则空体 |
 | `GET /devices/enroll-report` | `mac`、`result` | `sbenroll` 之后消费 |
 | `GET /devices/report` | 见下 | 空 `#!ipxe` 体 |
 | `GET /devices/challenge` | `mac` | `#!ipxe` 体 `set nonce <64 hex>` |
@@ -39,12 +39,19 @@ Secure Boot 固件（`embed/secureboot/`）：`auto.ipxe` 链接内嵌的
 ```
 mac, uuid, manufacturer, product, serial, cpumodel,
 mem-total, mem-type, mem-speed, chip, busid,
-ak_public, ak_name, ak_type, sb
+ak_public, ak_name, ak_type, sb,
+ek_public_fingerprint, ek_cert_fingerprint
 ```
 
 `mem-total` / `mem-type` / `mem-speed` 来自 SMBIOS type 17；`chip` 是 PCI 网卡
 设备名（`${net0/chip}`）。`ak_public` / `ak_name` / `ak_type` 是 TPM 证明密钥
 身份，`sb` 是 EFI Secure Boot 状态（`1`/`0`）。
+
+`ek_public_fingerprint` 是 EK 公钥 SubjectPublicKeyInfo DER 的 SHA-256（64 位
+小写 hex），为身份必填参数：控制面在首次认领时用它固定 `tpm_fingerprint`。
+`ek_cert_fingerprint` 是 TPM NV 中 EK 证书 DER 的 SHA-256（64 位小写 hex），
+为可选参数；TPM 不含 EK 证书或读取失败时固件省略该参数。可选参数缺失时固件
+不发送空值或字面量。
 
 ### `GET /boot-vars`
 
@@ -77,21 +84,34 @@ mac, hostname, nonce, attestation
 | `os`、`os-version` | 菜单默认系统标签 |
 | `menu-default`、`menu-timeout` | 菜单行为 |
 
-## TPM 证明
+## TPM 证明与 EK 指纹
 
 固件在 TPM 内创建证明密钥（`TPM2_CreatePrimary`，属性 `restricted | sign`，
 持久化句柄 `0x81000001`；优先 ECC P-256，回退 RSA-2048）。无软件回退：没有
 TPM 时命令以 `-ENODEV` / `-ENOENT` 失败。
 
+EK 公钥优先从标准持久 EK 句柄 `0x81010001` / `0x81010002` 读取并校验 EK
+属性；不可用时在 `TPM_RH_ENDORSEMENT` 下按 TCG 标准 EK 模板执行
+`TPM2_CreatePrimary`（ECC P-256 优先，RSA-2048 回退，标准 authPolicy），读取
+`outPublic` 后立即 `TPM2_FlushContext`，不持久化 EK。`ekpub` 计算
+SHA-256(SPKI DER) 得到 `ek-public-fingerprint`（32 字节，hexraw 输出 64 位
+小写 hex）。可选地从 NV 索引（RSA `0x01c00002` / ECC `0x01c0000a`）分块读取
+EK 证书并边读边计算 SHA-256(DER)，得到 `ek-cert-fingerprint`；读取失败只省略
+证书指纹，不阻断启动。
+
 | 命令 | 结果 |
 |---|---|
 | `akgen` | 创建或报告已有密钥 |
 | `akpub` | 导出 `ak-public`、`ak-name`、`ak-type`、`sb` |
+| `ekpub` | 导出 `ek-public-fingerprint` 与（可取时）`ek-cert-fingerprint`；无 TPM 或 EK 采集失败返回非零，不做软件回退 |
 | `quote <nonce>` | 对 PCR 0/2/4/7 执行一次 `TPM2_Quote`，导出 `quote` 与 `quote-sig` |
 | `nvclear` | 清除非易失存储中的 `server-fingerprint` 与 `trust` |
 
-六个证明设置以 DHCP 标签 0x60-0x65 暴露，仅本次引导有效；`sbenroll` 以标签
-0x66 发布 `sbenroll-result`。
+六个证明设置（`ak-public`、`ak-name`、`ak-type`、`sb`、`quote`、`quote-sig`）
+以 DHCP 标签 0x60-0x65 暴露，`ek-public-fingerprint` / `ek-cert-fingerprint`
+使用标签 0x67 / 0x68，均仅本次引导有效；`sbenroll` 以标签 0x66 发布
+`sbenroll-result`。`ekpub` 失败不影响 `akgen` / `akpub` / `quote`；引导脚本在
+`akpub` 后执行 `ekpub`，失败继续引导。
 
 ## NVMe-oF 连接
 

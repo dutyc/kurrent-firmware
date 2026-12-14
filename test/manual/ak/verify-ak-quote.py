@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a TPM quote captured by test/manual/ak/ak-test.ipxe.
+"""Verify a TPM attestation log captured by test/manual/ak/ak-test.ipxe.
 
 Reads the serial log, extracts ak-public / ak-name / ak-type / quote /
 quote-sig, and checks the quotation the same way the control plane
@@ -7,11 +7,22 @@ does: TPMS_ATTEST structure, extraData == nonce, PCR 0/2/4/7 SHA-256
 selection, and the AK signature.  Optionally compares the PCR digest
 with a baseline digest.
 
+It also checks the endorsement key fingerprints: ek-public-fingerprint
+must be present as 64 lowercase hex digits; ek-cert-fingerprint, when
+present, must have the same shape, and --expect-ek-cert / --no-ek-cert
+enforce whether the EK certificate fingerprint is expected.
+
+With --no-tpm the log comes from a boot without a TPM: every command
+must report failure, no command output fields may be present, and the
+script must reach AK-TEST-DONE (it did not hang).
+
 This is a stand-alone check for boot-time acceptance; the authoritative
 implementation is the control plane's attestation module.
 
 Usage:
   python3 test/manual/ak/verify-ak-quote.py LOG NONCE [--baseline HEX]
+      [--expect-ek-cert | --no-ek-cert]
+  python3 test/manual/ak/verify-ak-quote.py --no-tpm LOG
 
 Output: one "OK ..." or "FAIL ..." line per check; exit status 1 on the
 first failure.
@@ -38,6 +49,48 @@ def field(log, name):
     if not m:
         raise Fail("missing %s in log" % name)
     return m.group(1)
+
+
+def optional_field(log, name):
+    m = re.search(r"^%s: (\S*)\r?$" % re.escape(name), log, re.M)
+    return m.group(1) if m else None
+
+
+def verify_ek(log, expect_cert):
+    ek_pub = optional_field(log, "ek-public-fingerprint")
+    if ek_pub is None:
+        raise Fail("missing ek-public-fingerprint in log")
+    if not re.fullmatch(r"[0-9a-f]{64}", ek_pub):
+        raise Fail("ek-public-fingerprint is not 64 lowercase hex digits")
+    if "EKPUB-FAILED" in log:
+        raise Fail("ekpub reported failure")
+    print("OK   ek-public-fingerprint %s" % ek_pub)
+    ek_cert = optional_field(log, "ek-cert-fingerprint")
+    if ek_cert is not None and not re.fullmatch(r"[0-9a-f]{64}", ek_cert):
+        raise Fail("ek-cert-fingerprint is not 64 lowercase hex digits")
+    if expect_cert is True and ek_cert is None:
+        raise Fail("expected ek-cert-fingerprint in log")
+    if expect_cert is False and ek_cert is not None:
+        raise Fail("unexpected ek-cert-fingerprint in log")
+    if ek_cert is None:
+        print("OK   ek-cert-fingerprint absent")
+    else:
+        print("OK   ek-cert-fingerprint %s" % ek_cert)
+
+
+def verify_no_tpm(log):
+    for marker in ("AKGEN-FAILED", "AKPUB-FAILED", "EKPUB-FAILED",
+                   "QUOTE-FAILED"):
+        if marker not in log:
+            raise Fail("missing %s marker" % marker)
+    if "=== AK-TEST-DONE ===" not in log.replace("\r", ""):
+        raise Fail("script did not reach AK-TEST-DONE")
+    for name in ("ak-public", "ak-name", "ak-type",
+                 "ek-public-fingerprint", "ek-cert-fingerprint",
+                 "quote", "quote-sig"):
+        if optional_field(log, name) is not None:
+            raise Fail("%s present without a TPM" % name)
+    print("OK   no-TPM failures reported and script completed")
 
 
 class Reader:
@@ -137,15 +190,39 @@ def verify(log, nonce, baseline):
 def main():
     args = sys.argv[1:]
     baseline = None
+    expect_cert = None
+    no_tpm = False
     if "--baseline" in args:
         i = args.index("--baseline")
         baseline = args[i + 1]
         del args[i:i + 2]
+    if "--expect-ek-cert" in args:
+        expect_cert = True
+        args.remove("--expect-ek-cert")
+    if "--no-ek-cert" in args:
+        if expect_cert is True:
+            sys.exit("--expect-ek-cert and --no-ek-cert are exclusive")
+        expect_cert = False
+        args.remove("--no-ek-cert")
+    if "--no-tpm" in args:
+        no_tpm = True
+        args.remove("--no-tpm")
+    if no_tpm:
+        if len(args) != 1:
+            sys.exit(__doc__)
+        log = open(args[0], "rb").read().decode("utf-8", "replace")
+        try:
+            verify_no_tpm(log)
+        except Fail as exc:
+            print("FAIL %s" % exc)
+            sys.exit(1)
+        return
     if len(args) != 2:
         sys.exit(__doc__)
     log = open(args[0], "rb").read().decode("utf-8", "replace")
     try:
         digest = verify(log, args[1], baseline)
+        verify_ek(log, expect_cert)
     except Fail as exc:
         print("FAIL %s" % exc)
         sys.exit(1)

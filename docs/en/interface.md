@@ -30,7 +30,7 @@ respect to registration (registration happens only during a window, through
 
 | Endpoint | Request | Response |
 |---|---|---|
-| `GET /boot/phase` | — | `#!ipxe` body running `sbenroll` when a platform registration window is open; empty body otherwise |
+| `GET /boot/phase` | — | `#!ipxe` body running `sbenroll` when a deployment enrollment window is open; empty body otherwise |
 | `GET /devices/enroll-report` | `mac`, `result` | consumed after `sbenroll` |
 | `GET /devices/report` | see below | empty `#!ipxe` body |
 | `GET /devices/challenge` | `mac` | `#!ipxe` body `set nonce <64 hex>` |
@@ -43,12 +43,21 @@ Firmware device reporting (patch 0004 + TPM identity):
 ```
 mac, uuid, manufacturer, product, serial, cpumodel,
 mem-total, mem-type, mem-speed, chip, busid,
-ak_public, ak_name, ak_type, sb
+ak_public, ak_name, ak_type, sb,
+ek_public_fingerprint, ek_cert_fingerprint
 ```
 
 `mem-total` / `mem-type` / `mem-speed` come from SMBIOS type 17; `chip` is the
 PCI NIC device name (`${net0/chip}`). `ak_public` / `ak_name` / `ak_type` are
 the TPM attestation key identity and `sb` is the EFI Secure Boot state (`1`/`0`).
+
+`ek_public_fingerprint` is the SHA-256 of the EK public key SubjectPublicKeyInfo
+DER (64 lowercase hex digits) and is required for identity: the control plane
+pins `tpm_fingerprint` from it on first claim. `ek_cert_fingerprint` is the
+SHA-256 of the EK certificate DER in TPM NV (64 lowercase hex digits) and is
+optional; the firmware omits it when the TPM holds no EK certificate or the
+read fails. Absent optional parameters are omitted rather than sent as empty or
+literal values.
 
 ### `GET /boot-vars`
 
@@ -82,22 +91,39 @@ Variables set by the response body:
 | `os`, `os-version` | default system label for the menu |
 | `menu-default`, `menu-timeout` | menu behavior |
 
-## TPM attestation
+## TPM attestation and EK fingerprints
 
 The firmware creates an attestation key inside the TPM (`TPM2_CreatePrimary`,
 attributes `restricted | sign`, persistent at `0x81000001`; ECC P-256 preferred,
 RSA-2048 fallback). There is no software fallback: without a TPM the commands
 fail with `-ENODEV` / `-ENOENT`.
 
+The EK public key is read from the standard persistent EK handles
+`0x81010001` / `0x81010002` after validating the EK attributes; when neither is
+available the firmware derives the TCG standard EK template with
+`TPM2_CreatePrimary` under `TPM_RH_ENDORSEMENT` (ECC P-256 preferred, RSA-2048
+fallback, standard authPolicy), reads `outPublic` and immediately calls
+`TPM2_FlushContext`, so the EK is never persisted. `ekpub` computes
+SHA-256(SPKI DER) into `ek-public-fingerprint` (32 bytes, hexraw printing 64
+lowercase hex digits). When present, the EK certificate is read in chunks from
+the NV indices (RSA `0x01c00002` / ECC `0x01c0000a`) and hashed incrementally
+to produce `ek-cert-fingerprint`; any read failure only omits the certificate
+fingerprint and does not block boot.
+
 | Command | Result |
 |---|---|
 | `akgen` | create or report the existing key |
 | `akpub` | export `ak-public`, `ak-name`, `ak-type`, `sb` |
+| `ekpub` | export `ek-public-fingerprint` and, when available, `ek-cert-fingerprint`; fails non-zero without a TPM or an EK, with no software fallback |
 | `quote <nonce>` | one `TPM2_Quote` over PCR 0/2/4/7, exporting `quote` and `quote-sig` |
 | `nvclear` | clear `server-fingerprint` and `trust` from non-volatile storage |
 
-The six attestation settings are exposed as DHCP tags 0x60-0x65 for the current
-boot only; `sbenroll` publishes `sbenroll-result` as tag 0x66.
+The six attestation settings (`ak-public`, `ak-name`, `ak-type`, `sb`, `quote`,
+`quote-sig`) are exposed as DHCP tags 0x60-0x65 and `ek-public-fingerprint` /
+`ek-cert-fingerprint` as tags 0x67 / 0x68, for the current boot only; `sbenroll`
+publishes `sbenroll-result` as tag 0x66. An `ekpub` failure does not fail
+`akgen` / `akpub` / `quote`; the boot script runs `ekpub` after `akpub` and
+continues booting if it fails.
 
 ## NVMe-oF connection
 

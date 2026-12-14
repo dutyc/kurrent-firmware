@@ -80,10 +80,14 @@ directory copies are byte-identical to the root artifact. `tools/verify-sb.sh`
 checks the signatures, the checksum list, the manifest (including the optional
 no-shell fields) and that no key or PEM file ended up in the output.
 
-The signed image boots in Setup Mode (or with Secure Boot off), and when a
-registration window is open it runs `sbenroll` to install PK/KEK/db and reboot
-into verified boot. See [interface.md](interface.md) for the `sbenroll` /
-`/boot/phase` contract and the device-identity flow.
+The signed image boots in Setup Mode (or with Secure Boot off); when the
+deployment enrollment window is open it runs `sbenroll` to install PK/KEK/db
+and reboots into verified boot. The boot flow also collects the device identity
+(`akgen` / `akpub` / `quote`) and the EK fingerprints (`ekpub` is embedded in
+the signed artifacts). See [interface.md](interface.md) for the `sbenroll` /
+`/boot/phase` contract, the `/devices/report` parameters and the degradation
+rules (a missing TPM fails the commands; a missing EK certificate omits the
+certificate fingerprint).
 
 ## NIC support
 

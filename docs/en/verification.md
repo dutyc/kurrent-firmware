@@ -28,6 +28,32 @@ make -C .cache/ipxe-upstream/src bin-x86_64-efi/tests.efi
 The full suite reports `all 11762 tests passed` on the serial console
 (`tls13` 110, `tls13conn` 27, `nvmetcp` 101, plus the baseline suites).
 
+## Manual TPM attestation and EK fingerprint tests
+
+`test/manual/ak/` provides the QEMU/OVMF + swtpm self-test for TPM attestation
+and EK fingerprints. Build the firmware with `test/manual/ak/ak-test.ipxe`
+embedded and deploy it to `diag/tmp/EFI/BOOT/BOOTX64.EFI` as described in
+`test/manual/README.md`, then run:
+
+```bash
+bash test/manual/ak/run-qemu-ak.sh 1               # first round: akgen/akpub/ekpub/quote
+bash test/manual/ak/run-qemu-ak.sh 2 --clean-nvram # reuse the AK and EK fingerprints
+bash test/manual/ak/run-qemu-ak.sh 2 --no-tpm      # no TPM: failures, no hang
+bash test/manual/ak/run-qemu-ak.sh 1 --ek-cert     # positive: provisioned fake test EK cert
+```
+
+Each round invokes `test/manual/ak/verify-ak-quote.py` on the serial log:
+- The `ek-public-fingerprint` printed by `ekpub` must be 64 lowercase hex digits;
+  `ek-cert-fingerprint`, when present, must have the same form.
+- Without a TPM (`--no-tpm`), `akgen` / `akpub` / `ekpub` / `quote` all fail and
+  the script reaches `AK-TEST-DONE` (no hang); the fingerprint settings stay
+  empty.
+- Without an EK certificate, `ekpub` still succeeds and omits
+  `ek-cert-fingerprint`, so reporting and boot continue; with `--ek-cert`
+  (`swtpm_setup --create-ek-cert` with a fake test CA certificate) the
+  certificate fingerprint must be present. Stand-alone checks select the
+  expected presence with `--expect-ek-cert` / `--no-ek-cert`.
+
 ## Isolated cold-boot acceptance
 
 The isolated bridge leaves the production `br0/4421` untouched:

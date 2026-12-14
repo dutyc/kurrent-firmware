@@ -79,7 +79,7 @@ Kurrent 的设备身份从“软件私钥签名”迁到“TPM 内证明密钥 +
 
 | 面 | 证据 |
 |---|---|
-| 固件补丁 | `patches/0011`（TPM 证明）、`patches/0012`（sbenroll）；12 补丁重放树哈希 `738f43542930ac4bb390b13b8db00ee791ef2a4f`；`reference/` 34 文件逐字节 0 差异 |
+| 固件补丁 | `patches/0011`（TPM 证明）、`patches/0012`（sbenroll）；12 补丁重放树哈希 `961b9e0ce5743672385cb8022f0b16d75d706e17`；`reference/` 34 文件逐字节 0 差异 |
 | TPM 证明 | QEMU/OVMF + swtpm：首登记 `device.attest ok`；冷重启 AK 复用且 `ak-name` 不变；负向 `pcr_mismatch` / `nonce_invalid` / `no_tpm` 均按预期失败 |
 | Secure Boot 注册 | QEMU/OVMF（空变量、Setup Mode）+ swtpm：PK/KEK/db 写入、结果 `ok`；重启后验签通过并上报 `sb=1`；重复执行 `ok (already enrolled)` 不写变量；预置厂商 PK 报 `foreign` 且变量不变 |
 | 首跳目标 | `build/build-sb.sh` 的 `KURRENT_SB_TARGET`；`dist/secureboot/snponly-sb.efi`（`ipxe` 目标为 `ipxe-sb.efi`）经 `sbverify` 验签通过 |
