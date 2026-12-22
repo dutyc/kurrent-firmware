@@ -9,7 +9,7 @@ build() {
     # Host-side NVMe/TCP and TLS handshake modules. modprobe names use
     # underscores; the files are nvme-tcp.ko / nvme-keyring.ko.
     local _m
-    for _m in nvme nvme_fabrics nvme_tcp nvme_auth tls nvme_keyring; do
+    for _m in ipv6 nvme nvme_fabrics nvme_tcp nvme_auth tls nvme_keyring; do
         modinfo -n "$_m" >/dev/null 2>&1 && add_module "$_m"
     done
     # kTLS installs the negotiated TLS 1.3 cipher through the crypto API after

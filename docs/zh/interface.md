@@ -75,7 +75,9 @@ mac, hostname, nonce, attestation
 |---|---|
 | `disk-nqn` | 默认盘的完整 NVMe 子系统 NQN |
 | `base-iqn` | 由盘 IQN 派生的 iSCSI base 前缀（供 `initiator-iqn`） |
-| `storager-ip` | 存储节点数据面地址 |
+| `storager-ip` | 存储节点数据面地址（裸 IPv4/IPv6） |
+| `data-plane-adrfam` | 数据面地址族（`ipv4` / `ipv6`；缺省按 `ipv4`） |
+| `storager-uri-host` | URI 主机字段：IPv4 原样，IPv6 带方括号 |
 | `iscsi-sep` | iSCSI root 连接符（stgt 为 `:::1:`，LIO 为 `::::`）；仅 nvmet 之外的后端 |
 | `hostnqn` | 固件连接的 host NQN 覆盖值 |
 | `nbft-secret` | DH-HMAC-CHAP 密钥（`DHHC-1:…`） |
@@ -118,8 +120,14 @@ EK 证书并边读边计算 SHA-256(DER)，得到 `ek-cert-fingerprint`；读取
 URI 形态：
 
 ```
-nvme://<traddr>:<trsvcid>/<nqn>[?secret=<DHHC-1 key>][&tls_psk=<hex>][&tls_trsvcid=<port>]
+nvme://<storager-uri-host>:<trsvcid>/<nqn>[?secret=<DHHC-1 key>][&tls_psk=<hex>][&tls_trsvcid=<port>]
 ```
+
+`data-plane-adrfam` 为 `ipv6` 时，控制面把 `storager-uri-host` 设为带方括号的
+IPv6 地址；固件在建立 socket/TLS 连接和写入 NBCT `traddr` 前去掉方括号，内核
+`nvme connect -a` 与 initramfs `/etc/hosts` 均使用裸 IPv6 地址。菜单脚本缺省
+`data-plane-adrfam=ipv4`、`storager-uri-host=${storager-ip}`，仅 IPv4 目标设置
+`netX/gateway ${storager-ip}`；IPv6 目标使用 RA/DHCPv6 路由。
 
 当 URI 端口等于 `tls_trsvcid` 时，固件对该连接执行 TLS 1.3 PSK 握手（身份
 `NVMe0R01 <hostnqn> <subsysnqn>`）；否则为明文连接，仅用于本地测试目标。
@@ -129,5 +137,7 @@ nvme://<traddr>:<trsvcid>/<nqn>[?secret=<DHHC-1 key>][&tls_psk=<hex>][&tls_trsvc
 
 认证引导时，固件安装一张内存中的 ACPI 表，签名 `NBCT`，按会话携带
 `traddr` / `trsvcid` / `nqn` / `hostnqn` / `secret` / `tls_trsvcid` / `tls_psk`。
-initramfs 种子模块（`initramfs-nbft/nbft-connect`）读取该表，以
-`nvme connect --dhchap-secret` 或 `--tls` 重连，内核段不再二次从网络取凭据。
+`traddr` 以裸 IPv4/IPv6 地址保存。initramfs 种子模块（`initramfs-nbft/nbft-connect`）
+读取该表，以 `nvme connect --dhchap-secret` 或 `--tls` 重连，并按目标地址族只配置
+IPv4 或 IPv6（静态 IPv6 记录使用前缀长度，不生成 IPv4 掩码），内核段不再二次从
+网络取凭据。

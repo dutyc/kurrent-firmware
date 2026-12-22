@@ -21,6 +21,15 @@ cmdline_has() {
     return 1
 }
 
+target_adrfam() {
+    local family
+    family="$(/bin/sh /usr/local/sbin/nbft-connect --target-adrfam 2>/dev/null || true)"
+    case "$family" in
+    ipv6) printf '%s\n' ipv6 ;;
+    *) printf '%s\n' ipv4 ;;
+    esac
+}
+
 have_ipv4() {
     local d
     for d in /sys/class/net/*; do
@@ -30,10 +39,24 @@ have_ipv4() {
     return 1
 }
 
-wait_ipv4() {
-    local t=0
+have_ipv6() {
+    local d
+    for d in /sys/class/net/*; do
+        [ "${d##*/}" = "lo" ] && continue
+        ip -6 addr show dev "${d##*/}" 2>/dev/null | \
+            grep -q 'inet6 .*scope global' && return 0
+    done
+    return 1
+}
+
+wait_net() {
+    local family="${1:-ipv4}" t=0
     while [ "$t" -lt 120 ]; do
-        have_ipv4 && return 0
+        if [ "$family" = "ipv6" ]; then
+            have_ipv6 && return 0
+        else
+            have_ipv4 && return 0
+        fi
         sleep 1
         t=$((t + 1))
     done
@@ -58,27 +81,47 @@ start_tlshd() {
 }
 
 apply_static_nbft() {
-    local i=0 iface mac proto vlan ipaddr prefix netmask gateway
+    local i=0 iface mac proto family vlan ipaddr prefix netmask gateway
     while [ "$i" -lt "${NBFT_ENTRY_COUNT:-0}" ]; do
         eval "iface=\$NBFT_IFACE_${i}"
         eval "mac=\$NBFT_MAC_${i}"
         eval "proto=\$NBFT_PROTO_${i}"
+        eval "family=\$NBFT_FAMILY_${i}"
         eval "vlan=\$NBFT_VLAN_${i}"
         eval "ipaddr=\$NBFT_IP_${i}"
         eval "prefix=\$NBFT_PREFIX_${i}"
         eval "netmask=\$NBFT_NETMASK_${i}"
         eval "gateway=\$NBFT_GATEWAY_${i}"
+        case "$family" in
+        ipv6|ipv4) ;;
+        *)
+            case "$ipaddr" in
+            *:*) family=ipv6 ;;
+            *) family=ipv4 ;;
+            esac
+            ;;
+        esac
         if [ -n "$vlan" ]; then
             warn "VLAN ${iface}.${vlan} unsupported, skipping"
         elif [ -z "$iface" ]; then
             warn "no interface for MAC ${mac}, skipping"
         elif [ "$proto" = "static" ] && [ -n "$ipaddr" ]; then
             ip link set dev "$iface" up
-            ip addr replace "$ipaddr/$prefix" dev "$iface" 2>/dev/null || \
-                ip addr add "$ipaddr" netmask "$netmask" dev "$iface" 2>/dev/null || \
-                warn "cannot configure $ipaddr on $iface"
-            if [ -n "$gateway" ] && [ "$gateway" != "0.0.0.0" ]; then
-                ip route replace default via "$gateway" 2>/dev/null || true
+            if [ "$family" = "ipv6" ]; then
+                ip -6 addr replace "$ipaddr/${prefix:-128}" dev "$iface" 2>/dev/null || \
+                    ip -6 addr add "$ipaddr/${prefix:-128}" dev "$iface" 2>/dev/null || \
+                    warn "cannot configure $ipaddr on $iface"
+                if [ -n "$gateway" ] && [ "$gateway" != "::" ] && \
+                   [ "$gateway" != "0.0.0.0" ]; then
+                    ip -6 route replace default via "$gateway" dev "$iface" 2>/dev/null || true
+                fi
+            else
+                ip addr replace "$ipaddr/$prefix" dev "$iface" 2>/dev/null || \
+                    ip addr add "$ipaddr" netmask "$netmask" dev "$iface" 2>/dev/null || \
+                    warn "cannot configure $ipaddr on $iface"
+                if [ -n "$gateway" ] && [ "$gateway" != "0.0.0.0" ]; then
+                    ip route replace default via "$gateway" 2>/dev/null || true
+                fi
             fi
         fi
         i=$((i + 1))
@@ -92,7 +135,9 @@ nbft_needs_dhcp() {
     [ "${NBFT_ENTRY_COUNT:-0}" -gt 0 ] || return 0
     while [ "$i" -lt "$NBFT_ENTRY_COUNT" ]; do
         eval "proto=\$NBFT_PROTO_${i}"
-        [ "$proto" = "dhcp" ] && found=1
+        case "$proto" in
+        dhcp|dhcp6) found=1 ;;
+        esac
         i=$((i + 1))
     done
     [ "$found" = 1 ]
@@ -141,7 +186,13 @@ dhcp_candidates() {
 }
 
 run_dhcp() {
-    local ifaces iface tried=0
+    local ifaces iface tried=0 family="${1:-}" dhcp_arg=-4
+    if [ -z "$family" ]; then
+        family="$(target_adrfam)"
+    fi
+    if [ "$family" = "ipv6" ]; then
+        dhcp_arg=-6
+    fi
     if [ ! -x /usr/bin/dhcpcd ]; then
         warn "dhcpcd missing; cannot configure DHCP"
         return 0
@@ -153,19 +204,31 @@ run_dhcp() {
     ifaces=$(dhcp_candidates)
     [ -n "$ifaces" ] || { warn "no usable interface"; return 0; }
     mkdir -p /var/lib/dhcpcd 2>/dev/null || true
-    log "DHCP candidates: $(printf '%s' "$ifaces" | tr '\n' ' ')"
+    log "DHCP family: $family; candidates: $(printf '%s' "$ifaces" | tr '\n' ' ')"
     for iface in $ifaces; do
         tried=$((tried + 1))
         log "DHCP attempt $tried on $iface (carrier=$(iface_carrier "$iface"))"
-        /usr/bin/dhcpcd -4 -1 -t 30 "$iface" >/dev/ttyS0 2>&1 || \
+        /usr/bin/dhcpcd "$dhcp_arg" -1 -t 30 "$iface" >/dev/ttyS0 2>&1 || \
             warn "dhcpcd failed on $iface"
-        if have_ipv4; then
-            log "IPv4 obtained via $iface (attempt $tried)"
-            break
+        if [ "$family" = "ipv6" ]; then
+            if have_ipv6; then
+                log "IPv6 obtained via $iface (attempt $tried)"
+                break
+            fi
+        else
+            if have_ipv4; then
+                log "IPv4 obtained via $iface (attempt $tried)"
+                break
+            fi
         fi
     done
-    have_ipv4 || warn "no IPv4 after $tried DHCP attempt(s): $(printf '%s' "$ifaces" | tr '\n' ' ')"
-    log "ip: $(ip -4 -br addr 2>/dev/null | tr '\n' ';')"
+    if [ "$family" = "ipv6" ]; then
+        have_ipv6 || warn "no IPv6 after $tried DHCP attempt(s): $(printf '%s' "$ifaces" | tr '\n' ' ')"
+        log "ip: $(ip -6 -br addr 2>/dev/null | tr '\n' ';')"
+    else
+        have_ipv4 || warn "no IPv4 after $tried DHCP attempt(s): $(printf '%s' "$ifaces" | tr '\n' ' ')"
+        log "ip: $(ip -4 -br addr 2>/dev/null | tr '\n' ';')"
+    fi
 }
 
 # Connect under one session keyring. The initramfs has no login session, so a
@@ -195,7 +258,7 @@ connect_session() {
 }
 
 run_hook() {
-    local tbl
+    local tbl family
     log "enter; cmdline: $(cat /proc/cmdline 2>/dev/null)"
     [ -e /run/nbft-done ] && return 0
     if ! cmdline_has nbft_auto; then
@@ -217,6 +280,7 @@ run_hook() {
         return 0
     }
 
+    modprobe -q ipv6 2>/dev/null || true
     modprobe -q nvme 2>/dev/null || true
     modprobe -q nvme_fabrics 2>/dev/null || true
     modprobe -q nvme_tcp 2>/dev/null || true
@@ -224,22 +288,29 @@ run_hook() {
     modprobe -q tls 2>/dev/null || true
     modprobe -q nvme_keyring 2>/dev/null || true
 
+    family="$(target_adrfam)"
+    log "target address family: $family"
     eval "$(/bin/sh /usr/local/sbin/nbft-connect)" || warn "NBFT parse failed"
     log "nbft entries=${NBFT_ENTRY_COUNT:-0}"
     if nbft_needs_dhcp; then
-        run_dhcp
+        run_dhcp "$family"
     else
         log "static NBFT config; skip DHCP"
     fi
     apply_static_nbft
 
-    log "waiting for IPv4"
-    if ! wait_ipv4; then
-        log "ip: $(ip -4 -br addr 2>/dev/null | tr '\n' ';')"
-        warn "no IPv4 after 120s; refusing to connect (no plaintext fallback)"
+    log "waiting for $family"
+    if ! wait_net "$family"; then
+        if [ "$family" = "ipv6" ]; then
+            log "ip: $(ip -6 -br addr 2>/dev/null | tr '\n' ';')"
+            warn "no IPv6 after 120s; refusing to connect (no plaintext fallback)"
+        else
+            log "ip: $(ip -4 -br addr 2>/dev/null | tr '\n' ';')"
+            warn "no IPv4 after 120s; refusing to connect (no plaintext fallback)"
+        fi
         return 0
     fi
-    log "IPv4 ready"
+    log "$family ready"
     connect_session
 
     udevadm settle 2>/dev/null || true

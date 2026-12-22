@@ -5,7 +5,7 @@
 # The distributions keep their own A/B stages (package manager, kernel/initrd,
 # dracut modules, network stack); this library owns the A-F stages that must
 # behave identically: argument parsing, C/D/F, the whole E disk layout, and the
-# in-initrd 95nbft runtime hook (including wait_ipv4/start_tlshd).
+# in-initrd 95nbft runtime hook (including family-aware wait/start_tlshd).
 #
 # Callers must set before golden_init:
 #   SCRIPT_DIR, KVER, MIRROR, GRUB_ARGS, MENU_LABEL,
@@ -786,11 +786,15 @@ EOF
 #   $2 = unit that owns initrd DHCP (NetworkManager.service / systemd-networkd.service)
 #   $3 = shell used to run nbft-connect (bash on RHEL/SUSE, dash on Fedora)
 golden_write_nbft_hook() {
-    local mod=$1 nm_unit=$2 nbft_sh=$3
+    local mod=$1 nm_unit=$2 nbft_sh=$3 net_mode=nm
+    case "$nm_unit" in
+    *networkd*) net_mode=networkd ;;
+    esac
     cat > "$mod/nbft.sh" <<EOF
 #!/bin/bash
 # 95nbft runtime hook (pre-mount): NBFT/NBCT -> NVMe-oF sessions.
-# Networking is owned by ${nm_unit}; this hook only waits for IPv4, starts
+# Networking is owned by ${nm_unit}; this hook waits for the address
+# family of the NBCT/NBFT target, configures that family only, starts
 # tlshd, applies NBFT static entries and connects the NBCT credentials.
 # nbft-connect runs under ${nbft_sh}: RHEL/SUSE base repositories ship no dash
 # and the component strips NBFT NUL padding explicitly; Fedora requires dash.
@@ -798,16 +802,131 @@ golden_write_nbft_hook() {
 log() { echo "95nbft: \$*" > /dev/kmsg 2>/dev/null || echo "95nbft: \$*"; }
 
 BOOT_IFACE=
+NET_MODE=${net_mode}
+TARGET_FAMILY=ipv4
 
-wait_ipv4() {
+configure_networkd() {
+    local dir=/run/systemd/network
+    mkdir -p "\$dir"
+    if [ "\$TARGET_FAMILY" = "ipv6" ]; then
+        printf '%s\n' \
+            '[Match]' \
+            'Type=ether' \
+            '' \
+            '[Network]' \
+            'DHCP=ipv6' \
+            'KeepConfiguration=yes' \
+            'IPv6AcceptRA=yes' > "\$dir/09-nbft.network"
+    else
+        printf '%s\n' \
+            '[Match]' \
+            'Type=ether' \
+            '' \
+            '[Network]' \
+            'DHCP=ipv4' \
+            'KeepConfiguration=yes' \
+            '' \
+            '[DHCPv4]' \
+            'SendRelease=no' > "\$dir/09-nbft.network"
+    fi
+}
+
+configure_nm() {
+    local dir=/etc/NetworkManager/system-connections
+    local method4=disabled method6=auto
+    [ "\$TARGET_FAMILY" = "ipv4" ] && { method4=auto; method6=disabled; }
+    mkdir -p "\$dir"
+    printf '%s\n' \
+        '[connection]' \
+        'id=kurrent-nbft' \
+        'type=ethernet' \
+        'autoconnect=true' \
+        'autoconnect-priority=100' \
+        '[ethernet]' \
+        '[ipv4]' \
+        "method=\$method4" \
+        '[ipv6]' \
+        "method=\$method6" > "\$dir/95nbft.nmconnection"
+    chmod 600 "\$dir/95nbft.nmconnection"
+}
+
+apply_static_nbft() {
+    local i=0 iface mac proto family vlan ipaddr prefix netmask gateway
+    while [ "\$i" -lt "\${NBFT_ENTRY_COUNT:-0}" ]; do
+        eval "iface=\\\$NBFT_IFACE_\${i}"
+        eval "mac=\\\$NBFT_MAC_\${i}"
+        eval "proto=\\\$NBFT_PROTO_\${i}"
+        eval "family=\\\$NBFT_FAMILY_\${i}"
+        eval "vlan=\\\$NBFT_VLAN_\${i}"
+        eval "ipaddr=\\\$NBFT_IP_\${i}"
+        eval "prefix=\\\$NBFT_PREFIX_\${i}"
+        eval "netmask=\\\$NBFT_NETMASK_\${i}"
+        eval "gateway=\\\$NBFT_GATEWAY_\${i}"
+        case "\$family" in
+        ipv6|ipv4) ;;
+        *)
+            case "\$ipaddr" in
+            *:*) family=ipv6 ;;
+            *) family=ipv4 ;;
+            esac
+            ;;
+        esac
+        if [ -n "\$vlan" ]; then
+            log "WARNING: VLAN \${iface}.\${vlan} unsupported, skipping"
+        elif [ -z "\$iface" ]; then
+            log "WARNING: no interface for MAC \${mac}, skipping"
+        elif [ "\$proto" = "static" ] && [ -n "\$ipaddr" ]; then
+            ip link set dev "\$iface" up
+            if [ "\$family" = "ipv6" ]; then
+                ip -6 addr replace "\$ipaddr/\${prefix:-128}" dev "\$iface" 2>/dev/null || \\
+                    ip -6 addr add "\$ipaddr/\${prefix:-128}" dev "\$iface" 2>/dev/null || \\
+                    log "WARNING: cannot configure \$ipaddr on \$iface"
+                [ -n "\$gateway" ] && [ "\$gateway" != "::" ] && \\
+                    [ "\$gateway" != "0.0.0.0" ] && \\
+                    ip -6 route replace default via "\$gateway" dev "\$iface" 2>/dev/null || true
+            else
+                ip addr replace "\$ipaddr/\$prefix" dev "\$iface" 2>/dev/null || \\
+                    ip addr add "\$ipaddr" netmask "\$netmask" dev "\$iface" 2>/dev/null || \\
+                    log "WARNING: cannot configure \$ipaddr on \$iface"
+                [ -n "\$gateway" ] && [ "\$gateway" != "0.0.0.0" ] && \\
+                    ip route replace default via "\$gateway" 2>/dev/null || true
+            fi
+        fi
+        i=\$((i + 1))
+    done
+}
+
+# Only a purely static NBFT configuration skips DHCP; NBCT-only boots have
+# no NBFT entries and still obtain an address.
+nbft_needs_dhcp() {
+    local i=0 proto found=0
+    [ "\${NBFT_ENTRY_COUNT:-0}" -gt 0 ] || return 0
+    while [ "\$i" -lt "\$NBFT_ENTRY_COUNT" ]; do
+        eval "proto=\\\$NBFT_PROTO_\${i}"
+        case "\$proto" in
+        dhcp|dhcp6) found=1 ;;
+        esac
+        i=\$((i + 1))
+    done
+    [ "\$found" = 1 ]
+}
+
+wait_net() {
     local t=0 d dev
     while [ "\$t" -lt 120 ]; do
         for d in /sys/class/net/*; do
             dev=\${d##*/}
             [ "\$dev" = "lo" ] && continue
-            if ip -4 addr show dev "\$dev" 2>/dev/null | grep -q 'inet '; then
-                BOOT_IFACE=\$dev
-                return 0
+            if [ "\$TARGET_FAMILY" = "ipv6" ]; then
+                if ip -6 addr show dev "\$dev" 2>/dev/null | grep -q 'inet6 .*scope global'; then
+                    BOOT_IFACE=\$dev
+                    return 0
+                fi
+            else
+                if ip -4 addr show dev "\$dev" 2>/dev/null | grep -q 'inet '; then
+                    BOOT_IFACE=\$dev
+                    return 0
+                fi
             fi
         done
         # One late start of the DHCP owner (covers an abnormal dracut net stage).
@@ -835,7 +954,7 @@ start_tlshd() {
 }
 
 main() {
-    local nbft_auto= x out rc TBL iface mac proto vlan ipaddr prefix netmask gateway i
+    local nbft_auto= x out rc TBL
     [ -e /run/nbft-done ] && return 0
     for x in \$(cat /proc/cmdline); do
         [ "\$x" = "nbft_auto" ] && nbft_auto=1
@@ -849,43 +968,36 @@ main() {
         : > /run/nbft-done
         return 0
     fi
-    log "NBFT/NBCT present, waiting for network"
+    TARGET_FAMILY="\$(${nbft_sh} /usr/libexec/nbft-connect --target-adrfam 2>/dev/null)"
+    case "\$TARGET_FAMILY" in
+    ipv6) ;;
+    *) TARGET_FAMILY=ipv4 ;;
+    esac
+    log "NBFT/NBCT present, target \$TARGET_FAMILY"
     udevadm settle
-    systemctl start ${nm_unit} >/dev/null 2>&1 || true
-    wait_ipv4 || log "WARNING: no IPv4 after 120s, connecting anyway"
+    eval "\$(${nbft_sh} /usr/libexec/nbft-connect)" || log "WARNING: NBFT parse failed"
+
+    if nbft_needs_dhcp; then
+        if [ "\$NET_MODE" = "networkd" ]; then
+            configure_networkd
+            systemctl restart systemd-networkd.service >/dev/null 2>&1 || true
+        elif [ "\$TARGET_FAMILY" = "ipv6" ]; then
+            configure_nm
+            systemctl restart NetworkManager.service >/dev/null 2>&1 || true
+        else
+            systemctl start ${nm_unit} >/dev/null 2>&1 || true
+        fi
+    else
+        log "static NBFT configuration; skip DHCP setup"
+    fi
+    apply_static_nbft
+    wait_net || log "WARNING: no \$TARGET_FAMILY address after 120s, connecting anyway"
 
     modprobe -q nvme_tcp 2>/dev/null || modprobe -q nvme-tcp 2>/dev/null || \\
         log "WARNING: nvme_tcp module not found"
     modprobe -q tls 2>/dev/null || true
     modprobe -q nvme-keyring 2>/dev/null || modprobe -q nvme_keyring 2>/dev/null || true
     start_tlshd
-
-    eval "\$(${nbft_sh} /usr/libexec/nbft-connect)" || log "WARNING: NBFT parse failed"
-
-    i=0
-    while [ "\$i" -lt "\${NBFT_ENTRY_COUNT:-0}" ]; do
-        eval "iface=\\\$NBFT_IFACE_\${i}"
-        eval "mac=\\\$NBFT_MAC_\${i}"
-        eval "proto=\\\$NBFT_PROTO_\${i}"
-        eval "vlan=\\\$NBFT_VLAN_\${i}"
-        eval "ipaddr=\\\$NBFT_IP_\${i}"
-        eval "prefix=\\\$NBFT_PREFIX_\${i}"
-        eval "netmask=\\\$NBFT_NETMASK_\${i}"
-        eval "gateway=\\\$NBFT_GATEWAY_\${i}"
-        if [ -n "\$vlan" ]; then
-            log "WARNING: VLAN \${iface}.\${vlan} unsupported, skipping"
-        elif [ -z "\$iface" ]; then
-            log "WARNING: no interface for MAC \${mac}, skipping"
-        elif [ "\$proto" = "static" ] && [ -n "\$ipaddr" ]; then
-            ip link set dev "\$iface" up
-            ip addr replace "\$ipaddr/\$prefix" dev "\$iface" 2>/dev/null || \\
-                ip addr add "\$ipaddr" netmask "\$netmask" dev "\$iface" 2>/dev/null || \\
-                log "WARNING: cannot configure \$ipaddr on \$iface"
-            [ -n "\$gateway" ] && [ "\$gateway" != "0.0.0.0" ] && \\
-                ip route replace default via "\$gateway" 2>/dev/null || true
-        fi
-        i=\$((i + 1))
-    done
 
     out=\$(${nbft_sh} /usr/libexec/nbft-connect --connect --verbose 2>&1)
     rc=\$?

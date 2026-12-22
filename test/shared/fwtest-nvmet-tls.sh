@@ -4,6 +4,8 @@
 # 用法（root）:
 #   bash test/shared/fwtest-nvmet-tls.sh setup <image> <subsysnqn> <hostnqn> <dhhc-secret> [traddr] [trsvcid] [portid]
 #   bash test/shared/fwtest-nvmet-tls.sh teardown <subsysnqn> <hostnqn> <portid>
+#   traddr 支持 IPv4 与 IPv6（裸地址或带方括号）；addr_adrfam 默认按 traddr
+#   是否含冒号自动选择，也可用环境变量 ADDR_ADRFAM=ipv4|ipv6 显式指定。
 #
 # 设计要点：
 #   - 端口级 addr_tsas=tls1.3 / addr_treq=required：连接必须 TLS；
@@ -97,6 +99,22 @@ setup)
     TRADDR=${6:-192.168.81.1}
     TRSVCID=${7:-4421}
     PORTID=${8:-3}
+    # Accept the URI bracketed form here; the configfs address is bare.
+    case "$TRADDR" in
+    \[*\]) TRADDR=${TRADDR#[}; TRADDR=${TRADDR%]} ;;
+    esac
+    if [ -n "${ADDR_ADRFAM:-}" ]; then
+        ADRFAM=$ADDR_ADRFAM
+    else
+        case "$TRADDR" in
+        *:*) ADRFAM=ipv6 ;;
+        *) ADRFAM=ipv4 ;;
+        esac
+    fi
+    case "$ADRFAM" in
+    ipv4|ipv6) ;;
+    *) echo "ERROR: ADDR_ADRFAM must be ipv4 or ipv6: $ADRFAM" >&2; exit 1 ;;
+    esac
     PSK=$(psk_from_secret "$SECRET")
     echo "==> PSK: $PSK"
 
@@ -111,7 +129,7 @@ setup)
 
     # 先建 port 并写 TLS 属性（端口一旦 link 子系统即不可再改 addr_tsas）
     mkdir -p "$SYS/ports/$PORTID"
-    echo ipv4 > "$SYS/ports/$PORTID/addr_adrfam"
+    echo "$ADRFAM" > "$SYS/ports/$PORTID/addr_adrfam"
     echo tcp > "$SYS/ports/$PORTID/addr_trtype"
     echo -n "$TRADDR" > "$SYS/ports/$PORTID/addr_traddr"
     echo "$TRSVCID" > "$SYS/ports/$PORTID/addr_trsvcid"
@@ -132,7 +150,7 @@ setup)
     ln -sfn "$SYS/subsystems/$NQN" "$SYS/ports/$PORTID/subsystems/$NQN"
 
     echo "==> 靶场就绪"
-    echo "  port:   $TRADDR:$TRSVCID (tls1.3, treq=required)"
+    echo "  port:   $TRADDR:$TRSVCID (${ADRFAM}, tls1.3, treq=required)"
     echo "  subsys: $NQN"
     echo "  host:   $HOSTNQN (allowed_hosts)"
     echo "  image:  $IMG"

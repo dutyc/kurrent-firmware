@@ -25,12 +25,16 @@ goto start
 
 :boot-os
 echo Booting ${os} via NVMe-oF for ${initiator-iqn}
-set netX/gateway ${storager-ip}
+# /boot-vars supplies the data-plane family and URI host; keep IPv4 defaults.
+isset ${data-plane-adrfam} || set data-plane-adrfam ipv4
+isset ${storager-uri-host} || set storager-uri-host ${storager-ip}
+# IPv4 uses the storage target as gateway; IPv6 uses RA/DHCPv6 routes.
+iseq ${data-plane-adrfam} ipv6 || set netX/gateway ${storager-ip}
 isset ${nbft-tls-port} || goto failed
 isset ${nbft-tls-psk} || goto failed
 isset ${disk-nqn} || goto failed
 set nvme-sep ?
-set root-path nvme://${storager-ip}:${nbft-tls-port}/${disk-nqn}
+set root-path nvme://${storager-uri-host}:${nbft-tls-port}/${disk-nqn}
 isset ${nbft-secret} && set root-path ${root-path}?secret=${nbft-secret} && set nvme-sep & ||
 set root-path ${root-path}${nvme-sep}tls_psk=${nbft-tls-psk}&tls_trsvcid=${nbft-tls-port}
 set keep-san 1

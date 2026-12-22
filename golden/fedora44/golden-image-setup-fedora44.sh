@@ -186,7 +186,7 @@ phase_b() {
 }
 
 # Fedora dracut integration: the only differences from the NetworkManager
-# variants are the DHCP owner (systemd-networkd + 09-nbft.network) and the
+# variants are the DHCP owner (systemd-networkd + runtime 09-nbft.network) and the
 # interpreter used for nbft-connect (dash is installed and required here).
 install_dracut_module() {
     local mod=/usr/lib/dracut/modules.d/95nbft
@@ -194,8 +194,8 @@ install_dracut_module() {
     cat > "$mod/module-setup.sh" <<'EOF'
 #!/bin/bash
 # 95nbft - NBFT/NBCT consumer (golden image injection, Fedora variant).
-# dracut-108 has no network-legacy: initrd DHCP is owned by systemd-networkd
-# (systemd-network-management + the 09-nbft.network static configuration).
+# dracut-108 has no network-legacy: initrd DHCP is owned by systemd-networkd;
+# nbft.sh writes /run/systemd/network/09-nbft.network for the target family.
 check() { [ -x /usr/libexec/nbft-connect ] || return 1; return 0; }
 depends() { echo "rootfs-block systemd-network-management"; }
 install() {
@@ -203,7 +203,6 @@ install() {
     # kernel-side TLS; dash runs nbft-connect (see the hook header).
     inst_multiple -o nvme dash jq ip udevadm modprobe grep awk sed cut tr dd head wc od stat keyctl tlshd
     inst_simple /usr/libexec/nbft-connect
-    inst_simple "$moddir/09-nbft.network" "/usr/lib/systemd/network/09-nbft.network"
     inst_multiple -o /etc/tlshd.conf /etc/tlshd/config
     # GnuTLS @SYSTEM priority comes from crypto-policies; without it tlshd exits
     # with gnutls -50 (EINVAL) and kernel TLS fails.
@@ -218,23 +217,9 @@ install() {
     inst_hook pre-mount 30 "$moddir/nbft.sh"
 }
 EOF
-    cat > "$mod/09-nbft.network" <<'EOF'
-# 95nbft: initrd network configuration (the 09-* prefix precedes the
-# network-generator 10-* files). The golden image always boots with ip=dhcp;
-# NBFT static entries are applied on top by nbft.sh.
-[Match]
-Type=ether
-
-[Network]
-DHCP=ipv4
-KeepConfiguration=yes
-
-[DHCPv4]
-SendRelease=no
-EOF
     golden_write_nbft_hook "$mod" systemd-networkd.service dash
     chmod 0755 "$mod/module-setup.sh"
-    echo "    wrote dracut module $mod (module-setup.sh + nbft.sh + 09-nbft.network)"
+    echo "    wrote dracut module $mod (module-setup.sh + nbft.sh)"
 }
 
 main() {

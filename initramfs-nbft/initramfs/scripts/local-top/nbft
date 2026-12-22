@@ -53,6 +53,11 @@ eval "$(/usr/local/sbin/nbft-connect)" || exit 1
 # Without NBFT (NBCT-only boot) there are no HFI records to apply; the
 # connect step below consumes the NBCT credentials directly.
 NBFT_ENTRY_COUNT=${NBFT_ENTRY_COUNT:-0}
+TARGET_FAMILY="$(/usr/local/sbin/nbft-connect --target-adrfam 2>/dev/null || true)"
+case "${TARGET_FAMILY}" in
+ipv6) TARGET_FAMILY=ipv6 ;;
+*) TARGET_FAMILY=ipv4 ;;
+esac
 
 # 2. Apply network configuration.
 #    DHCP entries are left to configure_networking (dhcpcd/ipconfig).
@@ -61,10 +66,16 @@ NBFT_ENTRY_COUNT=${NBFT_ENTRY_COUNT:-0}
 #    pattern as open-iscsi's local-top/iscsi for iBFT.
 i=0
 DEVICE=
+DEVICE6=
+ipv4_dhcp=0
+ipv6_dhcp=0
+ipv4_static=0
+ipv6_static=0
 while [ "$i" -lt "${NBFT_ENTRY_COUNT}" ] ; do
 	eval "iface=\$NBFT_IFACE_${i}"
 	eval "mac=\$NBFT_MAC_${i}"
 	eval "proto=\$NBFT_PROTO_${i}"
+	eval "family=\$NBFT_FAMILY_${i}"
 	eval "vlan=\$NBFT_VLAN_${i}"
 	eval "ipaddr=\$NBFT_IP_${i}"
 	eval "prefix=\$NBFT_PREFIX_${i}"
@@ -72,6 +83,16 @@ while [ "$i" -lt "${NBFT_ENTRY_COUNT}" ] ; do
 	eval "gateway=\$NBFT_GATEWAY_${i}"
 	eval "dns0=\$NBFT_DNS0_${i}"
 	eval "dns1=\$NBFT_DNS1_${i}"
+
+	case "${family}" in
+	ipv6|ipv4) ;;
+	*)
+		case "${ipaddr}" in
+		*:*) family=ipv6 ;;
+		*) family=ipv4 ;;
+		esac
+		;;
+	esac
 
 	if [ -n "${vlan}" ] ; then
 		echo "nbft: WARNING: VLAN ${iface}.${vlan} not supported yet, skipping entry" >&2
@@ -85,9 +106,36 @@ while [ "$i" -lt "${NBFT_ENTRY_COUNT}" ] ; do
 		continue
 	fi
 
+	case "${proto}" in
+	dhcp) ipv4_dhcp=1 ;;
+	dhcp6) ipv6_dhcp=1 ;;
+	esac
+
 	if [ "${proto}" = "static" ] && [ -n "${ipaddr}" ] ; then
 		# Apply the static address from the NBFT table.
-		if [ -n "${prefix}" ] ; then
+		if [ "${family}" = "ipv6" ] ; then
+			ip link set dev "${iface}" up
+			ip -6 addr add "${ipaddr}/${prefix:-128}" dev "${iface}" 2>/dev/null || \
+				ip -6 addr replace "${ipaddr}/${prefix:-128}" dev "${iface}" 2>/dev/null || \
+				echo "nbft: WARNING: failed to configure ${ipaddr} on ${iface}" >&2
+			if [ -n "${gateway}" ] && [ "${gateway}" != "::" ] && \
+			   [ "${gateway}" != "0.0.0.0" ] ; then
+				ip -6 route add default via "${gateway}" dev "${iface}" 2>/dev/null || :
+			fi
+			# initramfs-tools reads static addresses from net6-<iface>.conf
+			# with PROTO=none and the IPv6 prefix length (no IPv4 netmask).
+			{
+				echo "DEVICE6='${iface}'"
+				echo "IPV6PROTO='none'"
+				echo "IPV6ADDR='${ipaddr}'"
+				echo "IPV6NETMASK='${prefix}'"
+				echo "IPV6GATEWAY='${gateway}'"
+				echo "IPV6DNS0='${dns0}'"
+				echo "IPV6DNS1='${dns1}'"
+				echo "IPV6DOMAINSEARCH=''"
+			} > "/run/net6-${iface}.conf"
+			ipv6_static=1
+		elif [ -n "${prefix}" ] ; then
 			ip link set dev "${iface}" up
 			ip addr add "${ipaddr}/${prefix}" dev "${iface}" 2>/dev/null || \
 				ip addr add "${ipaddr}" netmask "${netmask}" dev "${iface}" 2>/dev/null || \
@@ -95,34 +143,69 @@ while [ "$i" -lt "${NBFT_ENTRY_COUNT}" ] ; do
 			if [ -n "${gateway}" ] && [ "${gateway}" != "0.0.0.0" ] ; then
 				ip route add default via "${gateway}" 2>/dev/null || :
 			fi
+			# Record the configuration in the format used by ipconfig/dhcpcd,
+			# so configure_networking marks networking as done.
+			{
+				echo "DEVICE='${iface}'"
+				echo "PROTO='none'"
+				echo "IPV4ADDR='${ipaddr}'"
+				echo "IPV4BROADCAST=''"
+				echo "IPV4NETMASK='${netmask}'"
+				echo "IPV4GATEWAY='${gateway}'"
+				echo "IPV4DNS0='${dns0}'"
+				echo "IPV4DNS1='${dns1}'"
+				echo "HOSTNAME=''"
+				echo "DNSDOMAIN=''"
+				echo "NISDOMAIN=''"
+				echo "ROOTSERVER=''"
+				echo "ROOTPATH=''"
+				echo "UPTIME='0'"
+				echo "DHCPLEASETIME='0'"
+				echo "DOMAINSEARCH=''"
+			} > "/run/net-${iface}.conf"
+			ipv4_static=1
 		fi
-		# Record the configuration in the format used by ipconfig/dhcpcd,
-		# so configure_networking marks networking as done.
-		{
-			echo "DEVICE='${iface}'"
-			echo "PROTO='static'"
-			echo "IPV4ADDR='${ipaddr}'"
-			echo "IPV4BROADCAST=''"
-			echo "IPV4NETMASK='${netmask}'"
-			echo "IPV4GATEWAY='${gateway}'"
-			echo "IPV4DNS0='${dns0}'"
-			echo "IPV4DNS1='${dns1}'"
-			echo "HOSTNAME=''"
-			echo "DNSDOMAIN=''"
-			echo "NISDOMAIN=''"
-			echo "ROOTSERVER=''"
-			echo "ROOTPATH=''"
-			echo "UPTIME='0'"
-			echo "DHCPLEASETIME='0'"
-			echo "DOMAINSEARCH=''"
-		} > "/run/net-${iface}.conf"
 	fi
 
-	if [ -z "${DEVICE}" ] ; then
-		DEVICE="${iface}"
+	if [ "${family}" = "ipv6" ] ; then
+		[ -n "${DEVICE6}" ] || DEVICE6="${iface}"
+	else
+		[ -n "${DEVICE}" ] || DEVICE="${iface}"
 	fi
 	i=$((i + 1))
 done
+
+# Select only the target family for DHCP/static configuration.  The kernel
+# ip= / ip6= parameters come from the fixed image cmdline (ip=dhcp), so the
+# other family would otherwise wait for a lease on a single-stack network.
+if [ "${NBFT_ENTRY_COUNT}" -eq 0 ] ; then
+	if [ "${TARGET_FAMILY}" = "ipv6" ] ; then
+		ipv6_dhcp=1
+	else
+		ipv4_dhcp=1
+	fi
+fi
+if [ "${TARGET_FAMILY}" = "ipv6" ] ; then
+	if [ "${ipv6_static}" -eq 1 ] && [ "${ipv6_dhcp}" -eq 0 ] ; then
+		IP6=done
+	elif [ "${ipv6_dhcp}" -eq 1 ] ; then
+		IP6=dhcp
+	fi
+	case "${IP-}" in
+	""|on|any|dhcp|bootp|both) IP=off ;;
+	esac
+else
+	if [ "${ipv4_static}" -eq 1 ] && [ "${ipv4_dhcp}" -eq 0 ] ; then
+		IP=done
+	elif [ "${ipv4_dhcp}" -eq 1 ] ; then
+		case "${IP-}" in
+		""|on|any|dhcp|bootp|both) IP=dhcp ;;
+		esac
+	fi
+	case "${IP6-}" in
+	""|on|any|dhcp|bootp|both) IP6=off ;;
+	esac
+fi
 
 # 3. configure_networking waits for the device and runs DHCP for entries
 #    without a static configuration.
@@ -168,8 +251,9 @@ fi
 udevadm settle
 
 # Record the interface used for boot, like open-iscsi does.
-if [ -n "${DEVICE}" ] && [ ! -e /run/initramfs/nvmeof.interface ] ; then
-	echo "${DEVICE}" > /run/initramfs/nvmeof.interface
+BOOT_IFACE="${DEVICE:-${DEVICE6}}"
+if [ -n "${BOOT_IFACE}" ] && [ ! -e /run/initramfs/nvmeof.interface ] ; then
+	echo "${BOOT_IFACE}" > /run/initramfs/nvmeof.interface
 fi
 
 exit 0

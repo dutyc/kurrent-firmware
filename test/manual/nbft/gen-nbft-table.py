@@ -29,6 +29,9 @@ Usage:
         [--host-nqn nqn.2014-08.org.ipxe:ipxe] \
         [--out diag/nbft-qemu.bin]
 
+IPv4 and IPv6 literals are accepted for --traddr and --hfi-ip; pass an IPv6
+--hfi-ip together with an IPv6 target.
+
 No root required; the generated table is verified by re-parsing it.
 """
 
@@ -135,6 +138,14 @@ def hfi(trinfo_obj) -> bytes:
     return bytes(b)
 
 
+def ip16(ip: str) -> bytes:
+    """Encode an IPv4 (mapped) or IPv6 literal in the 16-byte NBFT field."""
+    try:
+        return b"\x00" * 10 + b"\xff\xff" + socket.inet_aton(ip)
+    except OSError:
+        return socket.inet_pton(socket.AF_INET6, ip)
+
+
 def hfi_trinfo(mac: bytes, ip: str) -> bytes:
     b = bytearray(SZ_HFI_TRINFO)
     b[0] = DESC_HFI_TRINFO
@@ -154,8 +165,9 @@ def hfi_trinfo(mac: bytes, ip: str) -> bytes:
     # ip_address: the address DHCP assigns (UEFI firmware records the
     # leased address back into the table; nvme-cli passes it as
     # host_traddr, so an all-zero address would bind the NVMe/TCP socket
-    # to "::" and fail with EAFNOSUPPORT).  IPv4-mapped IPv6 format.
-    b[20:36] = b"\x00" * 10 + b"\xff\xff" + socket.inet_aton(ip)
+    # to "::" and fail with EAFNOSUPPORT).  IPv4 uses the IPv4-mapped form;
+    # IPv6 is stored directly.
+    b[20:36] = ip16(ip)
     # subnet/gateway/dns/dhcp_server: zero (DHCP fills at runtime)
     return bytes(b)
 
@@ -214,11 +226,12 @@ def main() -> int:
     host_nqn_obj = heap_add(heap, args.host_nqn)
     # traddr is a BINARY IP address in the heap, not ASCII: libnvme's
     # read_ssns() passes the raw bytes to format_ip_addr() (inet_ntop on
-    # 16 bytes), so IPv4 must be stored IPv4-mapped (::ffff:a.b.c.d).
+    # 16 bytes), so IPv4 is stored IPv4-mapped (::ffff:a.b.c.d) and IPv6
+    # is stored as 16 bytes directly.
     while len(heap) % 4:
         heap.append(0)
     traddr_off = OFF_STRINGS + len(heap)
-    heap += b"\x00" * 10 + b"\xff\xff" + socket.inet_aton(args.traddr)
+    heap += ip16(args.traddr)
     traddr_obj = (traddr_off, 16)
     trsvcid_obj = heap_add(heap, args.trsvcid)
     subsys_nqn_obj = heap_add(heap, args.nqn)

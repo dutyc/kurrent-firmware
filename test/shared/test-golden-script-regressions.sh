@@ -340,6 +340,470 @@ else
     cat "$arch_case/addfile.log" >&2 2>/dev/null || true
 fi
 
+# [7] The generated dracut 95nbft hook must select the address family of the
+# NBCT/NBFT target instead of waiting for IPv4 only: systemd-networkd writes a
+# family-specific 09-nbft.network, NetworkManager writes a keyfile for IPv6 and
+# starts its existing IPv4 path, and static NBFT entries are applied before the
+# wait (IPv6 by prefix length, IPv4 by netmask).
+dracut_entries_empty=$TMP/dracut-entries-empty
+printf 'NBFT_ENTRY_COUNT=0\n' > "$dracut_entries_empty"
+dracut_entries_v6static=$TMP/dracut-entries-v6static
+cat > "$dracut_entries_v6static" <<'EOF'
+NBFT_ENTRY_COUNT=1
+NBFT_IFACE_0='eth0'
+NBFT_MAC_0='52:54:00:aa:bb:01'
+NBFT_PROTO_0='static'
+NBFT_FAMILY_0='ipv6'
+NBFT_VLAN_0=''
+NBFT_IP_0='2001:db8::20'
+NBFT_PREFIX_0='64'
+NBFT_NETMASK_0=''
+NBFT_GATEWAY_0='2001:db8::1'
+EOF
+dracut_entries_v4static=$TMP/dracut-entries-v4static
+cat > "$dracut_entries_v4static" <<'EOF'
+NBFT_ENTRY_COUNT=1
+NBFT_IFACE_0='eth0'
+NBFT_MAC_0='52:54:00:aa:bb:01'
+NBFT_PROTO_0='static'
+NBFT_FAMILY_0='ipv4'
+NBFT_VLAN_0=''
+NBFT_IP_0='192.0.2.20'
+NBFT_PREFIX_0='24'
+NBFT_NETMASK_0='255.255.255.0'
+NBFT_GATEWAY_0='192.0.2.1'
+EOF
+
+setup_dracut_case() { # dir nm_unit family have4 have6 entries_file
+    local d=$1 nm=$2 family=$3 have4=$4 have6=$5 entries=$6
+    rm -rf "$d"
+    mkdir -p "$d/bin" "$d/usr/libexec" "$d/usr/sbin" "$d/run/initramfs" \
+        "$d/sys/net/eth0" "$d/tables" "$d/etc/tlshd" "$d/proc" "$d/mod"
+    printf 'quiet nbft_auto\n' > "$d/cmdline"
+    : > "$d/tables/NBFT"
+    cp "$entries" "$d/entries"
+    cat > "$d/bin/ip" <<EOF
+#!/bin/bash
+log="$d/ip.log"
+echo "\$*" >> "\$log"
+have4=$have4
+have6=$have6
+grep -Fq -- 'addr replace 192.0.2.20/24' "\$log" && have4=1
+grep -Fq -- '-6 addr replace 2001:db8::20/64' "\$log" && have6=1
+last=\${@: -1}
+case "\$1 \$2 \$3" in
+"-4 addr show")
+    [ "\$have4" = 1 ] && echo "    inet 192.0.2.20/24 scope global \$last"
+    ;;
+"-6 addr show")
+    [ "\$have6" = 1 ] && echo "    inet6 2001:db8::20/64 scope global \$last"
+    ;;
+esac
+exit 0
+EOF
+    cat > "$d/bin/systemctl" <<EOF
+#!/bin/sh
+echo "\$*" >> "$d/systemctl.log"
+exit 0
+EOF
+    printf '#!/bin/sh\nexit 0\n' > "$d/bin/udevadm"
+    cp "$d/bin/udevadm" "$d/bin/modprobe"
+    printf '#!/bin/sh\nexit 1\n' > "$d/bin/lvm"
+    cat > "$d/usr/libexec/nbft-connect" <<EOF
+#!/bin/sh
+case "\$1" in
+--target-adrfam) echo '$family' ;;
+--connect) echo 'connect stub'; exit 0 ;;
+*) cat '$d/entries' ;;
+esac
+EOF
+    chmod 755 "$d/bin/ip" "$d/bin/systemctl" "$d/bin/udevadm" \
+        "$d/bin/modprobe" "$d/bin/lvm" "$d/usr/libexec/nbft-connect"
+    (
+        # shellcheck source=golden/shared/golden-common.sh
+        . "$ROOT/golden/shared/golden-common.sh"
+        golden_write_nbft_hook "$d/mod" "$nm" dash
+    )
+    sed -e "s|/run/|$d/run/|g" \
+        -e "s|/etc/NetworkManager|$d/etc/NetworkManager|g" \
+        -e "s|/etc/tlshd|$d/etc/tlshd|g" \
+        -e "s|> /dev/kmsg|>> $d/kmsg|g" \
+        -e "s|/dev/kmsg|$d/kmsg|g" \
+        -e "s|/proc/cmdline|$d/cmdline|g" \
+        -e "s|/sys/firmware/acpi/tables|$d/tables|g" \
+        -e "s|/sys/class/net|$d/sys/net|g" \
+        -e "s|/usr/libexec/nbft-connect|$d/usr/libexec/nbft-connect|g" \
+        -e "s|/usr/sbin/tlshd|$d/usr/sbin/tlshd|g" \
+        "$d/mod/nbft.sh" > "$d/nbft.sh"
+}
+run_dracut_case() {
+    local d=$1
+    PATH="$d/bin:/usr/bin:/bin" bash -c 'sleep() { :; }; . "$1"' _ "$d/nbft.sh" \
+        > "$d/hook.log" 2>&1
+}
+
+setup_dracut_case "$TMP/dracut-net-v6" systemd-networkd.service ipv6 0 1 \
+    "$dracut_entries_empty"
+run_dracut_case "$TMP/dracut-net-v6"
+assert_rc=0
+(
+    set -euo pipefail
+    d=$TMP/dracut-net-v6
+    net="$d/run/systemd/network/09-nbft.network"
+    [ -f "$net" ]
+    grep -Fxq 'DHCP=ipv6' "$net"
+    grep -Fxq 'IPv6AcceptRA=yes' "$net"
+    ! grep -Fq 'DHCP=ipv4' "$net"
+    grep -Fq 'restart systemd-networkd.service' "$d/systemctl.log"
+    grep -Fq -- '-6 addr show dev eth0' "$d/ip.log"
+    ! grep -Fq -- '-4 addr show' "$d/ip.log"
+    grep -Fq 'target ipv6' "$d/kmsg"
+    [ -e "$d/run/nbft-done" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "dracut networkd IPv6 target configures DHCP=ipv6 and waits IPv6"
+else
+    bad "dracut networkd IPv6 target forks IPv4 or misses the IPv6 wait"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$TMP/dracut-net-v6/hook.log" >&2
+    cat "$TMP/dracut-net-v6/kmsg" >&2 2>/dev/null || true
+fi
+
+setup_dracut_case "$TMP/dracut-net-v4" systemd-networkd.service ipv4 1 0 \
+    "$dracut_entries_empty"
+run_dracut_case "$TMP/dracut-net-v4"
+assert_rc=0
+(
+    set -euo pipefail
+    d=$TMP/dracut-net-v4
+    net="$d/run/systemd/network/09-nbft.network"
+    [ -f "$net" ]
+    grep -Fxq 'DHCP=ipv4' "$net"
+    grep -Fxq 'SendRelease=no' "$net"
+    ! grep -Fq 'DHCP=ipv6' "$net"
+    grep -Fq 'restart systemd-networkd.service' "$d/systemctl.log"
+    grep -Fq -- '-4 addr show dev eth0' "$d/ip.log"
+    ! grep -Fq -- '-6 addr show' "$d/ip.log"
+    grep -Fq 'target ipv4' "$d/kmsg"
+    [ -e "$d/run/nbft-done" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "dracut networkd IPv4 target keeps DHCP=ipv4"
+else
+    bad "dracut networkd IPv4 regression"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$TMP/dracut-net-v4/hook.log" >&2
+    cat "$TMP/dracut-net-v4/kmsg" >&2 2>/dev/null || true
+fi
+
+setup_dracut_case "$TMP/dracut-nm-v6" NetworkManager.service ipv6 0 1 \
+    "$dracut_entries_empty"
+run_dracut_case "$TMP/dracut-nm-v6"
+assert_rc=0
+(
+    set -euo pipefail
+    d=$TMP/dracut-nm-v6
+    key="$d/etc/NetworkManager/system-connections/95nbft.nmconnection"
+    [ -f "$key" ]
+    grep -A1 -Fx '[ipv4]' "$key" | grep -Fxq 'method=disabled'
+    grep -A1 -Fx '[ipv6]' "$key" | grep -Fxq 'method=auto'
+    [ "$(stat -c %a "$key")" = 600 ]
+    grep -Fq 'restart NetworkManager.service' "$d/systemctl.log"
+    grep -Fq -- '-6 addr show dev eth0' "$d/ip.log"
+    ! grep -Fq -- '-4 addr show' "$d/ip.log"
+    grep -Fq 'target ipv6' "$d/kmsg"
+    [ -e "$d/run/nbft-done" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "dracut NetworkManager IPv6 target writes the IPv6 keyfile and waits IPv6"
+else
+    bad "dracut NetworkManager IPv6 target keeps waiting IPv4"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$TMP/dracut-nm-v6/hook.log" >&2
+    cat "$TMP/dracut-nm-v6/kmsg" >&2 2>/dev/null || true
+fi
+
+setup_dracut_case "$TMP/dracut-nm-v4" NetworkManager.service ipv4 1 0 \
+    "$dracut_entries_empty"
+run_dracut_case "$TMP/dracut-nm-v4"
+assert_rc=0
+(
+    set -euo pipefail
+    d=$TMP/dracut-nm-v4
+    [ ! -e "$d/etc/NetworkManager/system-connections/95nbft.nmconnection" ]
+    grep -Fq 'start NetworkManager.service' "$d/systemctl.log"
+    ! grep -Fq 'restart NetworkManager.service' "$d/systemctl.log"
+    grep -Fq -- '-4 addr show dev eth0' "$d/ip.log"
+    ! grep -Fq -- '-6 addr show' "$d/ip.log"
+    grep -Fq 'target ipv4' "$d/kmsg"
+    [ -e "$d/run/nbft-done" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "dracut NetworkManager IPv4 target keeps the existing start path"
+else
+    bad "dracut NetworkManager IPv4 regression"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$TMP/dracut-nm-v4/hook.log" >&2
+    cat "$TMP/dracut-nm-v4/kmsg" >&2 2>/dev/null || true
+fi
+
+setup_dracut_case "$TMP/dracut-static-v6" systemd-networkd.service ipv6 0 0 \
+    "$dracut_entries_v6static"
+run_dracut_case "$TMP/dracut-static-v6"
+assert_rc=0
+(
+    set -euo pipefail
+    d=$TMP/dracut-static-v6
+    grep -Fq -- 'link set dev eth0 up' "$d/ip.log"
+    grep -Fq -- '-6 addr replace 2001:db8::20/64 dev eth0' "$d/ip.log"
+    grep -Fq -- '-6 route replace default via 2001:db8::1 dev eth0' "$d/ip.log"
+    ! grep -Fq 'netmask' "$d/ip.log"
+    ! grep -Fq -- ' -4 ' "$d/ip.log"
+    [ ! -e "$d/run/systemd/network/09-nbft.network" ]
+    [ ! -e "$d/systemctl.log" ]
+    grep -Fq 'static NBFT configuration; skip DHCP setup' "$d/kmsg"
+    ! grep -Fq 'no ipv6 address after 120s' "$d/kmsg"
+    [ "$(cat "$d/run/initramfs/nvmeof.interface")" = eth0 ]
+    [ -e "$d/run/nbft-done" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "dracut static IPv6 NBFT applies prefix length and IPv6 route without DHCP wait"
+else
+    bad "dracut static IPv6 NBFT forks config or emits an IPv4 netmask"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$TMP/dracut-static-v6/hook.log" >&2
+    cat "$TMP/dracut-static-v6/kmsg" >&2 2>/dev/null || true
+    cat "$TMP/dracut-static-v6/ip.log" >&2 2>/dev/null || true
+fi
+
+setup_dracut_case "$TMP/dracut-static-v4" systemd-networkd.service ipv4 0 0 \
+    "$dracut_entries_v4static"
+run_dracut_case "$TMP/dracut-static-v4"
+assert_rc=0
+(
+    set -euo pipefail
+    d=$TMP/dracut-static-v4
+    grep -Fq -- 'link set dev eth0 up' "$d/ip.log"
+    grep -Fq -- 'addr replace 192.0.2.20/24 dev eth0' "$d/ip.log"
+    grep -Fq -- 'route replace default via 192.0.2.1' "$d/ip.log"
+    ! grep -Fq -- ' -6 ' "$d/ip.log"
+    [ ! -e "$d/run/systemd/network/09-nbft.network" ]
+    grep -Fq 'static NBFT configuration; skip DHCP setup' "$d/kmsg"
+    [ "$(cat "$d/run/initramfs/nvmeof.interface")" = eth0 ]
+    [ -e "$d/run/nbft-done" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "dracut static IPv4 NBFT keeps netmask configuration and IPv4 route"
+else
+    bad "dracut static IPv4 NBFT regression"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$TMP/dracut-static-v4/hook.log" >&2
+    cat "$TMP/dracut-static-v4/kmsg" >&2 2>/dev/null || true
+    cat "$TMP/dracut-static-v4/ip.log" >&2 2>/dev/null || true
+fi
+
+# [8] initramfs-tools local-top must select only the target address family:
+# it overrides the generic ip=/ip6= cmdline so a single-stack boot does not
+# wait for the other family, writes net6-<iface>.conf with a prefix length for
+# static IPv6, and keeps the PROTO='none' IPv4 net record.
+localtop_entries_empty=$TMP/localtop-entries-empty
+printf 'NBFT_ENTRY_COUNT=0\n' > "$localtop_entries_empty"
+localtop_entries_v6static=$TMP/localtop-entries-v6static
+cat > "$localtop_entries_v6static" <<'EOF'
+NBFT_ENTRY_COUNT=1
+NBFT_IFACE_0='eth0'
+NBFT_MAC_0='52:54:00:aa:bb:01'
+NBFT_PROTO_0='static'
+NBFT_FAMILY_0='ipv6'
+NBFT_VLAN_0=''
+NBFT_IP_0='2001:db8::20'
+NBFT_PREFIX_0='64'
+NBFT_NETMASK_0=''
+NBFT_GATEWAY_0='2001:db8::1'
+NBFT_DNS0_0='2001:db8::53'
+NBFT_DNS1_0='2001:db8::54'
+EOF
+localtop_entries_v4static=$TMP/localtop-entries-v4static
+cat > "$localtop_entries_v4static" <<'EOF'
+NBFT_ENTRY_COUNT=1
+NBFT_IFACE_0='eth0'
+NBFT_MAC_0='52:54:00:aa:bb:01'
+NBFT_PROTO_0='static'
+NBFT_FAMILY_0='ipv4'
+NBFT_VLAN_0=''
+NBFT_IP_0='192.0.2.20'
+NBFT_PREFIX_0='24'
+NBFT_NETMASK_0='255.255.255.0'
+NBFT_GATEWAY_0='192.0.2.1'
+NBFT_DNS0_0='192.0.2.53'
+NBFT_DNS1_0='192.0.2.54'
+EOF
+
+setup_localtop_case() { # dir family entries_file
+    local d=$1 family=$2 entries=$3
+    rm -rf "$d"
+    mkdir -p "$d/bin" "$d/scripts" "$d/conf" "$d/usr/local/sbin" \
+        "$d/run/initramfs" "$d/tables"
+    printf 'quiet nbft_auto\n' > "$d/cmdline"
+    : > "$d/tables/NBFT"
+    : > "$d/conf/initramfs.conf"
+    cp "$entries" "$d/entries"
+    cat > "$d/scripts/functions" <<EOF
+configure_networking() {
+    {
+        echo "IP=\${IP-<unset>}"
+        echo "IP6=\${IP6-<unset>}"
+        echo "DEVICE=\${DEVICE-<unset>}"
+        echo "DEVICE6=\${DEVICE6-<unset>}"
+    } > "$d/configure.env"
+    echo called > "$d/configure.called"
+}
+EOF
+    cat > "$d/usr/local/sbin/nbft-connect" <<EOF
+#!/bin/sh
+case "\$1" in
+--target-adrfam) echo '$family' ;;
+--connect) exit 0 ;;
+*) cat '$d/entries' ;;
+esac
+EOF
+    cat > "$d/bin/ip" <<EOF
+#!/bin/sh
+echo "\$*" >> "$d/ip.log"
+exit 0
+EOF
+    printf '#!/bin/sh\nexit 0\n' > "$d/bin/modprobe"
+    cp "$d/bin/modprobe" "$d/bin/udevadm"
+    chmod 755 "$d/usr/local/sbin/nbft-connect" "$d/bin/ip" \
+        "$d/bin/modprobe" "$d/bin/udevadm"
+    sed -e "s|/scripts/functions|$d/scripts/functions|g" \
+        -e "s|/conf/initramfs.conf|$d/conf/initramfs.conf|g" \
+        -e "s|/usr/local/sbin/nbft-connect|$d/usr/local/sbin/nbft-connect|g" \
+        -e "s|/proc/cmdline|$d/cmdline|g" \
+        -e "s|/sys/firmware/acpi/tables|$d/tables|g" \
+        -e "s|/run/|$d/run/|g" \
+        "$ROOT/initramfs-nbft/initramfs/scripts/local-top/nbft" > "$d/localtop"
+}
+run_localtop() {
+    local d=$1
+    ( cd "$d" && IP=dhcp IP6=dhcp PATH="$d/bin:/usr/bin:/bin" \
+        sh "$d/localtop" > "$d/run.log" 2>&1 )
+}
+
+setup_localtop_case "$TMP/lt-nbct-v6" ipv6 "$localtop_entries_empty"
+run_localtop "$TMP/lt-nbct-v6"
+assert_rc=0
+(
+    set -euo pipefail
+    d=$TMP/lt-nbct-v6
+    grep -Fxq 'IP=off' "$d/configure.env"
+    grep -Fxq 'IP6=dhcp' "$d/configure.env"
+    [ -f "$d/configure.called" ]
+    [ ! -e "$d/run/net6-eth0.conf" ]
+    [ ! -e "$d/run/net-eth0.conf" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "initramfs local-top IPv6 NBCT disables IPv4 and enables IP6 DHCP"
+else
+    bad "initramfs local-top IPv6 NBCT still waits on IPv4"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$TMP/lt-nbct-v6/run.log" >&2
+    cat "$TMP/lt-nbct-v6/configure.env" >&2 2>/dev/null || true
+fi
+
+setup_localtop_case "$TMP/lt-nbct-v4" ipv4 "$localtop_entries_empty"
+run_localtop "$TMP/lt-nbct-v4"
+assert_rc=0
+(
+    set -euo pipefail
+    d=$TMP/lt-nbct-v4
+    grep -Fxq 'IP=dhcp' "$d/configure.env"
+    grep -Fxq 'IP6=off' "$d/configure.env"
+    [ -f "$d/configure.called" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "initramfs local-top IPv4 NBCT keeps IPv4 DHCP and disables IP6"
+else
+    bad "initramfs local-top IPv4 NBCT regression"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$TMP/lt-nbct-v4/run.log" >&2
+    cat "$TMP/lt-nbct-v4/configure.env" >&2 2>/dev/null || true
+fi
+
+setup_localtop_case "$TMP/lt-static-v6" ipv6 "$localtop_entries_v6static"
+run_localtop "$TMP/lt-static-v6"
+assert_rc=0
+(
+    set -euo pipefail
+    d=$TMP/lt-static-v6
+    grep -Fxq 'IP=off' "$d/configure.env"
+    grep -Fxq 'IP6=done' "$d/configure.env"
+    net6="$d/run/net6-eth0.conf"
+    [ -f "$net6" ]
+    grep -Fxq "DEVICE6='eth0'" "$net6"
+    grep -Fxq "IPV6PROTO='none'" "$net6"
+    grep -Fxq "IPV6ADDR='2001:db8::20'" "$net6"
+    grep -Fxq "IPV6NETMASK='64'" "$net6"
+    grep -Fxq "IPV6GATEWAY='2001:db8::1'" "$net6"
+    [ ! -e "$d/run/net-eth0.conf" ]
+    grep -Fq -- 'link set dev eth0 up' "$d/ip.log"
+    grep -Fq -- '-6 addr add 2001:db8::20/64 dev eth0' "$d/ip.log"
+    grep -Fq -- '-6 route add default via 2001:db8::1 dev eth0' "$d/ip.log"
+    ! grep -Fq 'netmask' "$d/ip.log"
+    [ "$(cat "$d/run/initramfs/nvmeof.interface")" = eth0 ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "initramfs local-top static IPv6 writes net6 conf with prefix and no IPv4 netmask"
+else
+    bad "initramfs local-top static IPv6 regression"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$TMP/lt-static-v6/run.log" >&2
+    cat "$TMP/lt-static-v6/configure.env" >&2 2>/dev/null || true
+    cat "$TMP/lt-static-v6/ip.log" >&2 2>/dev/null || true
+fi
+
+setup_localtop_case "$TMP/lt-static-v4" ipv4 "$localtop_entries_v4static"
+run_localtop "$TMP/lt-static-v4"
+assert_rc=0
+(
+    set -euo pipefail
+    d=$TMP/lt-static-v4
+    grep -Fxq 'IP=done' "$d/configure.env"
+    grep -Fxq 'IP6=off' "$d/configure.env"
+    net="$d/run/net-eth0.conf"
+    [ -f "$net" ]
+    grep -Fxq "DEVICE='eth0'" "$net"
+    grep -Fxq "PROTO='none'" "$net"
+    grep -Fxq "IPV4ADDR='192.0.2.20'" "$net"
+    grep -Fxq "IPV4NETMASK='255.255.255.0'" "$net"
+    grep -Fxq "IPV4GATEWAY='192.0.2.1'" "$net"
+    [ ! -e "$d/run/net6-eth0.conf" ]
+    grep -Fq -- 'link set dev eth0 up' "$d/ip.log"
+    grep -Fq -- 'addr add 192.0.2.20/24 dev eth0' "$d/ip.log"
+    grep -Fq -- 'route add default via 192.0.2.1' "$d/ip.log"
+    ! grep -Fq -- ' -6 ' "$d/ip.log"
+    [ "$(cat "$d/run/initramfs/nvmeof.interface")" = eth0 ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "initramfs local-top static IPv4 keeps PROTO=none net record and netmask"
+else
+    bad "initramfs local-top static IPv4 regression"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$TMP/lt-static-v4/run.log" >&2
+    cat "$TMP/lt-static-v4/configure.env" >&2 2>/dev/null || true
+    cat "$TMP/lt-static-v4/ip.log" >&2 2>/dev/null || true
+fi
+
 if [ "$fail" -eq 0 ]; then
     echo "test-golden-script-regressions: OK"
 else

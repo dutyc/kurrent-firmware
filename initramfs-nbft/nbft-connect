@@ -113,6 +113,39 @@ nbct_field() {
        count="$4" 2>/dev/null | tr -d '\000'
 }
 
+# Strip URI-style brackets from an IPv6 literal; leave IPv4 unchanged.
+normalize_addr() {
+    local a="$1"
+    case "$a" in
+    \[*\])
+        a="${a#\[}"
+        a="${a%\]}"
+        ;;
+    esac
+    printf '%s\n' "$a"
+}
+
+# Print the address family of a literal address.
+addr_family() {
+    case "$1" in
+    *:*) printf '%s\n' ipv6 ;;
+    *) printf '%s\n' ipv4 ;;
+    esac
+}
+
+# Number of entries in an NBCT table, from nbct_header.count.
+nbct_count() {
+    local count
+    # Klibc-only initramfs images ship no wc/od/stat.  Append a sentinel so a
+    # trailing newline (count 10) survives command substitution; a NUL
+    # (count 0) still reads back empty.
+    count=$( { dd if="$1" bs=1 skip=$NBCT_HDR_OFF count=1 2>/dev/null
+               printf x; } )
+    count=${count%x}
+    [ -n "$count" ] || { printf '%s\n' 0; return 0; }
+    printf '%d\n' "'$count" 2>/dev/null || printf '%s\n' 0
+}
+
 # --- TLS-PSK injection (kernel global .nvme keyring) ------------------------
 #
 # The kernel resolves the TLS pre-shared key from a `psk` key whose
@@ -130,6 +163,17 @@ KEYS_FILE="${KEYS_FILE:-/proc/keys}"
 # Host table used to pin TLS target addresses for tlshd's reverse lookup;
 # overridable for the same reason.
 HOSTS_FILE="${HOSTS_FILE:-/etc/hosts}"
+
+# Pin a target address for tlshd's reverse lookup.  IPv6 addresses are
+# stored in /etc/hosts in bare form (no brackets).
+pin_hosts_entry() {
+    local addr="$1"
+    [ -n "$addr" ] || return 1
+    if ! grep -qE "^[^#]*[[:space:]]${addr}([[:space:]]|$)" \
+            "$HOSTS_FILE" 2>/dev/null; then
+        printf "%s %s\n" "$addr" "nvmeof-target" >> "$HOSTS_FILE"
+    fi
+}
 
 # Find the serial of the kernel ".nvme" keyring.  keyctl needs it in 0x form:
 # a bare number is parsed as decimal, so a hex serial containing letters would
@@ -195,18 +239,8 @@ nbct_connect() {
     done
     [ -n "$tbl" ] || return 1
 
-    # Entry count comes from the nbct_header byte, which the firmware
-    # always writes.  Klibc-only initramfs images (Debian 13) ship no
-    # wc/od/stat, so the size-derived formula is unavailable; the single
-    # header byte round-trips through command substitution and ord().
-    # Append a sentinel so a trailing newline (count 10) survives the
-    # command substitution; a NUL (count 0) still reads back empty.
-    count=$( { dd if="$tbl" bs=1 skip=$NBCT_HDR_OFF count=1 2>/dev/null
-               printf x; } )
-    count=${count%x}
-    [ -n "$count" ] || return 0
-    count=$(printf '%d' "'$count") || return 0
-    [ "$count" -gt 0 ] || return 0
+    count="$(nbct_count "$tbl")"
+    [ "$count" -gt 0 ] 2>/dev/null || return 0
 
     i=0
     while [ "$i" -lt "$count" ]; do
@@ -217,6 +251,7 @@ nbct_connect() {
         secret="$(nbct_field "$tbl" "$i" $NBCT_SECRET_OFF $NBCT_SECRET_LEN)"
         tls_trsvcid="$(nbct_field "$tbl" "$i" $NBCT_TLS_TRSVCID_OFF $NBCT_TLS_TRSVCID_LEN)"
         tls_psk="$(nbct_field "$tbl" "$i" $NBCT_TLS_PSK_OFF $NBCT_TLS_PSK_LEN)"
+        traddr="$(normalize_addr "$traddr")"
 
         if [ -z "$traddr" ] || [ -z "$nqn" ]; then
             warn "NBCT entry $i incomplete (traddr='${traddr}' nqn='${nqn}')"
@@ -236,11 +271,8 @@ nbct_connect() {
             # getnameinfo(NI_NAMEREQD) before starting the handshake.  An
             # initramfs has no NSS data or PTR records, so the lookup would
             # fail and tlshd would abort the upcall (the kernel then reports
-            # a handshake timeout).  Pin the address locally instead.
-            if ! grep -qE "^[^#]*[[:space:]]${traddr}([[:space:]]|$)" \
-                    "$HOSTS_FILE" 2>/dev/null; then
-                printf "%s %s\n" "$traddr" "nvmeof-target" >> "$HOSTS_FILE"
-            fi
+            # a handshake timeout).  Pin the bare address locally instead.
+            pin_hosts_entry "$traddr"
             if [ -z "$hostnqn" ]; then
                 warn "NBCT entry $i requests TLS but carries no hostnqn"
                 rc=1
@@ -391,6 +423,11 @@ selftest() {
     else
         fail=1
     fi
+    if selftest_nbct_ipv6; then
+        echo "NBCT IPv6 parsing and hosts pin: OK"
+    else
+        fail=1
+    fi
 
     if [ "$fail" -eq 0 ]; then
         echo "nbft-connect selftest: OK"
@@ -475,6 +512,76 @@ selftest_nbct() {
     return "$fail"
 }
 
+# Verify IPv6 NBCT parsing, bare-address normalization, connect argv and
+# the /etc/hosts pin used by tlshd.
+selftest_nbct_ipv6() {
+    local dir fail=0 got log mock hosts rc=0
+    dir="${TMPDIR:-/tmp}/nbct-selftest-ipv6.$$"
+    rm -rf "$dir"
+    mkdir -p "$dir" || return 1
+    log="$dir/connect.log"
+    hosts="$dir/hosts"
+    mock="$dir/nvme"
+    : > "$log"
+    : > "$hosts"
+    cat > "$mock" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$log"
+EOF
+    chmod +x "$mock"
+
+    # Standard ACPI header (36 bytes) + nbct_header count 2.
+    printf 'NBCT' > "$dir/NBCT"
+    printf '\050\011\000\000' >> "$dir/NBCT"   # length 2344 (le32)
+    printf '\001\000' >> "$dir/NBCT"
+    printf 'IPXE00' >> "$dir/NBCT"
+    printf 'NBCTTEST' >> "$dir/NBCT"
+    printf '\001\000\000\000' >> "$dir/NBCT"
+    printf 'IPXE' >> "$dir/NBCT"
+    printf '\001\000\000\000' >> "$dir/NBCT"
+    printf '\002\000\000\000' >> "$dir/NBCT"
+    build_nbct_entry "$dir/NBCT" '2001:db8::10' '4420' 'nqn.2026-08.test:disk6' \
+        'nqn.2026-08.test:host6' '' '4421' ''
+    build_nbct_entry "$dir/NBCT" '[2001:db8::11]' '4420' 'nqn.2026-08.test:disk7' \
+        'nqn.2026-08.test:host7' '' '4421' ''
+
+    got="$(nbct_field "$dir/NBCT" 0 $NBCT_TRADDR_OFF $NBCT_TRADDR_LEN)"
+    [ "$got" = "2001:db8::10" ] || { echo "FAIL IPv6 traddr: $got" >&2; fail=1; }
+
+    (
+        export NBFT_SYSFS_PATH="$dir" NVME="$mock" HOSTS_FILE="$hosts"
+        nbct_connect
+    ) >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 0 ] || { echo "FAIL IPv6 connect rc: $rc" >&2; fail=1; }
+
+    got="$(grep -F 'connect -t tcp -a 2001:db8::10 -s 4421 -n nqn.2026-08.test:disk6 -q nqn.2026-08.test:host6 --hostid 11111111-2222-3333-4444-555555555555 --tls' "$log" || true)"
+    [ -n "$got" ] || { echo "FAIL IPv6 connect argv (bare): $log" >&2; fail=1; }
+    got="$(grep -F 'connect -t tcp -a 2001:db8::11 -s 4421 -n nqn.2026-08.test:disk7 -q nqn.2026-08.test:host7 --hostid 11111111-2222-3333-4444-555555555555 --tls' "$log" || true)"
+    [ -n "$got" ] || { echo "FAIL bracketed IPv6 normalization: $log" >&2; fail=1; }
+    if grep -Fq '[' "$log"; then
+        echo "FAIL bracketed address passed to nvme" >&2
+        fail=1
+    fi
+    if grep -Fq '2001:db8::10 nvmeof-target' "$hosts" &&
+       grep -Fq '2001:db8::11 nvmeof-target' "$hosts"; then
+        :
+    else
+        echo "FAIL IPv6 hosts pin: $(cat "$hosts")" >&2
+        fail=1
+    fi
+    if grep -Fq '[' "$hosts"; then
+        echo "FAIL bracketed address pinned in hosts" >&2
+        fail=1
+    fi
+
+    NBFT_SYSFS_PATH="$dir"
+    got="$(target_adrfam)"
+    [ "$got" = "ipv6" ] || { echo "FAIL target_adrfam: $got" >&2; fail=1; }
+
+    rm -rf "$dir"
+    return "$fail"
+}
+
 # Append one fixed-size NBCT entry (NBCT_ENTRY_LEN bytes) to $1.
 build_nbct_entry() {
     local i
@@ -513,6 +620,7 @@ build_nbct_entry() {
 #   NBFT_IFACE_N=<kernel ifname by MAC, empty if unknown>
 #   NBFT_MAC_N=...
 #   NBFT_PROTO_N=dhcp|dhcp6|static
+#   NBFT_FAMILY_N=ipv4|ipv6
 #   NBFT_VLAN_N=<VID or empty>
 #   NBFT_IP_N=...
 #   NBFT_PREFIX_N=...
@@ -539,7 +647,7 @@ print_entries() {
     }
 
     echo "NBFT_ENTRY_COUNT=${count}"
-    local i=0 mac iface proto vlan ipaddr prefix netmask gateway dns1 dns2 dhcp
+    local i=0 mac iface proto family vlan ipaddr prefix netmask gateway dns1 dns2 dhcp
     while [ "$i" -lt "$count" ]; do
         mac="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .mac_addr")"
         # NOTE: the select above is a safe way to walk a flat hfi list;
@@ -568,8 +676,9 @@ print_entries() {
         null | "") prefix= ;;
         esac
 
-        # Determine protocol: dhcp_server_ipaddr set means DHCP;
-        # an IPv6-looking address means dhcp6.
+        # Determine protocol and address family.  A set dhcp_server_ipaddr
+        # means DHCP; its family follows the address literal.  Static
+        # records follow the HFI address literal.
         if [ -n "$dhcp" ]; then
             case "$dhcp" in
             *:*)
@@ -586,16 +695,25 @@ print_entries() {
         else
             proto=static
         fi
+        if [ -n "$ipaddr" ]; then
+            family="$(addr_family "$ipaddr")"
+        elif [ -n "$dhcp" ]; then
+            family="$(addr_family "$dhcp")"
+        else
+            family=ipv4
+        fi
 
         iface="$(ifname_by_mac "$(normalize_mac "$mac")")" || iface=
         netmask=
-        if [ -n "$prefix" ] && [ "$proto" = "static" ]; then
+        if [ -n "$prefix" ] && [ "$proto" = "static" ] &&
+           [ "$family" = "ipv4" ]; then
             netmask="$(prefix_to_netmask "$prefix")" || netmask=
         fi
 
         echo "NBFT_IFACE_${i}='${iface}'"
         echo "NBFT_MAC_${i}='${mac}'"
         echo "NBFT_PROTO_${i}='${proto}'"
+        echo "NBFT_FAMILY_${i}='${family}'"
         echo "NBFT_VLAN_${i}='${vlan}'"
         echo "NBFT_IP_${i}='${ipaddr}'"
         echo "NBFT_PREFIX_${i}='${prefix}'"
@@ -605,6 +723,67 @@ print_entries() {
         echo "NBFT_DNS1_${i}='${dns2}'"
         i=$((i + 1))
     done
+}
+
+# Print the address family of the boot target: the first usable NBCT
+# traddr, or the first NBFT HFI record.
+nbct_target_adrfam() {
+    local f tbl= i=0 count traddr
+    for f in "${NBFT_SYSFS_PATH}"/NBCT*; do
+        [ -e "$f" ] || continue
+        tbl="$f"
+        break
+    done
+    [ -n "$tbl" ] || return 1
+    count="$(nbct_count "$tbl")"
+    [ "$count" -gt 0 ] 2>/dev/null || return 1
+    while [ "$i" -lt "$count" ]; do
+        traddr="$(nbct_field "$tbl" "$i" $NBCT_TRADDR_OFF $NBCT_TRADDR_LEN)"
+        traddr="$(normalize_addr "$traddr")"
+        if [ -n "$traddr" ]; then
+            addr_family "$traddr"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    return 1
+}
+
+nbft_target_adrfam() {
+    local json count i ipaddr dhcp
+    json="$("${NVME}" nbft show -H -o json 2>/dev/null)" || return 1
+    count="$(printf '%s\n' "$json" |
+        "${JQ}" '[ .[] | .hfi[] | select(. != null) ] | length' 2>/dev/null)" || return 1
+    [ "$count" -gt 0 ] 2>/dev/null || return 1
+    i=0
+    while [ "$i" -lt "$count" ]; do
+        ipaddr="$(printf '%s\n' "$json" |
+            "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .ipaddr" 2>/dev/null)"
+        dhcp="$(printf '%s\n' "$json" |
+            "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .dhcp_server_ipaddr" 2>/dev/null)"
+        [ "$ipaddr" = "null" ] && ipaddr=
+        [ "$dhcp" = "null" ] && dhcp=
+        if [ -n "$ipaddr" ]; then
+            addr_family "$ipaddr"
+            return 0
+        fi
+        if [ -n "$dhcp" ]; then
+            addr_family "$dhcp"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    return 1
+}
+
+target_adrfam() {
+    if nbct_target_adrfam; then
+        return 0
+    fi
+    if nbft_target_adrfam; then
+        return 0
+    fi
+    return 1
 }
 
 # Connect the boot NVMe-oF subsystems.  Sessions recorded in the NBCT
@@ -644,6 +823,7 @@ Options:
                      table
   --entries          print parsed NBFT records (default)
   --json             print raw \`nvme nbft show -H -o json\` output
+  --target-adrfam    print the NBCT/NBFT target address family (ipv4|ipv6)
   --selftest         run the helper-function self-test and exit
   --quiet            suppress warnings
   --verbose          log progress to stderr
@@ -673,6 +853,7 @@ while [ $# -gt 0 ]; do
     --connect) ACTION=connect ;;
     --entries) ACTION=entries ;;
     --json) ACTION=json ;;
+    --target-adrfam) ACTION=target_adrfam ;;
     --selftest) ACTION=selftest ;;
     --verbose) VERBOSE=1 ;;
     --quiet) QUIET=1 ;;
@@ -694,6 +875,9 @@ entries)
 json)
     detect_nbft || exit 0
     "${NVME}" nbft show -H -o json
+    ;;
+target_adrfam)
+    target_adrfam || printf '%s\n' ipv4
     ;;
 connect)
     do_connect

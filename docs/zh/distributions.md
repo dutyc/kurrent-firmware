@@ -81,6 +81,8 @@ dracut 重排模块目录时需重验该 override。
   systemd.mask=NetworkManager.service console=ttyS0,115200`，LVM 根另加
   `rd.lvm.lv=<vg>/<lv>`）写入发行版 GRUB 配置；使用 BLS 的发行版经
   `grubby --update-kernel=ALL` 同步到 `/boot/loader/entries/*.conf`。
+  initramfs 按 NBCT/NBFT 目标地址族只配置 IPv4 或 IPv6，避免单栈引导等待
+  另一地址族。
 - Debian 12 的 shim 与 GRUB 必须成对，锁固定为 shim 15.8 与 GRUB 2.06；
   其 initramfs 需含 `tlshd` 与支持 `--tls` 的 nvme-cli。
 - Arch Linux 尚无官方组件集，生成的脚本只嵌入通用 GRUB 镜像。

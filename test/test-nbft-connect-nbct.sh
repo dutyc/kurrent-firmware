@@ -14,6 +14,11 @@
 #   E. NBCT entry with tls_trsvcid/tls_psk (kernel-segment TLS handoff):
 #      PSK injected into the .nvme keyring, connect moved to the TLS port
 #      with --tls and without --dhchap-secret
+#   H. IPv6 NBCT entries: bare address passed to nvme connect, bracketed URI
+#      form normalized, bare IPv6 pinned in /etc/hosts for tlshd
+#   I. --target-adrfam reports ipv4/ipv6 from the NBCT target address
+#   J. NBFT entries expose NBFT_FAMILY and keep IPv6 static netmask empty
+#      (prefix length only; IPv4 netmask generation stays intact)
 set -e
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -270,6 +275,83 @@ for n in 0 1 10 255; do
 [ "$rc" -eq 0 ] && [ "$(grep -c '^connect ' "$MOCK_LOG")" -eq "$n" ]
 EOF
 done
+
+# --- scenario H: IPv6 NBCT entries --------------------------------------------
+mkdir -p "$WORK/h"
+build_nbct_header "$WORK/h/NBCT" 2
+build_entry "$WORK/h/NBCT" '2001:db8::20' '4420' 'nqn.2026-07.com.kurrent:disk6' \
+	'nqn.2026-07.com.kurrent:host6' '' '4421' ''
+build_entry "$WORK/h/NBCT" '[2001:db8::21]' '4420' 'nqn.2026-07.com.kurrent:disk7' \
+	'nqn.2026-07.com.kurrent:host7' '' '4421' ''
+: > "$WORK/h/hosts"
+: > "$MOCK_LOG"
+MOCK_LOG="$MOCK_LOG" NVME="$WORK/mock-nvme" NBFT_SYSFS_PATH="$WORK/h" \
+	HOSTS_FILE="$WORK/h/hosts" \
+	"$SHELL_UNDER_TEST" "$SCRIPT" --connect 2>"$WORK/stderr.log" || true
+
+check "IPv6 NBCT entry connects with the bare address and --tls" <<'EOF'
+grep -Fq "connect -t tcp -a 2001:db8::20 -s 4421 -n nqn.2026-07.com.kurrent:disk6 -q nqn.2026-07.com.kurrent:host6 --hostid 11111111-2222-3333-4444-555555555555 --tls" "$MOCK_LOG"
+EOF
+
+check "bracketed IPv6 NBCT traddr is normalized to bare before connect" <<'EOF'
+grep -Fq "connect -t tcp -a 2001:db8::21 -s 4421 -n nqn.2026-07.com.kurrent:disk7 -q nqn.2026-07.com.kurrent:host7 --hostid 11111111-2222-3333-4444-555555555555 --tls" "$MOCK_LOG" \
+	&& ! grep -Fq '[' "$MOCK_LOG"
+EOF
+
+check "IPv6 targets are pinned bare in /etc/hosts" <<'EOF'
+grep -Fxq '2001:db8::20 nvmeof-target' "$WORK/h/hosts" \
+	&& grep -Fxq '2001:db8::21 nvmeof-target' "$WORK/h/hosts" \
+	&& ! grep -Fq '[' "$WORK/h/hosts"
+EOF
+
+# --- scenario I: target address family from NBCT -----------------------------
+mkdir -p "$WORK/i4" "$WORK/i6"
+build_nbct_header "$WORK/i4/NBCT" 1
+build_entry "$WORK/i4/NBCT" '192.0.2.50' '4420' 'nqn.2026-07.com.kurrent:disk0' \
+	'' '' '' ''
+build_nbct_header "$WORK/i6/NBCT" 1
+build_entry "$WORK/i6/NBCT" '2001:db8::50' '4420' 'nqn.2026-07.com.kurrent:disk0' \
+	'' '' '' ''
+got4=$(NBFT_SYSFS_PATH="$WORK/i4" "$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
+got6=$(NBFT_SYSFS_PATH="$WORK/i6" "$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
+check "--target-adrfam reports ipv4 for an IPv4 target" <<EOF
+[ "$got4" = "ipv4" ]
+EOF
+check "--target-adrfam reports ipv6 for an IPv6 target" <<EOF
+[ "$got6" = "ipv6" ]
+EOF
+
+# --- scenario J: NBFT family and IPv6 static netmask -------------------------
+mkdir -p "$WORK/j"
+cat > "$WORK/j/mock-nvme" <<'EOF'
+#!/bin/sh
+if [ "$1" = "nbft" ] && [ "$2" = "show" ]; then
+	cat <<'JSON'
+[
+  {"hfi": [{"mac_addr": "52:54:00:aa:bb:01", "ipaddr": "2001:db8::10", "subnet_mask_prefix": 24, "gateway_ipaddr": "2001:db8::1", "primary_dns_ipaddr": "2001:db8::53", "secondary_dns_ipaddr": null, "vlan": 0, "dhcp_server_ipaddr": null}]},
+  {"hfi": [{"mac_addr": "52:54:00:aa:bb:02", "ipaddr": "192.0.2.60", "subnet_mask_prefix": 24, "gateway_ipaddr": "192.0.2.1", "primary_dns_ipaddr": "192.0.2.53", "secondary_dns_ipaddr": null, "vlan": 0, "dhcp_server_ipaddr": null}]}
+]
+JSON
+	exit 0
+fi
+exit 1
+EOF
+chmod +x "$WORK/j/mock-nvme"
+: > "$WORK/j/NBFT"
+NBFT_SYSFS_PATH="$WORK/j" NVME="$WORK/j/mock-nvme" \
+	"$SHELL_UNDER_TEST" "$SCRIPT" --entries > "$WORK/j/out"
+# shellcheck disable=SC1090
+. "$WORK/j/out"
+
+check "NBFT IPv6 static record reports family ipv6 and no IPv4 netmask" <<EOF
+[ "\${NBFT_FAMILY_0-}" = "ipv6" ] && [ "\${NBFT_IP_0-}" = "2001:db8::10" ] \
+	&& [ "\${NBFT_PREFIX_0-}" = "24" ] && [ -z "\${NBFT_NETMASK_0-}" ]
+EOF
+
+check "NBFT IPv4 static record keeps family ipv4 and its netmask" <<EOF
+[ "\${NBFT_FAMILY_1-}" = "ipv4" ] && [ "\${NBFT_IP_1-}" = "192.0.2.60" ] \
+	&& [ "\${NBFT_NETMASK_1-}" = "255.255.255.0" ]
+EOF
 
 # --- summary ----------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then
