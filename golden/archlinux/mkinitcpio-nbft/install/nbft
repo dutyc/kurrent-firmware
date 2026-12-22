@@ -22,6 +22,17 @@ build() {
     # NBCT parsing (nvme nbft show / jq), credential injection (keyctl), TLS
     # handshake (tlshd), network checks (ip) and fixed-width field extraction.
     add_binary /usr/bin/nvme
+    # nvme-cli 3.x loads subcommands from plugin modules under
+    # /usr/lib/nvme-cli/<version>/plugins (for example cmds-fabrics.so for
+    # connect); ship the recursively while preserving relative paths so the
+    # initramfs nvme binary can resolve `connect`.
+    local _nvme_cli_dir=/usr/lib/nvme-cli _f _rel
+    if [ -d "$_nvme_cli_dir" ]; then
+        while IFS= read -r -d '' _f; do
+            _rel=${_f#"$_nvme_cli_dir"/}
+            add_file "$_f" "$_nvme_cli_dir/$_rel"
+        done < <(find "$_nvme_cli_dir" -type f -print0)
+    fi
     add_binary /usr/bin/jq
     add_binary /usr/bin/keyctl
     add_binary /usr/sbin/tlshd

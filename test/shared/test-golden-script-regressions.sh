@@ -300,6 +300,41 @@ for dracut_script in \
     esac
 done
 
+# [9] The Arch mkinitcpio install hook must ship the nvme-cli plugin tree
+# (/usr/lib/nvme-cli/<version>/plugins), otherwise nvme-cli 3.x cannot resolve
+# subcommands such as `connect` inside the initramfs.
+arch_case=$TMP/arch-install
+mkdir -p "$arch_case/nvme-cli/3.3/plugins/nested"
+: > "$arch_case/nvme-cli/3.3/plugins/cmds-fabrics.so"
+: > "$arch_case/nvme-cli/3.3/plugins/nested/extra.so"
+sed "s|/usr/lib/nvme-cli|$arch_case/nvme-cli|g" \
+    "$ROOT/golden/archlinux/mkinitcpio-nbft/install/nbft" > "$arch_case/install"
+assert_rc=0
+(
+    set -euo pipefail
+    log=$arch_case/addfile.log
+    : > "$log"
+    add_file() { printf '%s\t%s\n' "$1" "$2" >> "$log"; }
+    add_binary() { :; }
+    add_module() { :; }
+    add_runscript() { :; }
+    modinfo() { return 1; }
+    ldconfig() { :; }
+    # shellcheck source=/dev/null
+    . "$arch_case/install"
+    build
+    grep -Fxq "$arch_case/nvme-cli/3.3/plugins/cmds-fabrics.so	$arch_case/nvme-cli/3.3/plugins/cmds-fabrics.so" "$log"
+    grep -Fxq "$arch_case/nvme-cli/3.3/plugins/nested/extra.so	$arch_case/nvme-cli/3.3/plugins/nested/extra.so" "$log"
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "Arch mkinitcpio hook packs the nvme-cli plugin tree with relative paths"
+else
+    bad "Arch mkinitcpio hook omits or flattens the nvme-cli plugin tree"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$arch_case/addfile.log" >&2 2>/dev/null || true
+fi
+
 if [ "$fail" -eq 0 ]; then
     echo "test-golden-script-regressions: OK"
 else
