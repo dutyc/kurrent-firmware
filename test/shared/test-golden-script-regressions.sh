@@ -300,13 +300,16 @@ for dracut_script in \
     esac
 done
 
-# [9] The Arch mkinitcpio install hook must ship the nvme-cli plugin tree
-# (/usr/lib/nvme-cli/<version>/plugins), otherwise nvme-cli 3.x cannot resolve
-# subcommands such as `connect` inside the initramfs.
+# [9] The Arch mkinitcpio install hook must ship only the nvme-cli plugins
+# nbft-connect uses: cmds-fabrics.so (connect/connect-all) and cmds-nbft.so
+# (nbft show), preserving the versioned plugin path and excluding vendor
+# plugins such as nvidia.so.
 arch_case=$TMP/arch-install
-mkdir -p "$arch_case/nvme-cli/3.3/plugins/nested"
+mkdir -p "$arch_case/nvme-cli/3.3/plugins"
 : > "$arch_case/nvme-cli/3.3/plugins/cmds-fabrics.so"
-: > "$arch_case/nvme-cli/3.3/plugins/nested/extra.so"
+: > "$arch_case/nvme-cli/3.3/plugins/cmds-nbft.so"
+: > "$arch_case/nvme-cli/3.3/plugins/cmds-other.so"
+: > "$arch_case/nvme-cli/3.3/plugins/nvidia.so"
 sed "s|/usr/lib/nvme-cli|$arch_case/nvme-cli|g" \
     "$ROOT/golden/archlinux/mkinitcpio-nbft/install/nbft" > "$arch_case/install"
 assert_rc=0
@@ -324,13 +327,15 @@ assert_rc=0
     . "$arch_case/install"
     build
     grep -Fxq "$arch_case/nvme-cli/3.3/plugins/cmds-fabrics.so	$arch_case/nvme-cli/3.3/plugins/cmds-fabrics.so" "$log"
-    grep -Fxq "$arch_case/nvme-cli/3.3/plugins/nested/extra.so	$arch_case/nvme-cli/3.3/plugins/nested/extra.so" "$log"
+    grep -Fxq "$arch_case/nvme-cli/3.3/plugins/cmds-nbft.so	$arch_case/nvme-cli/3.3/plugins/cmds-nbft.so" "$log"
+    ! grep -Fq 'nvidia.so' "$log"
+    ! grep -Fq 'cmds-other.so' "$log"
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
 if [ "$assert_rc" -eq 0 ]; then
-    pass "Arch mkinitcpio hook packs the nvme-cli plugin tree with relative paths"
+    pass "Arch mkinitcpio hook packs only cmds-fabrics.so and cmds-nbft.so plugins"
 else
-    bad "Arch mkinitcpio hook omits or flattens the nvme-cli plugin tree"
+    bad "Arch mkinitcpio hook packs extra vendor plugins or omits required plugins"
     cat "$TMP/assert.log" >&2 2>/dev/null || true
     cat "$arch_case/addfile.log" >&2 2>/dev/null || true
 fi
