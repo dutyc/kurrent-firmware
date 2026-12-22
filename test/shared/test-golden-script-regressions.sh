@@ -287,6 +287,19 @@ else
     bad "the previous pipeline form unexpectedly passes; check the fixture"
 fi
 
+# [6] dracut --omit "drm" needs its dependent module plymouth in the omit list
+# too; otherwise dracut fails module-closure resolution when plymouth is
+# installed (Fedora 44 installs it).
+for dracut_script in \
+    "$ROOT/golden/fedora44/golden-image-setup-fedora44.sh" \
+    "$ROOT/golden/shared/golden-common.sh"; do
+    dracut_args=$(sed -n '/dracut --force --no-hostonly/,/--kver/p' "$dracut_script" | tr '\n' ' ')
+    case "$dracut_args" in
+    *'--omit "nvmf drm plymouth"'*) pass "dracut invocation omits drm with dependent plymouth ($(basename "$dracut_script"))" ;;
+    *) bad "dracut invocation omits drm without plymouth ($(basename "$dracut_script"))" ;;
+    esac
+done
+
 if [ "$fail" -eq 0 ]; then
     echo "test-golden-script-regressions: OK"
 else

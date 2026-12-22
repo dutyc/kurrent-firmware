@@ -59,10 +59,10 @@ Fedora, AlmaLinux and openSUSE Leap use dracut, whose `kernel-network-modules`
 pulls in the whole `drivers/net` tree (and, under `--no-hostonly`, GPU modules
 through `kernel-modules`). dracut has no supported way to constrain that set,
 so the shared setup replaces `kernel-network-modules`' `module-setup.sh` with a
-fixed wired-NIC allowlist and omits `drm`. The initramfs carries only the wired
-NIC drivers in the allowlist; wireless, USB-network and GPU/DRM modules are
-excluded, and the override must be re-checked when dracut reorganizes its
-module layout.
+fixed wired-NIC allowlist and omits `drm plymouth` (plymouth depends on drm).
+The initramfs carries only the wired NIC drivers in the allowlist; wireless,
+USB-network and GPU/DRM modules are excluded, and the override must be
+re-checked when dracut reorganizes its module layout.
 
 ## Acceptance criteria
 

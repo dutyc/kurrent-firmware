@@ -48,8 +48,9 @@ python3 golden/shared/embed-components.py
 Fedora、AlmaLinux 与 openSUSE Leap 使用 dracut，其 `kernel-network-modules`
 会拉入整个 `drivers/net`（`--no-hostonly` 下还会经 `kernel-modules` 拉入 GPU
 模块）。dracut 没有受支持的参数能约束该集合，共享定制用固定有线网卡 allowlist
-替换 `kernel-network-modules` 的 `module-setup.sh` 并 `--omit drm`。initramfs
-因此只含 allowlist 内的有线网卡驱动，无线、USB 网卡与 GPU/DRM 模块被排除；
+替换 `kernel-network-modules` 的 `module-setup.sh` 并 `--omit drm plymouth`
+（plymouth 依赖 drm，须一并排除）。initramfs 因此只含 allowlist 内的有线网卡
+驱动，无线、USB 网卡与 GPU/DRM 模块被排除；
 dracut 重排模块目录时需重验该 override。
 
 ## 验收判据
