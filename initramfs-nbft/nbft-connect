@@ -125,6 +125,16 @@ normalize_addr() {
     printf '%s\n' "$a"
 }
 
+# Return success for an unset NBFT address field.  libnvme renders an
+# all-zero 16-byte address as "::" (even for IPv4-mapped fields); JSON
+# producers may also use null or 0.0.0.0.
+is_empty_addr() {
+    case "$1" in
+    ''|null|::|0.0.0.0) return 0 ;;
+    esac
+    return 1
+}
+
 # Print the address family of a literal address.
 addr_family() {
     case "$1" in
@@ -225,10 +235,10 @@ valid_ip_literal() {
 nbct_count() {
     local count
     # Klibc-only initramfs images ship no wc/od/stat.  Append a sentinel so a
-    # trailing newline (count 10) survives command substitution; a NUL
-    # (count 0) still reads back empty.
+    # trailing newline (count 10) survives command substitution; strip NUL
+    # explicitly so bash 4.4+ does not warn before returning empty for zero.
     count=$( { dd if="$1" bs=1 skip=$NBCT_HDR_OFF count=1 2>/dev/null
-               printf x; } )
+               printf x; } | tr -d '\000' 2>/dev/null )
     count=${count%x}
     [ -n "$count" ] || { printf '%s\n' 0; return 0; }
     printf '%d\n' "'$count" 2>/dev/null || printf '%s\n' 0
@@ -841,6 +851,7 @@ print_entries() {
 
     echo "NBFT_ENTRY_COUNT=${count}"
     local i=0 mac iface proto family vlan ipaddr prefix netmask gateway dns1 dns2 dhcp
+    local ip_origin dhcp_override is_dhcp
     while [ "$i" -lt "$count" ]; do
         mac="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .mac_addr")"
         # NOTE: the select above is a safe way to walk a flat hfi list;
@@ -853,13 +864,25 @@ print_entries() {
         dns2="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .secondary_dns_ipaddr")"
         vlan="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .vlan")"
         dhcp="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .dhcp_server_ipaddr")"
+        ip_origin="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .ip_origin")"
+        dhcp_override="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .dhcp_override")"
 
         [ "$mac" = "null" ] && mac=
-        [ "$ipaddr" = "null" ] && ipaddr=
-        [ "$gateway" = "null" ] && gateway=
-        [ "$dns1" = "null" ] && dns1=
-        [ "$dns2" = "null" ] && dns2=
-        [ "$dhcp" = "null" ] && dhcp=
+        is_empty_addr "$ipaddr" && ipaddr=
+        is_empty_addr "$gateway" && gateway=
+        is_empty_addr "$dns1" && dns1=
+        is_empty_addr "$dns2" && dns2=
+        is_empty_addr "$dhcp" && dhcp=
+        case "$ip_origin" in
+        null | "") ip_origin= ;;
+        esac
+        case "$dhcp_override" in
+        null | "") dhcp_override= ;;
+        esac
+        if [ -n "$dhcp" ] && ! valid_ip_literal "$dhcp"; then
+            warn "invalid dhcp_server_ipaddr: $dhcp"
+            dhcp=
+        fi
         mac="$(normalize_mac "$mac")"
         case "$vlan" in
         null | 0 | "") vlan= ;;
@@ -869,31 +892,31 @@ print_entries() {
         null | "") prefix= ;;
         esac
 
-        # Determine protocol and address family.  A set dhcp_server_ipaddr
-        # means DHCP; its family follows the address literal.  Static
-        # records follow the HFI address literal.
-        if [ -n "$dhcp" ]; then
-            case "$dhcp" in
-            *:*)
-                proto=dhcp6
-                ;;
-            *.*.*.*)
-                proto=dhcp
-                ;;
-            *)
-                warn "invalid dhcp_server_ipaddr: $dhcp"
-                proto=dhcp
-                ;;
-            esac
-        else
-            proto=static
-        fi
+        # Determine address family first, then protocol.  DHCP_OVERRIDE is
+        # the NBFT flag for addresses populated by DHCP; ip_origin 3 is the
+        # NL_PREFIX_ORIGIN DHCP value.  dhcp_server_ipaddr is accepted as a
+        # fallback when those fields are absent from older JSON output.
         if [ -n "$ipaddr" ]; then
             family="$(addr_family "$ipaddr")"
         elif [ -n "$dhcp" ]; then
             family="$(addr_family "$dhcp")"
         else
             family=ipv4
+        fi
+        is_dhcp=0
+        if [ -n "$dhcp" ] || [ "$ip_origin" = "3" ]; then
+            is_dhcp=1
+        fi
+        case "$dhcp_override" in
+        1 | true) is_dhcp=1 ;;
+        esac
+        if [ "$is_dhcp" -eq 1 ]; then
+            case "$family" in
+            ipv6) proto=dhcp6 ;;
+            *) proto=dhcp ;;
+            esac
+        else
+            proto=static
         fi
 
         iface="$(ifname_by_mac "$(normalize_mac "$mac")")" || iface=
@@ -922,7 +945,7 @@ print_entries() {
 # NBCT traddr and every NBFT HFI record.  Emits one ipv4/ipv6 token per entry
 # so the caller can detect mixed IPv4/IPv6 targets before configuring network.
 nbct_target_families() {
-    local f tbl= i=0 count traddr found=0
+    local f tbl= i=0 count traddr nqn hostnqn tls_trsvcid found=0
     for f in "${NBFT_SYSFS_PATH}"/NBCT*; do
         [ -e "$f" ] || continue
         tbl="$f"
@@ -933,8 +956,16 @@ nbct_target_families() {
     [ "$count" -gt 0 ] 2>/dev/null || return 1
     while [ "$i" -lt "$count" ]; do
         traddr="$(nbct_field "$tbl" "$i" $NBCT_TRADDR_OFF $NBCT_TRADDR_LEN)"
+        nqn="$(nbct_field "$tbl" "$i" $NBCT_NQN_OFF $NBCT_NQN_LEN)"
+        hostnqn="$(nbct_field "$tbl" "$i" $NBCT_HOSTNQN_OFF $NBCT_HOSTNQN_LEN)"
+        tls_trsvcid="$(nbct_field "$tbl" "$i" $NBCT_TLS_TRSVCID_OFF $NBCT_TLS_TRSVCID_LEN)"
         traddr="$(normalize_addr "$traddr")"
-        if [ -n "$traddr" ] && valid_ip_literal "$traddr"; then
+        # Mirror nbct_connect: only entries it would attempt contribute a
+        # target family, so an incomplete TLS entry cannot cause a false
+        # mixed-family refusal.
+        if [ -n "$traddr" ] && [ -n "$nqn" ] &&
+           ! { [ -n "$tls_trsvcid" ] && [ -z "$hostnqn" ]; } &&
+           valid_ip_literal "$traddr"; then
             addr_family "$traddr"
             found=1
         fi
@@ -944,7 +975,7 @@ nbct_target_families() {
 }
 
 nbft_target_families() {
-    local json count i ipaddr dhcp found=0
+    local json count i ipaddr dhcp vlan found=0
     json="$("${NVME}" nbft show -H -o json 2>/dev/null)" || return 1
     count="$(printf '%s\n' "$json" |
         "${JQ}" '[ .[] | .hfi[] | select(. != null) ] | length' 2>/dev/null)" || return 1
@@ -955,8 +986,17 @@ nbft_target_families() {
             "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .ipaddr" 2>/dev/null)"
         dhcp="$(printf '%s\n' "$json" |
             "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .dhcp_server_ipaddr" 2>/dev/null)"
-        [ "$ipaddr" = "null" ] && ipaddr=
-        [ "$dhcp" = "null" ] && dhcp=
+        vlan="$(printf '%s\n' "$json" |
+            "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .vlan" 2>/dev/null)"
+        is_empty_addr "$ipaddr" && ipaddr=
+        is_empty_addr "$dhcp" && dhcp=
+        case "$vlan" in
+        0 | null | "") ;;
+        *)
+            i=$((i + 1))
+            continue
+            ;;
+        esac
         if [ -n "$ipaddr" ]; then
             addr_family "$ipaddr"
             found=1

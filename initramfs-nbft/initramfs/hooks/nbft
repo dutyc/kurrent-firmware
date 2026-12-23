@@ -53,7 +53,7 @@ if [ -x "$JQ_BIN" ] ; then
 	copy_exec "$JQ_BIN" "${JQ_BIN%/*}/"
 fi
 
-for x in nvme_fabrics nvme_tcp; do
+for x in ipv6 nvme_fabrics nvme_tcp; do
 	manual_add_modules ${x}
 done
 

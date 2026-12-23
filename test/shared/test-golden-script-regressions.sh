@@ -530,7 +530,7 @@ assert_rc=0
     set -euo pipefail
     d=$TMP/dracut-static-v6
     grep -Fq -- 'link set dev eth0 up' "$d/ip.log"
-    grep -Fq -- '-6 addr replace 2001:db8::20/64 dev eth0' "$d/ip.log"
+    grep -Fq -- '-6 addr replace 2001:db8::20/64 dev eth0 nodad' "$d/ip.log"
     grep -Fq -- '-6 route replace default via 2001:db8::1 dev eth0' "$d/ip.log"
     ! grep -Fq 'netmask' "$d/ip.log"
     ! grep -Fq -- ' -4 ' "$d/ip.log"
@@ -577,6 +577,37 @@ else
     cat "$TMP/dracut-static-v4/hook.log" >&2
     cat "$TMP/dracut-static-v4/kmsg" >&2 2>/dev/null || true
     cat "$TMP/dracut-static-v4/ip.log" >&2 2>/dev/null || true
+fi
+
+# A tentative IPv6 address (DAD in progress) must not satisfy wait_net.
+setup_dracut_case "$TMP/dracut-tentative-v6" systemd-networkd.service ipv6 0 0 \
+    "$dracut_entries_empty"
+cat > "$TMP/dracut-tentative-v6/bin/ip" <<EOF
+#!/bin/bash
+echo "\$*" >> "$TMP/dracut-tentative-v6/ip.log"
+if [ "\$1 \$2 \$3" = "-6 addr show" ]; then
+    echo "    inet6 2001:db8::20/64 scope global tentative \${@: -1}"
+fi
+exit 0
+EOF
+chmod 755 "$TMP/dracut-tentative-v6/bin/ip"
+run_dracut_case "$TMP/dracut-tentative-v6"
+assert_rc=0
+(
+    set -euo pipefail
+    d=$TMP/dracut-tentative-v6
+    grep -Fq 'no ipv6 address after 120s' "$d/kmsg"
+    [ ! -e "$d/run/initramfs/nvmeof.interface" ]
+    [ -e "$d/run/nbft-done" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "dracut wait_net ignores tentative IPv6 addresses"
+else
+    bad "dracut wait_net accepts a tentative IPv6 address"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$TMP/dracut-tentative-v6/hook.log" >&2
+    cat "$TMP/dracut-tentative-v6/kmsg" >&2 2>/dev/null || true
 fi
 
 # Mixed target families must fail closed in the dracut hook: no family
@@ -653,12 +684,20 @@ setup_localtop_case() { # dir family entries_file
     cp "$entries" "$d/entries"
     cat > "$d/scripts/functions" <<EOF
 configure_networking() {
+    # Mirror _set_netdev_from_ip_param: an IP6 value outside the special
+    # keywords is treated as a device name and overwrites DEVICE6.
+    case "\${IP6-}" in
+    ""|on|dhcp|any|none|off) ;;
+    *) DEVICE6="\${IP6}" ;;
+    esac
     {
         echo "IP=\${IP-<unset>}"
         echo "IP6=\${IP6-<unset>}"
         echo "DEVICE=\${DEVICE-<unset>}"
         echo "DEVICE6=\${DEVICE6-<unset>}"
     } > "$d/configure.env"
+    IP=done
+    IP6=done
     echo called > "$d/configure.called"
 }
 EOF
@@ -692,7 +731,9 @@ EOF
         "$d/bin/modprobe" "$d/bin/udevadm"
     sed -e "s|/scripts/functions|$d/scripts/functions|g" \
         -e "s|/conf/initramfs.conf|$d/conf/initramfs.conf|g" \
+        -e "s|/conf/param.conf|$d/conf/param.conf|g" \
         -e "s|/usr/local/sbin/nbft-connect|$d/usr/local/sbin/nbft-connect|g" \
+        -e "s|/usr/sbin/tlshd|$d/no-tlshd|g" \
         -e "s|/proc/cmdline|$d/cmdline|g" \
         -e "s|/sys/firmware/acpi/tables|$d/tables|g" \
         -e "s|/run/|$d/run/|g" \
@@ -715,6 +756,8 @@ assert_rc=0
     [ -f "$d/configure.called" ]
     [ ! -e "$d/run/net6-eth0.conf" ]
     [ ! -e "$d/run/net-eth0.conf" ]
+    grep -Fxq 'export IP=off' "$d/conf/param.conf"
+    grep -Fxq 'export IP6=off' "$d/conf/param.conf"
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
 if [ "$assert_rc" -eq 0 ]; then
@@ -735,6 +778,8 @@ assert_rc=0
     grep -Fxq 'IP=dhcp' "$d/configure.env"
     grep -Fxq 'IP6=off' "$d/configure.env"
     [ -f "$d/configure.called" ]
+    grep -Fxq 'export IP=off' "$d/conf/param.conf"
+    grep -Fxq 'export IP6=off' "$d/conf/param.conf"
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
 if [ "$assert_rc" -eq 0 ]; then
@@ -753,7 +798,8 @@ assert_rc=0
     set -euo pipefail
     d=$TMP/lt-static-v6
     grep -Fxq 'IP=off' "$d/configure.env"
-    grep -Fxq 'IP6=done' "$d/configure.env"
+    grep -Fxq 'IP6=off' "$d/configure.env"
+    grep -Fxq 'DEVICE6=eth0' "$d/configure.env"
     net6="$d/run/net6-eth0.conf"
     [ -f "$net6" ]
     grep -Fxq "DEVICE6='eth0'" "$net6"
@@ -763,10 +809,13 @@ assert_rc=0
     grep -Fxq "IPV6GATEWAY='2001:db8::1'" "$net6"
     [ ! -e "$d/run/net-eth0.conf" ]
     grep -Fq -- 'link set dev eth0 up' "$d/ip.log"
-    grep -Fq -- '-6 addr add 2001:db8::20/64 dev eth0' "$d/ip.log"
+    grep -Fq -- '-6 addr add 2001:db8::20/64 dev eth0 nodad' "$d/ip.log"
     grep -Fq -- '-6 route add default via 2001:db8::1 dev eth0' "$d/ip.log"
     ! grep -Fq 'netmask' "$d/ip.log"
     [ "$(cat "$d/run/initramfs/nvmeof.interface")" = eth0 ]
+    grep -Fxq 'export IP=off' "$d/conf/param.conf"
+    grep -Fxq 'export IP6=off' "$d/conf/param.conf"
+    grep -Fxq "export DEVICE6='eth0'" "$d/conf/param.conf"
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
 if [ "$assert_rc" -eq 0 ]; then
@@ -800,6 +849,9 @@ assert_rc=0
     grep -Fq -- 'route add default via 192.0.2.1' "$d/ip.log"
     ! grep -Fq -- ' -6 ' "$d/ip.log"
     [ "$(cat "$d/run/initramfs/nvmeof.interface")" = eth0 ]
+    grep -Fxq 'export IP=off' "$d/conf/param.conf"
+    grep -Fxq 'export IP6=off' "$d/conf/param.conf"
+    grep -Fxq "export DEVICE='eth0'" "$d/conf/param.conf"
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
 if [ "$assert_rc" -eq 0 ]; then
@@ -810,6 +862,50 @@ else
     cat "$TMP/lt-static-v4/run.log" >&2
     cat "$TMP/lt-static-v4/configure.env" >&2 2>/dev/null || true
     cat "$TMP/lt-static-v4/ip.log" >&2 2>/dev/null || true
+fi
+
+# libnvme zero placeholders (::) and an empty prefix must not produce an
+# invalid net6 record; the prefix defaults to /128 and the route is omitted.
+localtop_entries_v6zero=$TMP/localtop-entries-v6zero
+cat > "$localtop_entries_v6zero" <<'EOF'
+NBFT_ENTRY_COUNT=1
+NBFT_IFACE_0='eth0'
+NBFT_MAC_0='52:54:00:aa:bb:01'
+NBFT_PROTO_0='static'
+NBFT_FAMILY_0='ipv6'
+NBFT_VLAN_0=''
+NBFT_IP_0='2001:db8::21'
+NBFT_PREFIX_0=''
+NBFT_NETMASK_0=''
+NBFT_GATEWAY_0='::'
+NBFT_DNS0_0='::'
+NBFT_DNS1_0='::'
+EOF
+setup_localtop_case "$TMP/lt-static-v6zero" ipv6 "$localtop_entries_v6zero"
+run_localtop "$TMP/lt-static-v6zero"
+assert_rc=0
+(
+    set -euo pipefail
+    d=$TMP/lt-static-v6zero
+    net6="$d/run/net6-eth0.conf"
+    [ -f "$net6" ]
+    grep -Fxq "IPV6ADDR='2001:db8::21'" "$net6"
+    grep -Fxq "IPV6NETMASK='128'" "$net6"
+    grep -Fxq "IPV6GATEWAY=''" "$net6"
+    grep -Fxq "IPV6DNS0=''" "$net6"
+    grep -Fxq "IPV6DNS1=''" "$net6"
+    grep -Fq -- '-6 addr add 2001:db8::21/128 dev eth0 nodad' "$d/ip.log"
+    ! grep -Fq -- '-6 route add default' "$d/ip.log"
+    [ "$(cat "$d/run/initramfs/nvmeof.interface")" = eth0 ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "initramfs local-top static IPv6 defaults prefix and ignores :: gateway/DNS"
+else
+    bad "initramfs local-top static IPv6 leaks :: fields or empty prefix"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$TMP/lt-static-v6zero/run.log" >&2
+    cat "$TMP/lt-static-v6zero/ip.log" >&2 2>/dev/null || true
 fi
 
 # Mixed target families must fail closed in initramfs-tools local-top too.
@@ -823,6 +919,7 @@ assert_rc=0
     [ "$rc" -ne 0 ]
     [ ! -e "$d/configure.called" ]
     [ ! -e "$d/run/net-eth0.conf" ]
+    [ ! -e "$d/conf/param.conf" ]
     grep -Fq 'cannot determine a single target address family' "$d/run.log"
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?

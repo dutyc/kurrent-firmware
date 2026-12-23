@@ -100,6 +100,19 @@ while [ "$i" -lt "${NBFT_ENTRY_COUNT}" ] ; do
 		;;
 	esac
 
+	case "${prefix}" in
+	null) prefix= ;;
+	esac
+	case "${gateway}" in
+	::|0.0.0.0|null) gateway= ;;
+	esac
+	case "${dns0}" in
+	::|0.0.0.0|null) dns0= ;;
+	esac
+	case "${dns1}" in
+	::|0.0.0.0|null) dns1= ;;
+	esac
+
 	if [ -n "${vlan}" ] ; then
 		echo "nbft: WARNING: VLAN ${iface}.${vlan} not supported yet, skipping entry" >&2
 		i=$((i + 1))
@@ -120,12 +133,12 @@ while [ "$i" -lt "${NBFT_ENTRY_COUNT}" ] ; do
 	if [ "${proto}" = "static" ] && [ -n "${ipaddr}" ] ; then
 		# Apply the static address from the NBFT table.
 		if [ "${family}" = "ipv6" ] ; then
+			prefix_len="${prefix:-128}"
 			ip link set dev "${iface}" up
-			ip -6 addr add "${ipaddr}/${prefix:-128}" dev "${iface}" 2>/dev/null || \
-				ip -6 addr replace "${ipaddr}/${prefix:-128}" dev "${iface}" 2>/dev/null || \
+			ip -6 addr add "${ipaddr}/${prefix_len}" dev "${iface}" nodad 2>/dev/null || \
+				ip -6 addr replace "${ipaddr}/${prefix_len}" dev "${iface}" nodad 2>/dev/null || \
 				echo "nbft: WARNING: failed to configure ${ipaddr} on ${iface}" >&2
-			if [ -n "${gateway}" ] && [ "${gateway}" != "::" ] && \
-			   [ "${gateway}" != "0.0.0.0" ] ; then
+			if [ -n "${gateway}" ] ; then
 				ip -6 route add default via "${gateway}" dev "${iface}" 2>/dev/null || :
 			fi
 			# initramfs-tools reads static addresses from net6-<iface>.conf
@@ -134,7 +147,7 @@ while [ "$i" -lt "${NBFT_ENTRY_COUNT}" ] ; do
 				echo "DEVICE6='${iface}'"
 				echo "IPV6PROTO='none'"
 				echo "IPV6ADDR='${ipaddr}'"
-				echo "IPV6NETMASK='${prefix}'"
+				echo "IPV6NETMASK='${prefix_len}'"
 				echo "IPV6GATEWAY='${gateway}'"
 				echo "IPV6DNS0='${dns0}'"
 				echo "IPV6DNS1='${dns1}'"
@@ -193,7 +206,9 @@ if [ "${NBFT_ENTRY_COUNT}" -eq 0 ] ; then
 fi
 if [ "${TARGET_FAMILY}" = "ipv6" ] ; then
 	if [ "${ipv6_static}" -eq 1 ] && [ "${ipv6_dhcp}" -eq 0 ] ; then
-		IP6=done
+		# "off" (not "done") keeps initramfs-tools from treating the value
+		# as a device name in _set_netdev_from_ip_param.
+		IP6=off
 	elif [ "${ipv6_dhcp}" -eq 1 ] ; then
 		IP6=dhcp
 	fi
@@ -216,6 +231,18 @@ fi
 # 3. configure_networking waits for the device and runs DHCP for entries
 #    without a static configuration.
 configure_networking
+
+# local-top runs in a child process, so its IP/IP6/DEVICE changes do not
+# propagate to /init.  Persist the final state for the init shell; /init
+# otherwise re-runs configure_networking from the cmdline ip=dhcp, and a
+# persisted IP6=done would be parsed as a device name and replace DEVICE6.
+# Recording both families as off tells /init networking is already handled.
+{
+	echo "export IP=off"
+	echo "export IP6=off"
+	[ -n "${DEVICE}" ] && echo "export DEVICE='${DEVICE}'"
+	[ -n "${DEVICE6}" ] && echo "export DEVICE6='${DEVICE6}'"
+} >> /conf/param.conf
 
 # 4. Load the NVMe/TCP transport.  The kernel only probes fabrics when a
 #    connection is attempted, so nvme-core/fabrics/tcp are still absent:

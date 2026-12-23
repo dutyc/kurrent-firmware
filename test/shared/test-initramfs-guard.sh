@@ -19,6 +19,7 @@ IMG=$TMP/image
 
 tls_line="usr/lib/modules/$KV/kernel/net/tls/tls.ko"
 nvme_line="usr/lib/modules/$KV/kernel/drivers/nvme/host/nvme.ko"
+ipv6_line="usr/lib/modules/$KV/kernel/net/ipv6/ipv6.ko"
 
 base=$TMP/base
 cat > "$base" <<EOF
@@ -46,12 +47,14 @@ check() { # check <name> <listing> <ok|fail>
     echo "PASS: $name"
 }
 
-{ cat "$base"; echo "$nvme_line"; } > "$TMP/no-tls"
-{ cat "$base"; echo "$tls_line"; } > "$TMP/no-nvme"
-{ cat "$base"; echo "$nvme_line"; echo "$tls_line"; } > "$TMP/full"
+{ cat "$base"; echo "$nvme_line"; echo "$ipv6_line"; } > "$TMP/no-tls"
+{ cat "$base"; echo "$tls_line"; echo "$ipv6_line"; } > "$TMP/no-nvme"
+{ cat "$base"; echo "$nvme_line"; echo "$tls_line"; } > "$TMP/no-ipv6"
+{ cat "$base"; echo "$nvme_line"; echo "$tls_line"; echo "$ipv6_line"; } > "$TMP/full"
 
 check "tlshd does not satisfy the tls module" "$TMP/no-tls" fail
 check "the nvme binary does not satisfy the nvme module" "$TMP/no-nvme" fail
+check "a missing ipv6 module is rejected" "$TMP/no-ipv6" fail
 check "a complete listing passes" "$TMP/full" ok
 
 # 3. Standard modprobe configuration files mention iwlwifi/nvidia but are not

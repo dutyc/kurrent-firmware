@@ -44,7 +44,7 @@ have_ipv6() {
     for d in /sys/class/net/*; do
         [ "${d##*/}" = "lo" ] && continue
         ip -6 addr show dev "${d##*/}" 2>/dev/null | \
-            grep -q 'inet6 .*scope global' && return 0
+            grep 'inet6 .*scope global' | grep -vq tentative && return 0
     done
     return 1
 }
@@ -108,8 +108,8 @@ apply_static_nbft() {
         elif [ "$proto" = "static" ] && [ -n "$ipaddr" ]; then
             ip link set dev "$iface" up
             if [ "$family" = "ipv6" ]; then
-                ip -6 addr replace "$ipaddr/${prefix:-128}" dev "$iface" 2>/dev/null || \
-                    ip -6 addr add "$ipaddr/${prefix:-128}" dev "$iface" 2>/dev/null || \
+                ip -6 addr replace "$ipaddr/${prefix:-128}" dev "$iface" nodad 2>/dev/null || \
+                    ip -6 addr add "$ipaddr/${prefix:-128}" dev "$iface" nodad 2>/dev/null || \
                     warn "cannot configure $ipaddr on $iface"
                 if [ -n "$gateway" ] && [ "$gateway" != "::" ] && \
                    [ "$gateway" != "0.0.0.0" ]; then

@@ -878,8 +878,8 @@ apply_static_nbft() {
         elif [ "\$proto" = "static" ] && [ -n "\$ipaddr" ]; then
             ip link set dev "\$iface" up
             if [ "\$family" = "ipv6" ]; then
-                ip -6 addr replace "\$ipaddr/\${prefix:-128}" dev "\$iface" 2>/dev/null || \\
-                    ip -6 addr add "\$ipaddr/\${prefix:-128}" dev "\$iface" 2>/dev/null || \\
+                ip -6 addr replace "\$ipaddr/\${prefix:-128}" dev "\$iface" nodad 2>/dev/null || \\
+                    ip -6 addr add "\$ipaddr/\${prefix:-128}" dev "\$iface" nodad 2>/dev/null || \\
                     log "WARNING: cannot configure \$ipaddr on \$iface"
                 [ -n "\$gateway" ] && [ "\$gateway" != "::" ] && \\
                     [ "\$gateway" != "0.0.0.0" ] && \\
@@ -918,7 +918,8 @@ wait_net() {
             dev=\${d##*/}
             [ "\$dev" = "lo" ] && continue
             if [ "\$TARGET_FAMILY" = "ipv6" ]; then
-                if ip -6 addr show dev "\$dev" 2>/dev/null | grep -q 'inet6 .*scope global'; then
+                if ip -6 addr show dev "\$dev" 2>/dev/null | \
+                   grep 'inet6 .*scope global' | grep -vq tentative; then
                     BOOT_IFACE=\$dev
                     return 0
                 fi
@@ -1082,7 +1083,7 @@ GOLDEN_WIRED_NICS="virtio_net vmxnet3 hv_netvsc \
     8139too via_rhine sis900"
 
 # Storage, filesystem and kTLS modules that every boot path needs.
-GOLDEN_CORE_MODULES="nvme nvme_tcp nvme_auth nvme_keyring tls gcm ccm \
+GOLDEN_CORE_MODULES="ipv6 nvme nvme_tcp nvme_auth nvme_keyring tls gcm ccm \
     chacha20poly1305 aesni_intel ghash_clmulni_intel virtio_pci virtio_blk \
     virtio_scsi sd_mod scsi_mod dm_mod ext4 xfs"
 
@@ -1109,8 +1110,9 @@ golden_verify_initramfs() {
     [ -f "$listing" ] || { echo "ERROR: $label: initramfs listing $listing is missing"; exit 1; }
     for pat in '(^|/)nbft-connect$' '(^|/)tlshd$' '(^|/)keyctl$' \
         '(^|/)nvme$' '/nvme\.ko' '/nvme[-_]tcp\.ko' 'net/tls/tls' \
-        '/virtio_net\.ko' '/gcm\.ko' '/ccm\.ko' '/chacha20poly1305\.ko' \
-        '/aesni[-_]intel\.ko' '/ghash[-_]clmulni[-_]intel\.ko'; do
+        '/virtio_net\.ko' '/ipv6\.ko' '/gcm\.ko' '/ccm\.ko' \
+        '/chacha20poly1305\.ko' '/aesni[-_]intel\.ko' \
+        '/ghash[-_]clmulni[-_]intel\.ko'; do
         n=$(grep -Ec "$pat" "$listing" || true)
         if [ "$n" -eq 0 ] && grep -qE "$pat" "/lib/modules/$kver/modules.builtin" 2>/dev/null; then
             echo "    $label: $pat built into the kernel"

@@ -162,8 +162,8 @@ run_static_case() { # name family ipaddr prefix netmask gateway iface want_log..
     rm -rf "$tmp"
 }
 
-sh -n "$HOOK_SRC" || { echo "FAIL: $HOOK_SRC fails the syntax check" >&2; exit 1; }
-echo "== syntax check passed ($RUN_SHELL, sh -n)"
+"$RUN_SHELL" -n "$HOOK_SRC" || { echo "FAIL: $HOOK_SRC fails the syntax check" >&2; exit 1; }
+echo "== syntax check passed ($RUN_SHELL, -n)"
 
 # lo always has carrier=1, confirming it is never a candidate.
 run_case "carrier=1 before enumeration order" ipv4 "eth1 eth0 eth2" "eth1 eth0" eth0 "" lo:1 eth0:0 eth1:1 eth2
@@ -180,6 +180,27 @@ run_case "IPv6 target tries next NIC when first has no IPv6 lease" ipv6 "eth0 et
 run_case "IPv6 target no lease: do not guess success" ipv6 "eth0 eth1" "eth0 eth1" "" "" lo:1 eth0:0 eth1:0
 run_case "IPv6 family is detected from nbft-connect" detect-ipv6 "eth0" "eth0" eth0 "" lo:1 eth0:1
 run_case "IPv4 family is detected from nbft-connect" detect-ipv4 "eth0" "eth0" eth0 "" lo:1 eth0:1
+
+# A tentative IPv6 address (DAD in progress) is not usable yet.
+tmp=$(new_env lo eth0)
+cat > "$tmp/bin/ip" <<'EOF'
+#!/bin/sh
+if [ "$1" = "-6" ] && [ "$2" = "addr" ] && [ "$3" = "show" ]; then
+    echo "    inet6 2001:db8::2/64 scope global tentative eth0"
+fi
+exit 0
+EOF
+chmod 755 "$tmp/bin/ip"
+tentative_rc=0
+PATH="$tmp/bin:$PATH" "$RUN_SHELL" -c "sleep() { :; }; . '$tmp/nbft'; have_ipv6" \
+    </dev/null >/dev/null 2>&1 || tentative_rc=$?
+if [ "$tentative_rc" -ne 0 ]; then
+    echo "PASS: tentative IPv6 address is not treated as ready"
+else
+    echo "FAIL: tentative IPv6 address is treated as ready" >&2
+    fail=1
+fi
+rm -rf "$tmp"
 
 # Mixed target families make --target-adrfam fail; run_dhcp must not fall
 # back to IPv4 or attempt DHCP.
@@ -207,7 +228,7 @@ rm -rf "$tmp"
 run_static_case "static IPv6 applies prefix length and IPv6 route" ipv6 \
     2001:db8::20 64 "" 2001:db8::1 eth0 \
     "link set dev eth0 up" \
-    "-6 addr replace 2001:db8::20/64 dev eth0" \
+    "-6 addr replace 2001:db8::20/64 dev eth0 nodad" \
     "-6 route replace default via 2001:db8::1 dev eth0"
 run_static_case "static IPv4 keeps netmask configuration and IPv4 route" ipv4 \
     192.0.2.20 24 255.255.255.0 192.0.2.1 eth0 \

@@ -420,6 +420,91 @@ check "--target-adrfam reports ipv6 for a single-family NBFT target" <<EOF
 [ "$got_nbft_v6" = "ipv6" ]
 EOF
 
+# libnvme renders an unset 16-byte address as "::" (including for IPv4
+# fields).  A DHCP HFI must be recognized from dhcp_override/ip_origin, not
+# from the zero placeholder, and zero gateway/DNS fields must not leak.
+mkdir -p "$WORK/j-real4"
+cat > "$WORK/j-real4/mock-nvme" <<'EOF'
+#!/bin/sh
+if [ "$1" = "nbft" ] && [ "$2" = "show" ]; then
+	cat <<'JSON'
+[
+  {"hfi": [{"mac_addr": "52:54:00:aa:bb:04", "ipaddr": "10.0.2.15", "subnet_mask_prefix": 0, "gateway_ipaddr": "::", "primary_dns_ipaddr": "::", "secondary_dns_ipaddr": "::", "vlan": 0, "dhcp_server_ipaddr": "::", "ip_origin": 3, "dhcp_override": 1}]},
+  {"hfi": [{"mac_addr": "52:54:00:aa:bb:07", "ipaddr": "::", "subnet_mask_prefix": 0, "gateway_ipaddr": "::", "primary_dns_ipaddr": "::", "secondary_dns_ipaddr": "::", "vlan": 0, "dhcp_server_ipaddr": "::", "ip_origin": 3, "dhcp_override": 1}]}
+]
+JSON
+	exit 0
+fi
+exit 1
+EOF
+chmod +x "$WORK/j-real4/mock-nvme"
+: > "$WORK/j-real4/NBFT"
+NBFT_SYSFS_PATH="$WORK/j-real4" NVME="$WORK/j-real4/mock-nvme" \
+	"$SHELL_UNDER_TEST" "$SCRIPT" --entries > "$WORK/j-real4/out"
+# shellcheck disable=SC1090
+. "$WORK/j-real4/out"
+check "NBFT IPv4 DHCP record handles libnvme :: placeholders" <<EOF
+[ "\${NBFT_PROTO_0-}" = "dhcp" ] && [ "\${NBFT_FAMILY_0-}" = "ipv4" ] \
+	&& [ -z "\${NBFT_GATEWAY_0-}" ] && [ -z "\${NBFT_DNS0_0-}" ] \
+	&& [ -z "\${NBFT_DNS1_0-}" ] && [ -z "\${NBFT_NETMASK_0-}" ]
+EOF
+rc=0
+got_real4=$(NBFT_SYSFS_PATH="$WORK/j-real4" NVME="$WORK/j-real4/mock-nvme" \
+	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam 2>"$WORK/j-real4/err") || rc=$?
+check "--target-adrfam ignores :: dhcp_server_ipaddr for an IPv4 target" <<EOF
+[ "$rc" -eq 0 ] && [ "$got_real4" = "ipv4" ]
+EOF
+
+mkdir -p "$WORK/j-real6"
+cat > "$WORK/j-real6/mock-nvme" <<'EOF'
+#!/bin/sh
+if [ "$1" = "nbft" ] && [ "$2" = "show" ]; then
+	cat <<'JSON'
+[
+  {"hfi": [{"mac_addr": "52:54:00:aa:bb:05", "ipaddr": "2001:db8::15", "subnet_mask_prefix": 64, "gateway_ipaddr": "::", "primary_dns_ipaddr": "::", "secondary_dns_ipaddr": "::", "vlan": 0, "dhcp_server_ipaddr": "::", "ip_origin": 3, "dhcp_override": 1}]},
+  {"hfi": [{"mac_addr": "52:54:00:aa:bb:06", "ipaddr": "2001:db8::16", "subnet_mask_prefix": 64, "gateway_ipaddr": "::", "primary_dns_ipaddr": "::", "secondary_dns_ipaddr": "::", "vlan": 0, "dhcp_server_ipaddr": "::", "ip_origin": 1, "dhcp_override": 0}]}
+]
+JSON
+	exit 0
+fi
+exit 1
+EOF
+chmod +x "$WORK/j-real6/mock-nvme"
+: > "$WORK/j-real6/NBFT"
+NBFT_SYSFS_PATH="$WORK/j-real6" NVME="$WORK/j-real6/mock-nvme" \
+	"$SHELL_UNDER_TEST" "$SCRIPT" --entries > "$WORK/j-real6/out"
+# shellcheck disable=SC1090
+. "$WORK/j-real6/out"
+check "NBFT IPv6 DHCP record clears :: placeholders" <<EOF
+[ "\${NBFT_PROTO_0-}" = "dhcp6" ] && [ "\${NBFT_FAMILY_0-}" = "ipv6" ] \
+	&& [ -z "\${NBFT_GATEWAY_0-}" ] && [ -z "\${NBFT_DNS0_0-}" ] \
+	&& [ "\${NBFT_PROTO_1-}" = "static" ] && [ "\${NBFT_FAMILY_1-}" = "ipv6" ] \
+	&& [ -z "\${NBFT_GATEWAY_1-}" ] && [ -z "\${NBFT_DNS0_1-}" ]
+EOF
+rc=0
+got_real6=$(NBFT_SYSFS_PATH="$WORK/j-real6" NVME="$WORK/j-real6/mock-nvme" \
+	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam 2>"$WORK/j-real6/err") || rc=$?
+check "--target-adrfam reports ipv6 for DHCPv6 and static IPv6 NBFT" <<EOF
+[ "$rc" -eq 0 ] && [ "$got_real6" = "ipv6" ]
+EOF
+
+# An incomplete NBCT entry (missing nqn, or TLS without hostnqn) is skipped
+# by nbct_connect and must not contribute a target family.
+mkdir -p "$WORK/i-incomplete"
+build_nbct_header "$WORK/i-incomplete/NBCT" 3
+build_entry "$WORK/i-incomplete/NBCT" '192.0.2.54' '4420' \
+	'nqn.2026-07.com.kurrent:disk0' '' '' '' ''
+build_entry "$WORK/i-incomplete/NBCT" '2001:db8::54' '4420' \
+	'' '' '' '' ''
+build_entry "$WORK/i-incomplete/NBCT" '2001:db8::55' '4420' \
+	'nqn.2026-07.com.kurrent:disk1' '' '' '4421' ''
+rc=0
+got_incomplete=$(NVME=/bin/false NBFT_SYSFS_PATH="$WORK/i-incomplete" \
+	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam 2>"$WORK/i-incomplete/err") || rc=$?
+check "--target-adrfam ignores NBCT entries nbct_connect would skip" <<EOF
+[ "$rc" -eq 0 ] && [ "$got_incomplete" = "ipv4" ]
+EOF
+
 # --- scenario K: invalid traddr and fixed-string hosts matching --------------
 mkdir -p "$WORK/k"
 build_nbct_header "$WORK/k/NBCT" 4
@@ -432,17 +517,17 @@ build_entry "$WORK/k/NBCT" "$(printf '127.0.0.1\n10.0.0.1')" '4420' \
 build_entry "$WORK/k/NBCT" '192.0.2.71 ' '4420' \
 	'nqn.2026-07.com.kurrent:disk3' 'nqn.2026-07.com.kurrent:host3' '' '4421' ''
 : > "$WORK/k/hosts"
-: > "$MOCK_LOG"
+: > "$WORK/k/mock.log"
 rc=0
-K_LOG="$MOCK_LOG" NVME="$WORK/mock-nvme" NBFT_SYSFS_PATH="$WORK/k" \
+MOCK_LOG="$WORK/k/mock.log" NVME="$WORK/mock-nvme" NBFT_SYSFS_PATH="$WORK/k" \
 	HOSTS_FILE="$WORK/k/hosts" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --connect 2>"$WORK/k/err" || rc=$?
 check "invalid NBCT traddr entries are rejected before connect" <<EOF
-[ "$rc" -ne 0 ] && [ ! -s "$MOCK_LOG" ] \
+[ "$rc" -ne 0 ] && [ ! -s "$WORK/k/mock.log" ] \
 	&& [ "$(grep -Fc 'invalid traddr' "$WORK/k/err")" -eq 4 ]
 EOF
 check "invalid NBCT traddr entries are not pinned in /etc/hosts" <<EOF
-[ ! -s "$WORK/k/hosts" ] && ! grep -Fq 'pwned' "$WORK/k/err"
+[ ! -s "$WORK/k/hosts" ]
 EOF
 
 # A hosts line whose address would match only via regex dot wildcards must

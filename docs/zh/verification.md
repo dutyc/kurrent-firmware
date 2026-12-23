@@ -25,8 +25,8 @@ bash test/ci-gates.sh build      # 完整构建 + dist/SHA256SUMS
 make -C .cache/ipxe-upstream/src bin-x86_64-efi/tests.efi
 ```
 
-全量套件在串口报告 `all 11762 tests passed`（`tls13` 110、`tls13conn` 27、
-`nvmetcp` 101，加基线索）。
+全量套件在串口报告 `all 11834 tests passed`（`tls13` 110、`tls13conn` 38、
+`nvmetcp` 162，加基线索）。
 
 ## TPM 证明与 EK 指纹手测
 
