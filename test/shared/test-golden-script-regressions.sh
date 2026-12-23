@@ -300,46 +300,6 @@ for dracut_script in \
     esac
 done
 
-# [9] The Arch mkinitcpio install hook must ship only the nvme-cli plugins
-# nbft-connect uses: cmds-fabrics.so (connect/connect-all) and cmds-nbft.so
-# (nbft show), preserving the versioned plugin path and excluding vendor
-# plugins such as nvidia.so.
-arch_case=$TMP/arch-install
-mkdir -p "$arch_case/nvme-cli/3.3/plugins"
-: > "$arch_case/nvme-cli/3.3/plugins/cmds-fabrics.so"
-: > "$arch_case/nvme-cli/3.3/plugins/cmds-nbft.so"
-: > "$arch_case/nvme-cli/3.3/plugins/cmds-other.so"
-: > "$arch_case/nvme-cli/3.3/plugins/nvidia.so"
-sed "s|/usr/lib/nvme-cli|$arch_case/nvme-cli|g" \
-    "$ROOT/golden/archlinux/mkinitcpio-nbft/install/nbft" > "$arch_case/install"
-assert_rc=0
-(
-    set -euo pipefail
-    log=$arch_case/addfile.log
-    : > "$log"
-    add_file() { printf '%s\t%s\n' "$1" "$2" >> "$log"; }
-    add_binary() { :; }
-    add_module() { :; }
-    add_runscript() { :; }
-    modinfo() { return 1; }
-    ldconfig() { :; }
-    # shellcheck source=/dev/null
-    . "$arch_case/install"
-    build
-    grep -Fxq "$arch_case/nvme-cli/3.3/plugins/cmds-fabrics.so	$arch_case/nvme-cli/3.3/plugins/cmds-fabrics.so" "$log"
-    grep -Fxq "$arch_case/nvme-cli/3.3/plugins/cmds-nbft.so	$arch_case/nvme-cli/3.3/plugins/cmds-nbft.so" "$log"
-    ! grep -Fq 'nvidia.so' "$log"
-    ! grep -Fq 'cmds-other.so' "$log"
-) > "$TMP/assert.log" 2>&1
-assert_rc=$?
-if [ "$assert_rc" -eq 0 ]; then
-    pass "Arch mkinitcpio hook packs only cmds-fabrics.so and cmds-nbft.so plugins"
-else
-    bad "Arch mkinitcpio hook packs extra vendor plugins or omits required plugins"
-    cat "$TMP/assert.log" >&2 2>/dev/null || true
-    cat "$arch_case/addfile.log" >&2 2>/dev/null || true
-fi
-
 # [7] The generated dracut 95nbft hook must select the address family of the
 # NBCT/NBFT target instead of waiting for IPv4 only: systemd-networkd writes a
 # family-specific 09-nbft.network, NetworkManager writes a keyfile for IPv6 and
@@ -409,7 +369,17 @@ EOF
     printf '#!/bin/sh\nexit 0\n' > "$d/bin/udevadm"
     cp "$d/bin/udevadm" "$d/bin/modprobe"
     printf '#!/bin/sh\nexit 1\n' > "$d/bin/lvm"
-    cat > "$d/usr/libexec/nbft-connect" <<EOF
+    if [ "$family" = mixed ]; then
+        cat > "$d/usr/libexec/nbft-connect" <<EOF
+#!/bin/sh
+case "\$1" in
+--target-adrfam) echo 'nbft-connect: ERROR: mixed targets' >&2; exit 2 ;;
+--connect) echo 'connect stub'; exit 0 ;;
+*) cat '$d/entries' ;;
+esac
+EOF
+    else
+        cat > "$d/usr/libexec/nbft-connect" <<EOF
 #!/bin/sh
 case "\$1" in
 --target-adrfam) echo '$family' ;;
@@ -417,6 +387,7 @@ case "\$1" in
 *) cat '$d/entries' ;;
 esac
 EOF
+    fi
     chmod 755 "$d/bin/ip" "$d/bin/systemctl" "$d/bin/udevadm" \
         "$d/bin/modprobe" "$d/bin/lvm" "$d/usr/libexec/nbft-connect"
     (
@@ -608,6 +579,32 @@ else
     cat "$TMP/dracut-static-v4/ip.log" >&2 2>/dev/null || true
 fi
 
+# Mixed target families must fail closed in the dracut hook: no family
+# fallback, no network configuration and no connect attempt.
+setup_dracut_case "$TMP/dracut-mixed" systemd-networkd.service mixed 0 0 \
+    "$dracut_entries_empty"
+rc=0
+run_dracut_case "$TMP/dracut-mixed" || rc=$?
+assert_rc=0
+(
+    set -euo pipefail
+    d=$TMP/dracut-mixed
+    [ "$rc" -ne 0 ]
+    [ ! -e "$d/run/systemd/network/09-nbft.network" ]
+    [ ! -e "$d/systemctl.log" ]
+    [ ! -e "$d/run/nbft-done" ]
+    grep -Fq 'ERROR: cannot determine a single target address family' "$d/kmsg"
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "dracut hook fails closed on mixed IPv4/IPv6 targets"
+else
+    bad "dracut hook falls back to one family on mixed targets"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$TMP/dracut-mixed/hook.log" >&2
+    cat "$TMP/dracut-mixed/kmsg" >&2 2>/dev/null || true
+fi
+
 # [8] initramfs-tools local-top must select only the target address family:
 # it overrides the generic ip=/ip6= cmdline so a single-stack boot does not
 # wait for the other family, writes net6-<iface>.conf with a prefix length for
@@ -665,7 +662,17 @@ configure_networking() {
     echo called > "$d/configure.called"
 }
 EOF
-    cat > "$d/usr/local/sbin/nbft-connect" <<EOF
+    if [ "$family" = mixed ]; then
+        cat > "$d/usr/local/sbin/nbft-connect" <<EOF
+#!/bin/sh
+case "\$1" in
+--target-adrfam) echo 'nbft-connect: ERROR: mixed targets' >&2; exit 2 ;;
+--connect) exit 0 ;;
+*) cat '$d/entries' ;;
+esac
+EOF
+    else
+        cat > "$d/usr/local/sbin/nbft-connect" <<EOF
 #!/bin/sh
 case "\$1" in
 --target-adrfam) echo '$family' ;;
@@ -673,6 +680,7 @@ case "\$1" in
 *) cat '$d/entries' ;;
 esac
 EOF
+    fi
     cat > "$d/bin/ip" <<EOF
 #!/bin/sh
 echo "\$*" >> "$d/ip.log"
@@ -802,6 +810,211 @@ else
     cat "$TMP/lt-static-v4/run.log" >&2
     cat "$TMP/lt-static-v4/configure.env" >&2 2>/dev/null || true
     cat "$TMP/lt-static-v4/ip.log" >&2 2>/dev/null || true
+fi
+
+# Mixed target families must fail closed in initramfs-tools local-top too.
+setup_localtop_case "$TMP/lt-mixed" mixed "$localtop_entries_empty"
+rc=0
+run_localtop "$TMP/lt-mixed" || rc=$?
+assert_rc=0
+(
+    set -euo pipefail
+    d=$TMP/lt-mixed
+    [ "$rc" -ne 0 ]
+    [ ! -e "$d/configure.called" ]
+    [ ! -e "$d/run/net-eth0.conf" ]
+    grep -Fq 'cannot determine a single target address family' "$d/run.log"
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "initramfs local-top fails closed on mixed IPv4/IPv6 targets"
+else
+    bad "initramfs local-top falls back to one family on mixed targets"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$TMP/lt-mixed/run.log" >&2
+fi
+
+# [9] The Arch mkinitcpio install hook must ship only the nvme-cli plugins
+# nbft-connect uses: cmds-fabrics.so (connect/connect-all) and cmds-nbft.so
+# (nbft show), preserving the versioned plugin path and excluding vendor
+# plugins such as nvidia.so. Each plugin must match exactly one versioned
+# copy; missing or ambiguous copies must fail the build.
+arch_case=$TMP/arch-install
+mkdir -p "$arch_case/nvme-cli/3.3/plugins"
+: > "$arch_case/nvme-cli/3.3/plugins/cmds-fabrics.so"
+: > "$arch_case/nvme-cli/3.3/plugins/cmds-nbft.so"
+: > "$arch_case/nvme-cli/3.3/plugins/cmds-other.so"
+: > "$arch_case/nvme-cli/3.3/plugins/nvidia.so"
+sed "s|/usr/lib/nvme-cli|$arch_case/nvme-cli|g" \
+    "$ROOT/golden/archlinux/mkinitcpio-nbft/install/nbft" > "$arch_case/install"
+assert_rc=0
+(
+    set -euo pipefail
+    log=$arch_case/addfile.log
+    : > "$log"
+    add_file() { printf '%s\t%s\n' "$1" "$2" >> "$log"; }
+    add_binary() { :; }
+    add_module() { :; }
+    add_runscript() { :; }
+    modinfo() { return 1; }
+    ldconfig() { :; }
+    # shellcheck source=/dev/null
+    . "$arch_case/install"
+    build
+    grep -Fxq "$arch_case/nvme-cli/3.3/plugins/cmds-fabrics.so	$arch_case/nvme-cli/3.3/plugins/cmds-fabrics.so" "$log"
+    grep -Fxq "$arch_case/nvme-cli/3.3/plugins/cmds-nbft.so	$arch_case/nvme-cli/3.3/plugins/cmds-nbft.so" "$log"
+    ! grep -Fq 'nvidia.so' "$log"
+    ! grep -Fq 'cmds-other.so' "$log"
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "Arch mkinitcpio hook packs only cmds-fabrics.so and cmds-nbft.so plugins"
+else
+    bad "Arch mkinitcpio hook packs extra vendor plugins or omits required plugins"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$arch_case/addfile.log" >&2 2>/dev/null || true
+fi
+
+# Missing plugin path: zero matching copies must fail the build with a clear
+# error instead of silently skipping add_file.
+arch_missing=$TMP/arch-install-missing
+mkdir -p "$arch_missing/nvme-cli/3.3/plugins"
+: > "$arch_missing/nvme-cli/3.3/plugins/cmds-fabrics.so"
+sed "s|/usr/lib/nvme-cli|$arch_missing/nvme-cli|g" \
+    "$ROOT/golden/archlinux/mkinitcpio-nbft/install/nbft" > "$arch_missing/install"
+assert_rc=0
+(
+    set -euo pipefail
+    add_file() { :; }
+    add_binary() { :; }
+    add_module() { :; }
+    add_runscript() { :; }
+    modinfo() { return 1; }
+    ldconfig() { :; }
+    # shellcheck source=/dev/null
+    . "$arch_missing/install"
+    build
+) > "$arch_missing/log" 2>&1 || assert_rc=$?
+if [ "$assert_rc" -ne 0 ] &&
+   grep -Fq 'expected exactly one nvme-cli plugin cmds-nbft.so' "$arch_missing/log" &&
+   grep -Fq 'found 0' "$arch_missing/log"; then
+    pass "Arch mkinitcpio hook fails when a required plugin is missing"
+else
+    bad "Arch mkinitcpio hook silently skips a missing plugin"
+    cat "$arch_missing/log" >&2 2>/dev/null || true
+fi
+
+# Multiple versioned copies of the same plugin are ambiguous and must also
+# fail the build.
+arch_multi=$TMP/arch-install-multi
+mkdir -p "$arch_multi/nvme-cli/3.3/plugins" "$arch_multi/nvme-cli/3.4/plugins"
+for v in 3.3 3.4; do
+    : > "$arch_multi/nvme-cli/$v/plugins/cmds-fabrics.so"
+    : > "$arch_multi/nvme-cli/$v/plugins/cmds-nbft.so"
+done
+sed "s|/usr/lib/nvme-cli|$arch_multi/nvme-cli|g" \
+    "$ROOT/golden/archlinux/mkinitcpio-nbft/install/nbft" > "$arch_multi/install"
+assert_rc=0
+(
+    set -euo pipefail
+    add_file() { :; }
+    add_binary() { :; }
+    add_module() { :; }
+    add_runscript() { :; }
+    modinfo() { return 1; }
+    ldconfig() { :; }
+    # shellcheck source=/dev/null
+    . "$arch_multi/install"
+    build
+) > "$arch_multi/log" 2>&1 || assert_rc=$?
+if [ "$assert_rc" -ne 0 ] &&
+   grep -Fq 'expected exactly one nvme-cli plugin cmds-fabrics.so' "$arch_multi/log" &&
+   grep -Fq 'found 2' "$arch_multi/log"; then
+    pass "Arch mkinitcpio hook fails when a plugin matches multiple versions"
+else
+    bad "Arch mkinitcpio hook accepts ambiguous plugin copies"
+    cat "$arch_multi/log" >&2 2>/dev/null || true
+fi
+
+# verify_initramfs in the Arch setup script must require both nvme-cli
+# plugins and keep the vendor/nvidia blacklist.
+arch_verify=$TMP/arch-verify
+mkdir -p "$arch_verify/bin"
+: > "$arch_verify/initramfs.img"
+: > "$arch_verify/modules.builtin"
+cat > "$arch_verify/listing" <<'EOF'
+usr/local/sbin/nbft-connect
+usr/sbin/tlshd
+usr/bin/keyctl
+usr/bin/dhcpcd
+usr/lib/modules/test/kernel/drivers/net/virtio_net.ko
+usr/lib/modules/test/kernel/drivers/nvme/host/nvme_tcp.ko
+usr/lib/modules/test/kernel/drivers/nvme/host/nvme_auth.ko
+usr/lib/modules/test/kernel/drivers/nvme/host/nvme_keyring.ko
+usr/lib/modules/test/kernel/net/tls/tls.ko
+usr/lib/modules/test/kernel/crypto/gcm.ko
+usr/lib/modules/test/kernel/crypto/chacha20poly1305.ko
+usr/lib/modules/test/kernel/arch/x86/crypto/aesni-intel.ko
+etc/initcpio/hooks/nbft
+lib/x86_64-linux-gnu/libnss_files.so.2
+usr/lib/nvme-cli/3.3/plugins/cmds-fabrics.so
+usr/lib/nvme-cli/3.3/plugins/cmds-nbft.so
+EOF
+cat > "$arch_verify/bin/lsinitcpio" <<'EOF'
+#!/bin/sh
+cat "$ARCH_LISTING"
+EOF
+chmod 755 "$arch_verify/bin/lsinitcpio"
+sed -n '/^verify_initramfs() {/,/^}$/p' \
+    "$ROOT/golden/archlinux/golden-image-setup-archlinux.sh" |
+    sed -e "s|/boot/initramfs-linux.img|$arch_verify/initramfs.img|g" \
+        -e "s|/usr/lib/modules/\$KVER/modules.builtin|$arch_verify/modules.builtin|g" \
+        > "$arch_verify/verify.sh"
+run_arch_verify() { # listing log
+    KVER=test ARCH_LISTING="$1" PATH="$arch_verify/bin:$PATH" \
+        bash -c '. "$1"; verify_initramfs' _ "$arch_verify/verify.sh" \
+        > "$2" 2>&1
+}
+assert_rc=0
+run_arch_verify "$arch_verify/listing" "$arch_verify/ok.log" || assert_rc=$?
+if [ "$assert_rc" -eq 0 ] &&
+   grep -Fq 'contains cmds-fabrics\.so' "$arch_verify/ok.log" &&
+   grep -Fq 'contains cmds-nbft\.so' "$arch_verify/ok.log"; then
+    pass "Arch verify_initramfs accepts both required nvme-cli plugins"
+else
+    bad "Arch verify_initramfs rejects a valid image with both plugins"
+    cat "$arch_verify/ok.log" >&2 2>/dev/null || true
+fi
+grep -Fv 'cmds-fabrics.so' "$arch_verify/listing" > "$arch_verify/no-fabrics"
+assert_rc=0
+run_arch_verify "$arch_verify/no-fabrics" "$arch_verify/no-fabrics.log" || assert_rc=$?
+if [ "$assert_rc" -ne 0 ] &&
+   grep -Fq 'cmds-fabrics\.so not found' "$arch_verify/no-fabrics.log"; then
+    pass "Arch verify_initramfs rejects an image missing cmds-fabrics.so"
+else
+    bad "Arch verify_initramfs does not require cmds-fabrics.so"
+    cat "$arch_verify/no-fabrics.log" >&2 2>/dev/null || true
+fi
+grep -Fv 'cmds-nbft.so' "$arch_verify/listing" > "$arch_verify/no-nbft"
+assert_rc=0
+run_arch_verify "$arch_verify/no-nbft" "$arch_verify/no-nbft.log" || assert_rc=$?
+if [ "$assert_rc" -ne 0 ] &&
+   grep -Fq 'cmds-nbft\.so not found' "$arch_verify/no-nbft.log"; then
+    pass "Arch verify_initramfs rejects an image missing cmds-nbft.so"
+else
+    bad "Arch verify_initramfs does not require cmds-nbft.so"
+    cat "$arch_verify/no-nbft.log" >&2 2>/dev/null || true
+fi
+{ cat "$arch_verify/listing"; echo 'usr/lib/nvme-cli/3.3/plugins/nvidia.so'; } \
+    > "$arch_verify/with-vendor"
+assert_rc=0
+run_arch_verify "$arch_verify/with-vendor" "$arch_verify/with-vendor.log" || assert_rc=$?
+if [ "$assert_rc" -ne 0 ] &&
+   grep -Fq 'contains nvidia' "$arch_verify/with-vendor.log"; then
+    pass "Arch verify_initramfs keeps the vendor/nvidia blacklist"
+else
+    bad "Arch verify_initramfs accepts a vendor plugin"
+    cat "$arch_verify/with-vendor.log" >&2 2>/dev/null || true
 fi
 
 if [ "$fail" -eq 0 ]; then

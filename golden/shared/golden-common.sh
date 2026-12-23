@@ -796,8 +796,8 @@ golden_write_nbft_hook() {
 # Networking is owned by ${nm_unit}; this hook waits for the address
 # family of the NBCT/NBFT target, configures that family only, starts
 # tlshd, applies NBFT static entries and connects the NBCT credentials.
-# nbft-connect runs under ${nbft_sh}: RHEL/SUSE base repositories ship no dash
-# and the component strips NBFT NUL padding explicitly; Fedora requires dash.
+# nbft-connect runs under ${nbft_sh}; it is POSIX sh (dash/busybox ash/bash)
+# and strips NBCT NUL padding explicitly.
 # Log messages go to /dev/kmsg so they reach the serial console.
 log() { echo "95nbft: \$*" > /dev/kmsg 2>/dev/null || echo "95nbft: \$*"; }
 
@@ -968,10 +968,16 @@ main() {
         : > /run/nbft-done
         return 0
     fi
-    TARGET_FAMILY="\$(${nbft_sh} /usr/libexec/nbft-connect --target-adrfam 2>/dev/null)"
+    if ! TARGET_FAMILY="\$(${nbft_sh} /usr/libexec/nbft-connect --target-adrfam 2>/dev/null)"; then
+        log "ERROR: cannot determine a single target address family (mixed IPv4/IPv6 targets unsupported)"
+        return 1
+    fi
     case "\$TARGET_FAMILY" in
-    ipv6) ;;
-    *) TARGET_FAMILY=ipv4 ;;
+    ipv4|ipv6) ;;
+    *)
+        log "ERROR: unexpected target address family '\$TARGET_FAMILY'"
+        return 1
+        ;;
     esac
     log "NBFT/NBCT present, target \$TARGET_FAMILY"
     udevadm settle

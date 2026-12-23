@@ -58,7 +58,7 @@ INITRD_SRC_TEMPLATE="/boot/initramfs-@KVER@.img"
 INITRD_ESP_NAME_TEMPLATE="initramfs-@KVER@.img"
 IDENTITY_DIRS=(/etc/systemd/network)
 PHASE_C_NETWORKD=1
-NBFT_SHELL=dash   # Fedora installs dash; nbft-connect must run under dash/ash semantics
+NBFT_SHELL=dash   # Fedora installs dash; nbft-connect is POSIX sh and also runs under bash
 
 # ==== EMBEDDED initramfs-nbft components ====
 # 由 golden/shared/embed-components.py 从仓库 initramfs-nbft/ 生成(勿手改);
@@ -187,7 +187,7 @@ phase_b() {
 
 # Fedora dracut integration: the only differences from the NetworkManager
 # variants are the DHCP owner (systemd-networkd + runtime 09-nbft.network) and the
-# interpreter used for nbft-connect (dash is installed and required here).
+# interpreter used for nbft-connect (dash is installed in the image).
 install_dracut_module() {
     local mod=/usr/lib/dracut/modules.d/95nbft
     mkdir -p "$mod"

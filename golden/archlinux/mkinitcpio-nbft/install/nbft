@@ -26,11 +26,23 @@ build() {
     # (/usr/lib/nvme-cli/<version>/plugins). Ship only the plugins nbft-connect
     # uses: cmds-fabrics.so (connect/connect-all) and cmds-nbft.so (nbft show).
     # Vendor plugins such as nvidia.so must stay out of the initramfs.
-    local _plug _src
+    # Require exactly one versioned copy of each plugin: a missing path or an
+    # ambiguous multi-version match must fail the build instead of silently
+    # producing an initramfs without the subcommands.
+    local _plug _src _count _selected
     for _plug in cmds-fabrics.so cmds-nbft.so; do
+        _count=0
+        _selected=
         for _src in /usr/lib/nvme-cli/*/plugins/"$_plug"; do
-            [ -f "$_src" ] && add_file "$_src" "$_src"
+            [ -f "$_src" ] || continue
+            _count=$((_count + 1))
+            _selected=$_src
         done
+        if [ "$_count" -ne 1 ]; then
+            echo "ERROR: expected exactly one nvme-cli plugin $_plug under /usr/lib/nvme-cli/*/plugins, found $_count" >&2
+            exit 1
+        fi
+        add_file "$_selected" "$_selected"
     done
     add_binary /usr/bin/jq
     add_binary /usr/bin/keyctl

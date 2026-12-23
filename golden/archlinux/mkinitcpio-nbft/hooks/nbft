@@ -23,10 +23,10 @@ cmdline_has() {
 
 target_adrfam() {
     local family
-    family="$(/bin/sh /usr/local/sbin/nbft-connect --target-adrfam 2>/dev/null || true)"
+    family="$(/bin/sh /usr/local/sbin/nbft-connect --target-adrfam)" || return 1
     case "$family" in
-    ipv6) printf '%s\n' ipv6 ;;
-    *) printf '%s\n' ipv4 ;;
+    ipv4|ipv6) printf '%s\n' "$family" ;;
+    *) return 1 ;;
     esac
 }
 
@@ -188,7 +188,10 @@ dhcp_candidates() {
 run_dhcp() {
     local ifaces iface tried=0 family="${1:-}" dhcp_arg=-4
     if [ -z "$family" ]; then
-        family="$(target_adrfam)"
+        if ! family="$(target_adrfam)"; then
+            warn "cannot determine a single target address family (mixed IPv4/IPv6 targets unsupported)"
+            return 1
+        fi
     fi
     if [ "$family" = "ipv6" ]; then
         dhcp_arg=-6
@@ -288,7 +291,10 @@ run_hook() {
     modprobe -q tls 2>/dev/null || true
     modprobe -q nvme_keyring 2>/dev/null || true
 
-    family="$(target_adrfam)"
+    if ! family="$(target_adrfam)"; then
+        warn "cannot determine a single target address family (mixed IPv4/IPv6 targets unsupported); refusing to boot"
+        exit 1
+    fi
     log "target address family: $family"
     eval "$(/bin/sh /usr/local/sbin/nbft-connect)" || warn "NBFT parse failed"
     log "nbft entries=${NBFT_ENTRY_COUNT:-0}"

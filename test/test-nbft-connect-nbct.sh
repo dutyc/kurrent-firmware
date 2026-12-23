@@ -16,9 +16,14 @@
 #      with --tls and without --dhchap-secret
 #   H. IPv6 NBCT entries: bare address passed to nvme connect, bracketed URI
 #      form normalized, bare IPv6 pinned in /etc/hosts for tlshd
-#   I. --target-adrfam reports ipv4/ipv6 from the NBCT target address
+#   I. --target-adrfam reports ipv4/ipv6 from the NBCT target address and
+#      fails closed on mixed IPv4/IPv6 targets
 #   J. NBFT entries expose NBFT_FAMILY and keep IPv6 static netmask empty
-#      (prefix length only; IPv4 netmask generation stays intact)
+#      (prefix length only; IPv4 netmask generation stays intact); mixed NBFT
+#      targets fail closed as well
+#   K. Invalid NBCT traddr values (regex metacharacters, zone id, newline,
+#      whitespace) are rejected before connect or /etc/hosts pinning; hosts
+#      matching uses fixed strings and is idempotent
 set -e
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -312,13 +317,43 @@ build_entry "$WORK/i4/NBCT" '192.0.2.50' '4420' 'nqn.2026-07.com.kurrent:disk0' 
 build_nbct_header "$WORK/i6/NBCT" 1
 build_entry "$WORK/i6/NBCT" '2001:db8::50' '4420' 'nqn.2026-07.com.kurrent:disk0' \
 	'' '' '' ''
-got4=$(NBFT_SYSFS_PATH="$WORK/i4" "$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
-got6=$(NBFT_SYSFS_PATH="$WORK/i6" "$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
+got4=$(NVME=/bin/false NBFT_SYSFS_PATH="$WORK/i4" "$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
+got6=$(NVME=/bin/false NBFT_SYSFS_PATH="$WORK/i6" "$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
 check "--target-adrfam reports ipv4 for an IPv4 target" <<EOF
 [ "$got4" = "ipv4" ]
 EOF
 check "--target-adrfam reports ipv6 for an IPv6 target" <<EOF
 [ "$got6" = "ipv6" ]
+EOF
+
+# Mixed target families in NBCT must fail closed instead of picking one.
+mkdir -p "$WORK/i-mixed" "$WORK/i-same-v4"
+build_nbct_header "$WORK/i-mixed/NBCT" 2
+build_entry "$WORK/i-mixed/NBCT" '192.0.2.51' '4420' \
+	'nqn.2026-07.com.kurrent:disk0' '' '' '' ''
+build_entry "$WORK/i-mixed/NBCT" '2001:db8::51' '4420' \
+	'nqn.2026-07.com.kurrent:disk1' '' '' '' ''
+build_nbct_header "$WORK/i-same-v4/NBCT" 2
+build_entry "$WORK/i-same-v4/NBCT" '192.0.2.52' '4420' \
+	'nqn.2026-07.com.kurrent:disk0' '' '' '' ''
+build_entry "$WORK/i-same-v4/NBCT" '192.0.2.53' '4420' \
+	'nqn.2026-07.com.kurrent:disk1' '' '' '' ''
+rc=0
+got_mixed=$(NVME=/bin/false NBFT_SYSFS_PATH="$WORK/i-mixed" \
+	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam 2>"$WORK/i-mixed/err") || rc=$?
+check "--target-adrfam fails closed on mixed IPv4/IPv6 NBCT targets" <<EOF
+[ "$rc" -ne 0 ] && [ -z "$got_mixed" ] \
+	&& grep -Fq 'single boot supports only one address family' "$WORK/i-mixed/err"
+EOF
+got_same=$(NVME=/bin/false NBFT_SYSFS_PATH="$WORK/i-same-v4" \
+	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
+check "--target-adrfam reports the common family for same-family NBCT targets" <<EOF
+[ "$got_same" = "ipv4" ]
+EOF
+got_h=$(NVME=/bin/false NBFT_SYSFS_PATH="$WORK/h" \
+	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
+check "--target-adrfam accepts an all-IPv6 NBCT table" <<EOF
+[ "$got_h" = "ipv6" ]
 EOF
 
 # --- scenario J: NBFT family and IPv6 static netmask -------------------------
@@ -351,6 +386,84 @@ EOF
 check "NBFT IPv4 static record keeps family ipv4 and its netmask" <<EOF
 [ "\${NBFT_FAMILY_1-}" = "ipv4" ] && [ "\${NBFT_IP_1-}" = "192.0.2.60" ] \
 	&& [ "\${NBFT_NETMASK_1-}" = "255.255.255.0" ]
+EOF
+
+# The same NBFT fixture carries one IPv6 and one IPv4 HFI: target family
+# selection must fail closed instead of taking the first HFI.
+rc=0
+got_nbft_mixed=$(NBFT_SYSFS_PATH="$WORK/j" NVME="$WORK/j/mock-nvme" \
+	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam 2>"$WORK/j/err") || rc=$?
+check "--target-adrfam fails closed on mixed IPv4/IPv6 NBFT targets" <<EOF
+[ "$rc" -ne 0 ] && [ -z "$got_nbft_mixed" ] \
+	&& grep -Fq 'single boot supports only one address family' "$WORK/j/err"
+EOF
+
+# A single-family NBFT fixture still reports its family.
+mkdir -p "$WORK/j6"
+cat > "$WORK/j6/mock-nvme" <<'EOF'
+#!/bin/sh
+if [ "$1" = "nbft" ] && [ "$2" = "show" ]; then
+	cat <<'JSON'
+[
+  {"hfi": [{"mac_addr": "52:54:00:aa:bb:03", "ipaddr": "2001:db8::11", "subnet_mask_prefix": 64, "gateway_ipaddr": "2001:db8::1", "primary_dns_ipaddr": null, "secondary_dns_ipaddr": null, "vlan": 0, "dhcp_server_ipaddr": null}]}
+]
+JSON
+	exit 0
+fi
+exit 1
+EOF
+chmod +x "$WORK/j6/mock-nvme"
+: > "$WORK/j6/NBFT"
+got_nbft_v6=$(NBFT_SYSFS_PATH="$WORK/j6" NVME="$WORK/j6/mock-nvme" \
+	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
+check "--target-adrfam reports ipv6 for a single-family NBFT target" <<EOF
+[ "$got_nbft_v6" = "ipv6" ]
+EOF
+
+# --- scenario K: invalid traddr and fixed-string hosts matching --------------
+mkdir -p "$WORK/k"
+build_nbct_header "$WORK/k/NBCT" 4
+build_entry "$WORK/k/NBCT" '192.0.2.70.*' '4420' \
+	'nqn.2026-07.com.kurrent:disk0' 'nqn.2026-07.com.kurrent:host0' '' '4421' ''
+build_entry "$WORK/k/NBCT" 'fe80::1%eth0' '4420' \
+	'nqn.2026-07.com.kurrent:disk1' 'nqn.2026-07.com.kurrent:host1' '' '4421' ''
+build_entry "$WORK/k/NBCT" "$(printf '127.0.0.1\n10.0.0.1')" '4420' \
+	'nqn.2026-07.com.kurrent:disk2' 'nqn.2026-07.com.kurrent:host2' '' '4421' ''
+build_entry "$WORK/k/NBCT" '192.0.2.71 ' '4420' \
+	'nqn.2026-07.com.kurrent:disk3' 'nqn.2026-07.com.kurrent:host3' '' '4421' ''
+: > "$WORK/k/hosts"
+: > "$MOCK_LOG"
+rc=0
+K_LOG="$MOCK_LOG" NVME="$WORK/mock-nvme" NBFT_SYSFS_PATH="$WORK/k" \
+	HOSTS_FILE="$WORK/k/hosts" \
+	"$SHELL_UNDER_TEST" "$SCRIPT" --connect 2>"$WORK/k/err" || rc=$?
+check "invalid NBCT traddr entries are rejected before connect" <<EOF
+[ "$rc" -ne 0 ] && [ ! -s "$MOCK_LOG" ] \
+	&& [ "$(grep -Fc 'invalid traddr' "$WORK/k/err")" -eq 4 ]
+EOF
+check "invalid NBCT traddr entries are not pinned in /etc/hosts" <<EOF
+[ ! -s "$WORK/k/hosts" ] && ! grep -Fq 'pwned' "$WORK/k/err"
+EOF
+
+# A hosts line whose address would match only via regex dot wildcards must
+# not suppress the real fixed-string pin; a second connect stays idempotent.
+mkdir -p "$WORK/k2"
+build_nbct_header "$WORK/k2/NBCT" 1
+build_entry "$WORK/k2/NBCT" '192.0.2.20' '4420' \
+	'nqn.2026-07.com.kurrent:disk0' 'nqn.2026-07.com.kurrent:host0' '' '4421' ''
+printf '127.0.0.1 foo 192x0y2z20\n' > "$WORK/k2/hosts"
+: > "$WORK/k2/mock.log"
+rc=0
+for _ in 1 2; do
+	MOCK_LOG="$WORK/k2/mock.log" NVME="$WORK/mock-nvme" \
+		NBFT_SYSFS_PATH="$WORK/k2" HOSTS_FILE="$WORK/k2/hosts" \
+		"$SHELL_UNDER_TEST" "$SCRIPT" --connect 2>"$WORK/k2/err" || rc=$?
+done
+check "hosts pin uses fixed-string matching and is idempotent" <<EOF
+[ "$rc" -eq 0 ] \
+	&& grep -Fqx '127.0.0.1 foo 192x0y2z20' "$WORK/k2/hosts" \
+	&& [ "$(grep -Fxc '192.0.2.20 nvmeof-target' "$WORK/k2/hosts")" -eq 1 ] \
+	&& grep -Fq 'connect -t tcp -a 192.0.2.20 -s 4421' "$WORK/k2/mock.log"
 EOF
 
 # --- summary ----------------------------------------------------------------

@@ -181,6 +181,27 @@ run_case "IPv6 target no lease: do not guess success" ipv6 "eth0 eth1" "eth0 eth
 run_case "IPv6 family is detected from nbft-connect" detect-ipv6 "eth0" "eth0" eth0 "" lo:1 eth0:1
 run_case "IPv4 family is detected from nbft-connect" detect-ipv4 "eth0" "eth0" eth0 "" lo:1 eth0:1
 
+# Mixed target families make --target-adrfam fail; run_dhcp must not fall
+# back to IPv4 or attempt DHCP.
+tmp=$(new_env lo eth0)
+cat > "$tmp/usr/local/sbin/nbft-connect" <<'EOF'
+#!/bin/sh
+case "$1" in
+--target-adrfam) echo 'nbft-connect: ERROR: mixed targets' >&2; exit 2 ;;
+esac
+EOF
+chmod 755 "$tmp/usr/local/sbin/nbft-connect"
+mixed_rc=0
+PATH="$tmp/bin:$PATH" NBFT_IFACE_0= "$RUN_SHELL" -c "sleep() { :; }; . '$tmp/nbft'; run_dhcp" \
+    </dev/null >/dev/null 2>&1 || mixed_rc=$?
+if [ "$mixed_rc" -ne 0 ] && [ ! -s "$tmp/dhcpcd.log" ] && [ ! -s "$tmp/ip.log" ]; then
+    echo "PASS: mixed target families fail closed before DHCP"
+else
+    echo "FAIL: mixed target families fell back to DHCP (rc=$mixed_rc)" >&2
+    fail=1
+fi
+rm -rf "$tmp"
+
 # Static NBFT records: IPv6 must apply the prefix length and an IPv6 default
 # route without any IPv4 netmask; IPv4 keeps the netmask path.
 run_static_case "static IPv6 applies prefix length and IPv6 route" ipv6 \

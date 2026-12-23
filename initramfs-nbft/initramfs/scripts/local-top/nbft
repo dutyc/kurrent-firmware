@@ -53,10 +53,16 @@ eval "$(/usr/local/sbin/nbft-connect)" || exit 1
 # Without NBFT (NBCT-only boot) there are no HFI records to apply; the
 # connect step below consumes the NBCT credentials directly.
 NBFT_ENTRY_COUNT=${NBFT_ENTRY_COUNT:-0}
-TARGET_FAMILY="$(/usr/local/sbin/nbft-connect --target-adrfam 2>/dev/null || true)"
+if ! TARGET_FAMILY="$(/usr/local/sbin/nbft-connect --target-adrfam)" ; then
+	echo "nbft: ERROR: cannot determine a single target address family (mixed IPv4/IPv6 targets are unsupported)" >&2
+	exit 1
+fi
 case "${TARGET_FAMILY}" in
-ipv6) TARGET_FAMILY=ipv6 ;;
-*) TARGET_FAMILY=ipv4 ;;
+ipv4|ipv6) ;;
+*)
+	echo "nbft: ERROR: unexpected target address family '${TARGET_FAMILY}'" >&2
+	exit 1
+	;;
 esac
 
 # 2. Apply network configuration.

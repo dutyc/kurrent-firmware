@@ -34,11 +34,12 @@ dracut 系不在本目录提供模块文件，`95nbft` 由 golden 脚本注入�
 1. 检测 ACPI 表 `/sys/firmware/acpi/tables/NBFT*`（内核已导出）
 2. `nvme nbft show -H -o json` 解析（libnvme），逐 HFI 生成记录：
    MAC → 内核接口名（/sys/class/net 匹配）、DHCP/静态判定、VLAN、地址
-3. 网络应用：`--target-adrfam` 按 NBCT `traddr` 或 NBFT HFI 给出目标地址族，
-   只配置该族（避免单栈引导等待另一地址族）。DHCP 交 `configure_networking`
-   （dhcpcd/ipconfig）；静态手动应用：IPv6 使用前缀长度写入
-   `/run/net6-<iface>.conf`（`IPV6PROTO='none'`，不生成 IPv4 掩码），IPv4
-   写入 `/run/net-<iface>.conf`（`PROTO='none'`）
+3. 网络应用：`--target-adrfam` 汇总 NBCT `traddr` 与 NBFT HFI 的目标地址族；
+   若同时存在 IPv4 与 IPv6 目标则报错并拒绝继续（单次引导只支持单一地址族），
+   全部同族时只配置该族（避免单栈引导等待另一地址族）。DHCP 交
+   `configure_networking`（dhcpcd/ipconfig）；静态手动应用：IPv6 使用前缀
+   长度写入 `/run/net6-<iface>.conf`（`IPV6PROTO='none'`，不生成 IPv4 掩码），
+   IPv4 写入 `/run/net-<iface>.conf`（`PROTO='none'`）
 4. 连接 NVMe-oF 子系统：检测固件注入的 NBCT 凭证表
    （`/sys/firmware/acpi/tables/NBCT*`，见 `patches/0009`）——存在则逐条
    `nvme connect` 并附加 `--dhchap-secret`/`--hostnqn`（密钥不落盘、仅随引导
@@ -46,8 +47,10 @@ dracut 系不在本目录提供模块文件，`95nbft` 由 golden 脚本注入�
    传输加密：先把 `tls_psk`（hex）解码注入内核全局 `.nvme` keyring（`keyctl
    padd psk "NVMe0R01 <hostnqn> <subsysnqn>"`），再以 `--tls` 在 TLS 端口重连
    （不再附 `--dhchap-secret`）；无 NBCT 表时回退 `nvme connect-all --nbft`
-   （nvme-cli 2.5+；旧版自动降级 `connect-nbft`）。NBCT `traddr` 若带 URI
-   方括号会先归一化为裸地址，并以裸地址写入 `/etc/hosts` 供 tlshd 反查。
+   （nvme-cli 2.5+；旧版自动降级 `connect-nbft`）。NBCT `traddr` 须为合法
+   IPv4/IPv6 字面量（带 URI 方括号先归一化为裸地址；拒绝空白、控制字符、
+   换行与 zone id），校验通过后以固定字符串匹配写入 `/etc/hosts` 供 tlshd
+   反查。
 
 ## 母盘安装（Debian/Ubuntu，initramfs-tools）
 
