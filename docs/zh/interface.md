@@ -7,18 +7,25 @@
 
 ## 引导链
 
-默认固件（`embed/auto.ipxe`）：
+默认固件（`embed/auto.ipxe`）先执行有界地址族初始化，再按优先级选择引导来源：
 
 ```
-dhcp → chain tftp://${next-server}/boot.ipxe
+ifconf -c ipv6 --timeout 2000 → ifconf -c dhcp --timeout 3500 → ifopen
+next-server → chain tftp://${next-server}/boot.ipxe
+DHCPv6 option 59 → chain ${netX.dhcpv6/filename}
 ```
 
-`next-server` 由 DHCP 提供，同机部署时即控制面地址。`boot.ipxe` 之后的一切由
-控制面下发，固件不内嵌业务脚本。
+`--timeout` 单位为毫秒；缺失的地址族在超时后继续，双栈环境仍会配置 IPv4 与
+IPv6。`next-server` 由 DHCP 提供，同机部署时即控制面地址；`next-server` 不存在
+时使用 DHCPv6 option 59 下发的绝对 URL；两者都不存在时打印 IPv4、IPv6 地址与
+option 59 状态后失败，不静默回落。`boot.ipxe` 之后的一切由控制面下发，固件
+不内嵌业务脚本。
 
-Secure Boot 固件（`embed/secureboot/`）：`auto.ipxe` 链接内嵌的
-`sb-boot.ipxe.cfg`（平台密钥注册门 + TPM 证明流程）与 `sb-menu.ipxe`
-（NVMe-oF 系统引导、shell、重启、退出）。
+Secure Boot 固件（`embed/secureboot/`）：`auto.ipxe` 使用同一有界初始化，随后
+链接内嵌的 `sb-boot.ipxe.cfg`（平台密钥注册门 + TPM 证明流程）与
+`sb-menu.ipxe`（NVMe-oF 系统引导、shell、重启、退出）。固定
+`CONTROLLER_IP` 时不依赖 `next-server`；未指定固定控制面且无 `next-server`
+（例如纯 IPv6 环境）时明确失败并输出诊断。
 
 ## 控制面端点
 

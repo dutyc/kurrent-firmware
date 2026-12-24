@@ -1,6 +1,6 @@
 # Build and Artifacts
 
-[English](build.md) | [中文](../zh/build.md)
+English | [中文](../zh/build.md)
 
 The firmware is built from a pinned upstream iPXE baseline (`e6e51ccb`) plus the
 patch chain `patches/0001-0012`. `build/build.sh` applies the patches, embeds
@@ -45,8 +45,9 @@ module is a separate source file, so use `DEBUG=nvmetcp,nvmetcp_auth:3`.
 ## Secure Boot profile
 
 An optional signed profile is built separately with `build/build-sb.sh`. It
-does not replace the seven artifacts above and never applies anything from
-`patches/secureboot/`.
+does not replace the seven artifacts above; it applies the same L1 patch series
+plus the `patches/secureboot/` overlay and writes the signed artifacts and
+manifest under `dist/secureboot/`.
 
 | Variable | Meaning |
 |---|---|
@@ -54,15 +55,15 @@ does not replace the seven artifacts above and never applies anything from
 | `SB_PK_KEY`, `SB_PK_CERT`, `SB_KEK_KEY`, `SB_KEK_CERT` | Enrollment key material; only certificates and signatures reach the image |
 | `SB_MS_UEFI_CA_CERT` | Microsoft UEFI CA 2011 certificate added to `db` |
 | `BOOT_CA_CERT` | Boot CA (PEM, `basicConstraints CA:TRUE`); embedded as certificate and fingerprint |
-| `BOOT_HTTPS_PORT` | Boot endpoint port baked into the image (default 4443) |
-| `CONTROLLER_IP` | Fixed controller IPv4 address; default is DHCP `next-server` |
+| `BOOT_HTTPS_PORT` | Boot endpoint port embedded in the image (default 4443) |
+| `CONTROLLER_IP` | Fixed controller IPv4/IPv6 literal; default is DHCP `next-server`. Normalized with `python3` `ipaddress`; CIDR, zone, IPv4-mapped, link-local, unspecified, multicast and loopback addresses are rejected |
 | `KURRENT_SB_TARGET` | `snponly` (default) or `ipxe` (all-drivers first hop) |
 | `KURRENT_SB_NO_CONSOLE_SHELL` | `1` adds a signed `<target>-sb-noshell.efi` variant |
 | `KURRENT_SB_OUT_DIR` | Output directory; default `dist/secureboot` |
 
-The build applies the `patches/secureboot/0001-no-tofu.patch` overlay so that a
-wrong-CA handshake is rejected instead of being accepted and pinned on first
-contact. Output:
+In addition to the L1 patch series, the build applies the
+`patches/secureboot/0001-no-tofu.patch` overlay so that a wrong-CA handshake is
+rejected instead of being accepted and pinned on first contact. Output:
 
 ```
 dist/secureboot/
@@ -76,9 +77,12 @@ dist/secureboot/
 `KURRENT_SB_TARGET=ipxe` produces `ipxe-sb.efi` with the same layout. Setting
 `KURRENT_SB_NO_CONSOLE_SHELL=1` adds `<target>-sb-noshell.efi` and its two
 directory copies; the manifest records its name, size and SHA-256. The two
-directory copies are byte-identical to the root artifact. `tools/verify-sb.sh`
-checks the signatures, the checksum list, the manifest (including the optional
-no-shell fields) and that no key or PEM file ended up in the output.
+directory copies are byte-identical to the root artifact. The manifest records
+the normalized controller address as `controller`, its URL host form as
+`controller_url_host` (IPv6 in brackets) and its source as
+`controller_source` (`fixed` or `dhcp`). `tools/verify-sb.sh` checks the
+signatures, the checksum list, the manifest (including the optional no-shell
+fields) and that no key or PEM file ended up in the output.
 
 The signed image boots in Setup Mode (or with Secure Boot off); when the
 deployment enrollment window is open it runs `sbenroll` to install PK/KEK/db

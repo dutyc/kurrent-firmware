@@ -8,19 +8,30 @@ lives in the patch chain and the archive.
 
 ## Boot chain
 
-Default firmware (`embed/auto.ipxe`):
+Default firmware (`embed/auto.ipxe`) performs bounded family initialization,
+then selects the boot source in priority order:
 
 ```
-dhcp → chain tftp://${next-server}/boot.ipxe
+ifconf -c ipv6 --timeout 2000 → ifconf -c dhcp --timeout 3500 → ifopen
+next-server → chain tftp://${next-server}/boot.ipxe
+DHCPv6 option 59 → chain ${netX.dhcpv6/filename}
 ```
 
-`next-server` is provided by DHCP and, in a co-located deployment, is the
-control plane address. Everything after `boot.ipxe` is served by the control
-plane, so the firmware embeds no business scripts.
+`--timeout` is in milliseconds; a missing family times out while the other
+family is still configured on dual-stack networks. `next-server` is provided
+by DHCP and, in a co-located deployment, is the control plane address. When
+`next-server` is absent, the firmware chains the absolute URL delivered by
+DHCPv6 option 59. When neither is present it prints the IPv4 address, IPv6
+address and option 59 state, then fails without silent fallback. Everything
+after `boot.ipxe` is served by the control plane, so the firmware embeds no
+business scripts.
 
-Secure Boot firmware (`embed/secureboot/`): `auto.ipxe` chains the embedded
-`sb-boot.ipxe.cfg` (key-enrollment gate + TPM attestation flow) and
-`sb-menu.ipxe` (NVMe-oF system boot, shell, reboot, exit).
+Secure Boot firmware (`embed/secureboot/`): `auto.ipxe` uses the same bounded
+initialization, then chains the embedded `sb-boot.ipxe.cfg` (key-enrollment
+gate + TPM attestation flow) and `sb-menu.ipxe` (NVMe-oF system boot, shell,
+reboot, exit). A fixed `CONTROLLER_IP` does not depend on `next-server`; with
+no fixed controller and no `next-server` (for example IPv6-only), boot fails
+clearly with diagnostics.
 
 ## Control plane endpoints
 

@@ -16,7 +16,7 @@
 #
 # Optional:
 #   BOOT_HTTPS_PORT=4443                   (default; 1-65535)
-#   CONTROLLER_IP=192.0.2.10               (IPv4 only; default: DHCP next-server)
+#   CONTROLLER_IP=192.0.2.10               (IPv4/IPv6 literal; default: DHCP next-server)
 #   KURRENT_SB_TARGET=snponly              (snponly or ipxe; selects the UEFI build target)
 #   KURRENT_SB_NO_CONSOLE_SHELL=1          (also build a no-console-shell variant)
 #   KURRENT_SB_SRC_DIR, KURRENT_SB_OUT_DIR, UPSTREAM_URL, UPSTREAM_COMMIT, JOBS
@@ -114,13 +114,52 @@ openssl x509 -in "$SB_CERT" -noout >/dev/null 2>&1 || die "SB_CERT is not a PEM 
   || die "BOOT_HTTPS_PORT must be between 1 and 65535"
 
 if [[ -n "$CONTROLLER_IP" ]]; then
-  octet_re='(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
-  [[ "$CONTROLLER_IP" =~ ^${octet_re}(\.${octet_re}){3}$ ]] \
-    || die "CONTROLLER_IP must be an IPv4 literal"
-  CONTROLLER_EXPR="$CONTROLLER_IP"
-  CONTROLLER_DESC="$CONTROLLER_IP (fixed)"
+  if ! controller_out="$(
+    python3 - "$CONTROLLER_IP" 2>&1 <<'PY'
+import ipaddress
+import sys
+
+raw = sys.argv[1]
+if "/" in raw or "%" in raw:
+    print(f"CONTROLLER_IP must be a bare IPv4 or IPv6 literal: {raw}")
+    sys.exit(1)
+try:
+    addr = ipaddress.ip_address(raw)
+except ValueError as exc:
+    print(f"CONTROLLER_IP is not a valid IP address literal: {raw} ({exc})")
+    sys.exit(1)
+if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+    print(f"CONTROLLER_IP must not be an IPv4-mapped IPv6 address: {raw}")
+    sys.exit(1)
+if addr.is_link_local:
+    print(f"CONTROLLER_IP must not be link-local: {raw}")
+    sys.exit(1)
+if addr.is_unspecified:
+    print(f"CONTROLLER_IP must not be unspecified: {raw}")
+    sys.exit(1)
+if addr.is_multicast:
+    print(f"CONTROLLER_IP must not be multicast: {raw}")
+    sys.exit(1)
+if addr.is_loopback:
+    print(f"CONTROLLER_IP must not be loopback: {raw}")
+    sys.exit(1)
+host = f"[{addr}]" if addr.version == 6 else str(addr)
+print(f"{addr} {host}")
+PY
+  )"; then
+    die "$controller_out"
+  fi
+  read -r CONTROLLER_NORM CONTROLLER_URI_HOST <<<"$controller_out"
+  CONTROLLER_EXPR="$CONTROLLER_NORM"
+  CONTROLLER_HOST_EXPR="$CONTROLLER_URI_HOST"
+  CONTROLLER_SOURCE="fixed"
+  CONTROLLER_DESC="$CONTROLLER_NORM (fixed)"
 else
+  CONTROLLER_NORM='${next-server}'
+  CONTROLLER_URI_HOST='${next-server}'
   CONTROLLER_EXPR='${next-server}'
+  CONTROLLER_HOST_EXPR='${next-server}'
+  CONTROLLER_SOURCE="dhcp"
   CONTROLLER_DESC='${next-server} (DHCP)'
 fi
 
@@ -174,6 +213,7 @@ render_embed() {
   cp "$src/auto-noshell.ipxe" "$dst/auto-noshell.ipxe"
   sed -e "s|@BOOT_HTTPS_PORT@|$BOOT_HTTPS_PORT|g" \
       -e "s|@CONTROLLER_EXPR@|$CONTROLLER_EXPR|g" \
+      -e "s|@CONTROLLER_URI_HOST@|$CONTROLLER_HOST_EXPR|g" \
       "$src/sb-boot.ipxe.cfg" > "$dst/sb-boot.ipxe.cfg"
   cp "$src/sb-menu.ipxe" "$dst/sb-menu.ipxe"
   cp "$src/sb-menu-noshell.ipxe" "$dst/sb-menu-noshell.ipxe"
@@ -261,17 +301,21 @@ write_manifest() {
     noshell_sha="$(sha256sum "$OUT_DIR/$noshell_artifact" | awk '{print $1}')"
     noshell_size="$(stat -c '%s' "$OUT_DIR/$noshell_artifact")"
   fi
-  python3 - "$OUT_DIR" "$UPSTREAM_COMMIT" "$BOOT_HTTPS_PORT" "$CONTROLLER_DESC" \
-    "$signer" "$ca_fp" "$artifact_sha" "$size" "${SB_TARGET}-sb.efi" \
+  python3 - "$OUT_DIR" "$UPSTREAM_COMMIT" "$BOOT_HTTPS_PORT" "$CONTROLLER_NORM" \
+    "$CONTROLLER_URI_HOST" "$CONTROLLER_SOURCE" "$signer" "$ca_fp" \
+    "$artifact_sha" "$size" "${SB_TARGET}-sb.efi" \
     "$noshell_artifact" "$noshell_sha" "$noshell_size" <<'PY'
 import datetime, json, os, sys
-(out, upstream, port, controller, signer, ca_fp, artifact_sha, size, artifact,
+(out, upstream, port, controller, controller_url_host, controller_source,
+ signer, ca_fp, artifact_sha, size, artifact,
  noshell_artifact, noshell_sha, noshell_size) = sys.argv[1:]
 doc = {
     "profile": "secureboot",
     "upstream_commit": upstream,
     "boot_https_port": int(port),
     "controller": controller,
+    "controller_url_host": controller_url_host,
+    "controller_source": controller_source,
     "artifact": artifact,
     "artifact_sha256": artifact_sha,
     "artifact_size": int(size),

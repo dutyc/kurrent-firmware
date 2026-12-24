@@ -1183,6 +1183,59 @@ else
     cat "$arch_verify/with-vendor.log" >&2 2>/dev/null || true
 fi
 
+# [10] Network boot embed scripts: bounded family initialization and explicit
+# next-server / DHCPv6 option 59 selection, with family diagnostics on failure.
+for boot_script in "$ROOT/embed/auto.ipxe" "$ROOT/embed/auto-noshell.ipxe"; do
+    name=$(basename "$boot_script")
+    ipv6_line=$(grep -n -F 'ifconf -c ipv6 --timeout 2000 ||' "$boot_script" | cut -d: -f1)
+    dhcp_line=$(grep -n -F 'ifconf -c dhcp --timeout 3500 ||' "$boot_script" | cut -d: -f1)
+    open_line=$(grep -n -F 'ifopen ||' "$boot_script" | cut -d: -f1)
+    tftp_line=$(grep -n -F 'isset ${next-server} && goto boot-tftp ||' "$boot_script" | cut -d: -f1)
+    url_line=$(grep -n -F 'isset ${netX.dhcpv6/filename} && set dhcpv6-url ${netX.dhcpv6/filename} && goto boot-url ||' "$boot_script" | cut -d: -f1)
+    if [ -n "$ipv6_line" ] && [ -n "$dhcp_line" ] && [ -n "$open_line" ] &&
+       [ -n "$tftp_line" ] && [ -n "$url_line" ] &&
+       [ "$ipv6_line" -lt "$dhcp_line" ] && [ "$dhcp_line" -lt "$open_line" ] &&
+       [ "$tftp_line" -lt "$url_line" ] &&
+       grep -Fq 'chain --autofree tftp://${next-server}/boot.ipxe || goto failed' "$boot_script" &&
+       grep -Fq 'chain --autofree ${dhcpv6-url} || goto failed' "$boot_script" &&
+       grep -Fq 'echo IPv4 address: ${ip}' "$boot_script" &&
+       grep -Fq 'echo IPv6 address: ${ip6}' "$boot_script" &&
+       grep -Fq 'DHCPv6 option 59' "$boot_script" &&
+       ! grep -Eq '^[[:space:]]*dhcp([[:space:]]|$)' "$boot_script"; then
+        pass "$name uses bounded family init and explicit boot-source selection"
+    else
+        bad "$name boot chain logic regressed"
+    fi
+done
+
+for sb_auto in "$ROOT/embed/secureboot/auto.ipxe" "$ROOT/embed/secureboot/auto-noshell.ipxe"; do
+    name=$(basename "$sb_auto")
+    menu=$(grep -Fq 'sb-menu-noshell.ipxe' "$sb_auto" && echo noshell || echo shell)
+    if grep -Fq 'ifconf -c ipv6 --timeout 2000 ||' "$sb_auto" &&
+       grep -Fq 'ifconf -c dhcp --timeout 3500 ||' "$sb_auto" &&
+       grep -Fq 'ifopen ||' "$sb_auto" &&
+       grep -Fq 'chain sb-boot.ipxe.cfg || goto failed' "$sb_auto" &&
+       grep -Fq "chain sb-menu${menu:+$([ "$menu" = noshell ] && echo '-noshell')}.ipxe || goto failed" "$sb_auto"; then
+        pass "secureboot $name uses bounded family init"
+    else
+        bad "secureboot $name bounded init regressed"
+    fi
+done
+
+if grep -Fq 'set controller_ip @CONTROLLER_EXPR@' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
+   grep -Fq 'set controller_uri_host @CONTROLLER_URI_HOST@' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
+   grep -Fq 'isset ${controller_ip} || goto no-controller' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
+   grep -Fq 'set https-url https://${controller_uri_host}:${https-port}/' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
+   grep -Fq 'set storager-ip ${controller_ip}' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
+   grep -Fq 'devices/report?mac=${netX/mac}' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
+   grep -Fq 'devices/challenge?mac=${netX/mac}' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
+   grep -Fq 'boot-vars?mac=${netX/mac}' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
+   ! grep -Eq 'mac=\$\{mac\}' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg"; then
+    pass "secureboot sb-boot template and identity are consistent"
+else
+    bad "secureboot sb-boot template or identity regressed"
+fi
+
 if [ "$fail" -eq 0 ]; then
     echo "test-golden-script-regressions: OK"
 else
