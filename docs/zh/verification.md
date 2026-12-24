@@ -39,6 +39,8 @@ bash test/manual/ak/run-qemu-ak.sh 1               # 首轮：akgen/akpub/ekpub/
 bash test/manual/ak/run-qemu-ak.sh 2 --clean-nvram # 复用 AK 与 EK 指纹
 bash test/manual/ak/run-qemu-ak.sh 2 --no-tpm      # 无 TPM：失败但不挂死
 bash test/manual/ak/run-qemu-ak.sh 1 --ek-cert     # 正向：预置假测试 EK 证书
+bash test/manual/ak/build-firmware.sh --rsa-ak       # 临时构建选择 RSA-2048 AK 分支
+bash test/manual/ak/run-qemu-ak.sh 1 --rsa-ak       # RSA-2048 AK：ak-type=rsa2048 与 RSASSA quote
 ```
 
 每轮结束后脚本自动调用 `test/manual/ak/verify-ak-quote.py` 校验串口日志：
@@ -50,6 +52,11 @@ bash test/manual/ak/run-qemu-ak.sh 1 --ek-cert     # 正向：预置假测试 EK
   时（`swtpm_setup --create-ek-cert` 预置假测试 CA 证书）必须输出证书指纹。
   `verify-ak-quote.py` 单独复核时用 `--expect-ek-cert` / `--no-ek-cert`
   指定证书指纹预期。
+- 带 `--rsa-ak` 时，校验脚本要求 `ak-type=rsa2048`，并用 RSASSA-PKCS1-v1_5
+  验证 quote 签名（单独复核用 `--expect-ak-type ecc_p256|rsa2048`）。
+  `build-firmware.sh --rsa-ak` 从补丁树临时构建并选择既有的 RSA-2048 AK
+  分支，因为 swtpm 必须保持强制启用的 NIST P-256 曲线，无法通过配置档拒绝
+  ECC 密钥创建。
 
 ## 隔离冷启动验收
 
