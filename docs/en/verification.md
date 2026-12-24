@@ -10,23 +10,35 @@ isolated host-side cold-boot acceptance (QEMU/OVMF + an nvmet TLS target).
 `test/ci-gates.sh` runs the checks that CI and local runs share:
 
 ```bash
+bash test/ci-gates.sh layout     # test/ and golden/ layout rules
 bash test/ci-gates.sh syntax     # bash -n / sh -n on every tracked script
-bash test/ci-gates.sh shellcheck # ShellCheck at error severity
-bash test/ci-gates.sh embed      # every embedded payload matches its source
+bash test/ci-gates.sh shellcheck # ShellCheck at warning severity, dialect from each shebang
+bash test/ci-gates.sh embed      # regenerate embedded payloads and verify their sources
+bash test/ci-gates.sh regress    # golden, Secure Boot and initramfs regressions
 bash test/ci-gates.sh boot       # initramfs TLS wiring (tlshd config, kTLS ciphers)
 bash test/ci-gates.sh pcap       # pcap flow-aggregation tests
 bash test/ci-gates.sh replay     # patches 0001..0012 against the pinned baseline
 bash test/ci-gates.sh build      # full build + dist/SHA256SUMS
 ```
 
+The `embed` gate fails when the GRUB EFI image or the Secure Boot component
+directory is missing. Setting `GOLDEN_EMBED_ALLOW_MISSING_ASSETS=1` skips only
+the generation check and prints a warning; the CI `golden` job runs the full
+check with the assets present. The `regress` gate requires `openssl`,
+`sbsigntool` and `python3` for the Secure Boot signing and manifest tests.
+
 Unit tests are compiled into the firmware test image and run under QEMU/OVMF:
 
 ```bash
 make -C .cache/ipxe-upstream/src bin-x86_64-efi/tests.efi
+bash test/shared/run-fw-selftests.sh .cache/ipxe-upstream/src/bin-x86_64-efi/tests.efi
 ```
 
-The full suite reports `all 11834 tests passed` on the serial console
-(`tls13` 110, `tls13conn` 38, `nvmetcp` 162, plus the baseline suites).
+The runner boots the image through OVMF, waits for the serial self-test
+summary and fails unless `Starting x86_64 self-tests` and
+`OK: all 11834 tests passed` are present (`tls13` 110, `tls13conn` 38,
+`nvmetcp` 162, plus the baseline suites). It requires `qemu-system-x86` and
+`ovmf`; CI runs both commands after the full build.
 
 ## Manual TPM attestation and EK fingerprint tests
 

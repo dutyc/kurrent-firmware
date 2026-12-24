@@ -18,9 +18,35 @@ payload against its source and the image hash in `golden/shared/grub-efi.lock`:
 
 ```bash
 bash golden/shared/build-grub-efi.sh
+bash golden/shared/build-sb-components.sh
 python3 golden/shared/embed-components.py
 python3 test/shared/verify-embed.py
 ```
+
+## Automated regression tests
+
+`bash test/ci-gates.sh regress` runs these shared tests. They use generated
+fake test certificates and the installed `openssl`, `sbsigntool` and `python3`
+binaries; the iPXE compile and `git` are the only stubbed boundaries where the
+full toolchain is unavailable.
+
+| File | Purpose |
+|---|---|
+| `test-golden-script-regressions.sh` | Golden script regressions under stubbed external commands |
+| `test-initramfs-guard.sh` | Initramfs guard checks for the `boot` gate |
+| `test-golden-esp.sh` | Golden ESP layout checks for the `boot` gate |
+| `test-secureboot-build.sh` | `build/build-sb.sh` controller validation, template rendering, real signing and sbenroll header generation |
+| `test-secureboot-tools.sh` | Real `build/sbenroll-gen.py` ESL/PKCS7 verification and `tools/verify-sb.sh` positive/negative cases |
+
+Firmware image self-tests are built and run under QEMU/OVMF:
+
+```bash
+make -C .cache/ipxe-upstream/src bin-x86_64-efi/tests.efi
+bash test/shared/run-fw-selftests.sh .cache/ipxe-upstream/src/bin-x86_64-efi/tests.efi
+```
+
+`run-fw-selftests.sh` requires `qemu-system-x86` and `ovmf`; it boots the image
+and requires the serial log to contain the self-test summary.
 
 ## Manual QEMU helpers
 

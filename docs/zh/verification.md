@@ -10,23 +10,33 @@ TLS 目标）。
 `test/ci-gates.sh` 运行 CI 与本地共享的检查：
 
 ```bash
+bash test/ci-gates.sh layout     # test/ 与 golden/ 目录布局规则
 bash test/ci-gates.sh syntax     # 每个受跟踪脚本的 bash -n / sh -n
-bash test/ci-gates.sh shellcheck # ShellCheck error 级
-bash test/ci-gates.sh embed      # 每个内嵌载荷与其源一致
+bash test/ci-gates.sh shellcheck # ShellCheck warning 级，按 shebang 选择方言
+bash test/ci-gates.sh embed      # 重新生成内嵌载荷并校验其源
+bash test/ci-gates.sh regress    # 母盘、Secure Boot 与 initramfs 回归
 bash test/ci-gates.sh boot       # initramfs TLS 接线（tlshd 配置、kTLS 密码）
 bash test/ci-gates.sh pcap       # pcap 流聚合测试
 bash test/ci-gates.sh replay     # 补丁 0001..0012 对固定基线重放
 bash test/ci-gates.sh build      # 完整构建 + dist/SHA256SUMS
 ```
 
+缺少 GRUB EFI 镜像或 Secure Boot 组件目录时，`embed` 门禁失败。显式设置
+`GOLDEN_EMBED_ALLOW_MISSING_ASSETS=1` 只跳过生成校验并输出警告；CI 的 `golden`
+任务在资产齐备时执行完整校验。`regress` 门禁中的 Secure Boot 签名与 manifest
+测试需要 `openssl`、`sbsigntool` 与 `python3`。
+
 单测编入固件测试镜像并在 QEMU/OVMF 下运行：
 
 ```bash
 make -C .cache/ipxe-upstream/src bin-x86_64-efi/tests.efi
+bash test/shared/run-fw-selftests.sh .cache/ipxe-upstream/src/bin-x86_64-efi/tests.efi
 ```
 
-全量套件在串口报告 `all 11834 tests passed`（`tls13` 110、`tls13conn` 38、
-`nvmetcp` 162，加基线索）。
+运行脚本通过 OVMF 启动镜像，等待串口自测摘要，缺少 `Starting x86_64 self-tests`
+或 `OK: all 11834 tests passed` 即失败（`tls13` 110、`tls13conn` 38、`nvmetcp`
+162，加基线索）。该脚本需要 `qemu-system-x86` 与 `ovmf`；CI 在完整构建后执行上述
+两条命令。
 
 ## TPM 证明与 EK 指纹手测
 

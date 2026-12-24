@@ -58,20 +58,22 @@ qemu_prepare() { # $1 ESP directory, $2 variable store, optional $3 template
 }
 
 qemu_std_args() { # $1 variable store, $2 memory MiB
+    # shellcheck disable=SC2034 # consumed by callers after sourcing
     QEMU_STD=(
-        -machine q35,accel=kvm -cpu host -m "$2"
-        -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE"
-        -drive if=pflash,format=raw,file="$1"
+        -machine "q35,accel=kvm" -cpu host -m "$2"
+        -drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE"
+        -drive "if=pflash,format=raw,file=$1"
     )
 }
 
 qemu_fat_args() { # $1 FAT directory
+    # shellcheck disable=SC2034 # consumed by callers after sourcing
     QEMU_FAT=(-drive "file=fat:rw:$1,format=raw,media=disk,cache=unsafe")
 }
 
 qemu_net_args() { # $1 MAC, optional $2 pcap path
     QEMU_NET=(
-        -netdev user,id=net0
+        -netdev "user,id=net0"
         -device "e1000,netdev=net0,mac=$1"
     )
     if [ -n "${2:-}" ]; then
