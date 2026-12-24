@@ -30,7 +30,7 @@ gate_layout() {
     local rc=0 bad n
     bad=$(find test \( \
         -path 'test/*/golden-image-setup-*.sh' \
-        -o -path 'test/*/mkinitcpio-nbft*' \
+        -o -path 'test/*/mkinitcpio-nvmeof*' \
         -o -path 'test/shared/golden-common.sh' \
         -o -path 'test/shared/embed-components.py' \
         -o -path 'test/shared/assets/BOOTX64*' \) -print)
@@ -44,7 +44,7 @@ gate_layout() {
     for entry in test/*; do
         [ -e "$entry" ] || continue
         case "${entry#test/}" in
-        README.md|ci-gates.sh|archlinux|shared|manual|test-nbft-connect-nbct.sh) ;;
+        README.md|ci-gates.sh|archlinux|shared|manual|test-nvmeof-connect.sh) ;;
         *)
             echo "ERROR: unexpected test/ entry: $entry" >&2
             rc=1
@@ -126,7 +126,15 @@ gate_embed() {
 gate_regress() {
     bash test/shared/test-golden-script-regressions.sh
     bash test/shared/test-secureboot-build.sh
-    echo "golden script regressions: OK"
+    bash test/test-nvmeof-connect.sh
+    if command -v bash >/dev/null; then
+        SHELL_UNDER_TEST=bash bash test/test-nvmeof-connect.sh
+    fi
+    bash test/archlinux/test-nvmeof-dhcp-iface.sh
+    if command -v bash >/dev/null; then
+        bash test/archlinux/test-nvmeof-dhcp-iface.sh bash
+    fi
+    echo "regressions: OK"
 }
 
 gate_boot() {
@@ -134,8 +142,8 @@ gate_boot() {
     # initramfs: tlshd has to be told where the hook put its config, and the
     # AEAD modules used by kTLS have to be present (the kernel cannot load
     # them from the root filesystem before root is mounted).
-    local rc=0 hook=initramfs-nbft/initramfs/hooks/nbft
-    local localtop=initramfs-nbft/initramfs/scripts/local-top/nbft
+    local rc=0 hook=initramfs-nvmeof/initramfs/hooks/nvmeof
+    local localtop=initramfs-nvmeof/initramfs/scripts/local-top/nvmeof
     grep -q -- 'tlshd -c /etc/tlshd/config' "$localtop" || {
         echo "ERROR: $localtop does not pass the shipped tlshd config" >&2
         rc=1
@@ -157,8 +165,8 @@ gate_boot() {
     }
     # Arch runs mkinitcpio hooks instead; the same kernel-stage TLS contract
     # applies there.
-    local arch_install=golden/archlinux/mkinitcpio-nbft/install/nbft
-    local arch_hook=golden/archlinux/mkinitcpio-nbft/hooks/nbft
+    local arch_install=golden/archlinux/mkinitcpio-nvmeof/install/nvmeof
+    local arch_hook=golden/archlinux/mkinitcpio-nvmeof/hooks/nvmeof
     grep -q -- 'add_file /etc/tlshd/config' "$arch_install" || {
         echo "ERROR: $arch_install does not ship /etc/tlshd/config" >&2
         rc=1
@@ -177,6 +185,42 @@ gate_boot() {
         echo "ERROR: $arch_hook does not run tlshd and the connect step in one session" >&2
         rc=1
     }
+    # The shared runtime carries NBFT/NBCT parsing, static network setup,
+    # readiness waits and tlshd startup for every adapter. Each integration
+    # must ship it at /usr/libexec/nvmeof-runtime and fail closed without it.
+    [ -f initramfs-nvmeof/nvmeof-runtime ] || {
+        echo "ERROR: initramfs-nvmeof/nvmeof-runtime is missing" >&2
+        rc=1
+    }
+    grep -q -- '/usr/libexec/nvmeof-runtime' "$hook" || {
+        echo "ERROR: $hook does not ship /usr/libexec/nvmeof-runtime" >&2
+        rc=1
+    }
+    grep -q -- '^\. /usr/libexec/nvmeof-runtime$' "$localtop" || {
+        echo "ERROR: $localtop does not source /usr/libexec/nvmeof-runtime" >&2
+        rc=1
+    }
+    grep -q -- 'add_file /usr/libexec/nvmeof-runtime' "$arch_install" || {
+        echo "ERROR: $arch_install does not ship /usr/libexec/nvmeof-runtime" >&2
+        rc=1
+    }
+    grep -q -- '^    \. /usr/libexec/nvmeof-runtime$' "$arch_hook" || {
+        echo "ERROR: $arch_hook does not source /usr/libexec/nvmeof-runtime" >&2
+        rc=1
+    }
+    grep -q -- 'EMBED_B64_RUNTIME' golden/shared/golden-common.sh || {
+        echo "ERROR: golden-common.sh does not embed the shared runtime" >&2
+        rc=1
+    }
+    grep -q -- 'install -m 0644 "$COMPONENT_DIR/nvmeof-runtime" /usr/libexec/nvmeof-runtime' golden/shared/golden-common.sh || {
+        echo "ERROR: golden-common.sh does not install the shared runtime" >&2
+        rc=1
+    }
+    if grep -nE '(^|[[:space:]])eval[[:space:]]' "$localtop" "$arch_hook" initramfs-nvmeof/nvmeof-runtime; then
+        echo "ERROR: initramfs adapters must not eval firmware-controlled fields" >&2
+        rc=1
+    fi
+    bash test/shared/test-initramfs-guard.sh || rc=1
     bash test/shared/test-golden-esp.sh || rc=1
     [ "$rc" = 0 ] && echo "boot components: OK"
     return "$rc"

@@ -1,7 +1,7 @@
 #!/bin/sh
 # initramfs-tools hook for the NBFT (NVMe Boot Firmware Table) consumer.
 # Seed implementation; mirrors open-iscsi's hooks/iscsi packaging so it
-# can be adopted by nvme-cli packaging (see initramfs-nbft/README).
+# can be adopted by nvme-cli packaging (see initramfs-nvmeof/README).
 
 PREREQ="udev"
 
@@ -22,11 +22,11 @@ if [ -r /etc/initramfs-tools/conf.d/nvme-cli ] ; then
 	. /etc/initramfs-tools/conf.d/nvme-cli
 fi
 
-if [ x"$NO_NBFT_IN_INITRAMFS" = x"yes" ] ; then
+if [ x"$NO_NVMEOF_IN_INITRAMFS" = x"yes" ] ; then
 	exit 0
 fi
 
-# Hooks for loading nbft bits into the initramfs
+# Hooks for loading NVMe-oF boot bits into the initramfs
 . /usr/share/initramfs-tools/hook-functions
 
 # NBFT consumer core (framework-independent seed)
@@ -34,11 +34,20 @@ fi
 # directory only if it already exists under DESTDIR or the argument ends
 # with '/'; otherwise the source is copied *as* the named file.  Trailing
 # slashes keep the copy landing in the directory unconditionally.
-if [ -x /usr/local/sbin/nbft-connect ] ; then
-	copy_exec /usr/local/sbin/nbft-connect /usr/local/sbin/
+if [ -x /usr/local/sbin/nvmeof-connect ] ; then
+	copy_exec /usr/local/sbin/nvmeof-connect /usr/local/sbin/
 else
-	echo "nbft hook: nbft-connect not found, skipping" >&2
+	echo "nvmeof hook: nvmeof-connect not found, skipping" >&2
 	exit 0
+fi
+
+# Shared adapter runtime sourced by scripts/local-top/nvmeof.
+if [ -r /usr/libexec/nvmeof-runtime ] ; then
+	mkdir -p "${DESTDIR}/usr/libexec"
+	cp -a /usr/libexec/nvmeof-runtime "${DESTDIR}/usr/libexec/nvmeof-runtime"
+else
+	echo "nvmeof hook: nvmeof-runtime not found" >&2
+	exit 1
 fi
 
 # nvme-cli provides `nbft show` (parse) and `connect-all --nbft` (connect)
@@ -51,6 +60,13 @@ fi
 JQ_BIN="$(command -v jq 2>/dev/null || echo /usr/bin/jq)"
 if [ -x "$JQ_BIN" ] ; then
 	copy_exec "$JQ_BIN" "${JQ_BIN%/*}/"
+fi
+
+# iproute2 `ip` is required for family-specific static NBFT configuration and
+# IPv6 readiness checks; initramfs-tools does not guarantee a full ip binary.
+IP_BIN="$(command -v ip 2>/dev/null || echo /usr/sbin/ip)"
+if [ -x "$IP_BIN" ] ; then
+	copy_exec "$IP_BIN" "${IP_BIN%/*}/"
 fi
 
 for x in ipv6 nvme_fabrics nvme_tcp; do
@@ -93,14 +109,14 @@ if [ -x "$TLSHD_BIN" ] ; then
 		: > "${DESTDIR}/etc/tlshd/config"
 	fi
 else
-	echo "nbft hook: tlshd not found, TLS sessions will fail" >&2
+	echo "nvmeof hook: tlshd not found, TLS sessions will fail" >&2
 fi
 
 # tlshd reverse-resolves the target address with getnameinfo(NI_NAMEREQD)
 # before starting a handshake.  The initramfs does not carry the NSS modules
 # by default, so that lookup fails and tlshd aborts the upcall (the kernel
 # then reports a handshake timeout).  Ship files/dns NSS with a minimal
-# nsswitch.conf; nbft-connect pins each TLS target in /etc/hosts.
+# nsswitch.conf; nvmeof-connect pins each TLS target in /etc/hosts.
 for lib in libnss_files.so.2 libnss_dns.so.2; do
 	libpath="$(ldconfig -p 2>/dev/null | awk -v l="$lib" '$1 == l { print $NF; exit }')"
 	if [ -n "$libpath" ] ; then
@@ -117,5 +133,33 @@ KEYCTL_BIN="$(command -v keyctl 2>/dev/null || echo /usr/bin/keyctl)"
 if [ -x "$KEYCTL_BIN" ] ; then
 	copy_exec "$KEYCTL_BIN" "${KEYCTL_BIN%/*}/"
 else
-	echo "nbft hook: keyctl not found, TLS PSK injection will fail" >&2
+	echo "nvmeof hook: keyctl not found, TLS PSK injection will fail" >&2
+fi
+
+# IPv6 DHCP in the initramfs: initramfs-tools configure_networking only
+# supports IPv4 (klibc ipconfig), so the local-top hook drives dhcpcd itself.
+DHCPCD_BIN="$(command -v dhcpcd 2>/dev/null || echo /usr/sbin/dhcpcd)"
+if [ -x "$DHCPCD_BIN" ] ; then
+	copy_exec "$DHCPCD_BIN" "${DHCPCD_BIN%/*}/"
+	if [ -x /usr/lib/dhcpcd/dhcpcd-run-hooks ] ; then
+		mkdir -p "${DESTDIR}/usr/lib/dhcpcd"
+		copy_exec /usr/lib/dhcpcd/dhcpcd-run-hooks "/usr/lib/dhcpcd/"
+	fi
+	if [ -d /usr/lib/dhcpcd/dhcpcd-hooks ] ; then
+		mkdir -p "${DESTDIR}/usr/lib/dhcpcd/dhcpcd-hooks"
+		for h in /usr/lib/dhcpcd/dhcpcd-hooks/*; do
+			[ -e "$h" ] || continue
+			cp -a "$h" "${DESTDIR}/usr/lib/dhcpcd/dhcpcd-hooks/${h##*/}"
+		done
+	fi
+	if [ -r /etc/dhcpcd.conf ] ; then
+		mkdir -p "${DESTDIR}/etc"
+		cp -a /etc/dhcpcd.conf "${DESTDIR}/etc/dhcpcd.conf"
+	fi
+	if [ -x /usr/lib/dhcpcd/dev/udev.so ] ; then
+		mkdir -p "${DESTDIR}/usr/lib/dhcpcd/dev"
+		copy_exec /usr/lib/dhcpcd/dev/udev.so "/usr/lib/dhcpcd/dev/"
+	fi
+else
+	echo "nvmeof hook: dhcpcd not found, IPv6 DHCP will fail" >&2
 fi

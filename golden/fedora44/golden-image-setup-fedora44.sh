@@ -1,16 +1,17 @@
 #!/bin/bash
+# shellcheck disable=SC2034,SC1090 # variables shared with golden-common; dynamic library path
 # golden-image-setup-fedora44.sh - 一键母盘定制（Fedora 44 → NVMe-oF SAN 引导母盘）
 #
 # 对应 docs/zh/distributions.md 的 A-F 六阶段：
 #   A. 系统与内核   自带内核(NVME_AUTH 已启用)（CONFIG_NVME_AUTH 已启用，免换内核）
-#   B. initramfs 种子模块（dracut 95nbft：NBFT/NBCT 消费，hostid 修复）
+#   B. initramfs 种子模块（dracut 95nvmeof：NBFT/NBCT 消费，hostid 修复）
 #   C. 系统配置     fstab（root UUID 写死 + 注释 /boot/efi）、DHCP、hostname 占位
-#   D. GRUB 启动参数（net.ifnames=0 ip=dhcp rd.neednet=1 nbft_auto systemd.mask 防断链）
+#   D. GRUB 启动参数（net.ifnames=0 ip=dhcp rd.neednet=1 nvmeof_auto systemd.mask 防断链）
 #   E. 磁盘格式     4K 原生 GPT + 4K FAT32 ESP + GRUB（SAN 形态，交互确认）
 #   F. 无状态校验   盘内零身份硬编码 + 验收清单
 #
 # Fedora 44 适配要点（与 Debian/Ubuntu 变体的差异）：
-#   - initramfs 用 dracut 构建（非 initramfs-tools）：95nbft 模块 + systemd-networkd。
+#   - initramfs 用 dracut 构建（非 initramfs-tools）：95nvmeof 模块 + systemd-networkd。
 #     dracut-108 已无 network-legacy，initrd 内 DHCP 由 networkd 承担；
 #   - initrd 文件名为 initramfs-<KVER>.img；GRUB 工具为 grub2-mkimage / grub2-mkconfig；
 #   - root 位于 LVM（anaconda 默认布局）→ 内核参数需 rd.lvm.lv=<VG>/<LV>；
@@ -21,7 +22,7 @@
 #   sudo bash golden/fedora44/golden-image-setup-fedora44.sh --skip-disk --yes
 #
 # 选项：
-#   -d DIR        initramfs-nbft 组件目录（默认脚本同仓库的 ../../initramfs-nbft;
+#   -d DIR        initramfs-nvmeof 组件目录（默认脚本同仓库的 ../../initramfs-nvmeof;
 #                 仓库组件不可用时自动释放脚本内嵌组件，单文件即可分发到母盘运行）
 #   -k VER        内核版本（默认 uname -r；Fedora 44 自带内核已含 NVME_AUTH）
 #   --skip-disk   跳过 E 的 GPT/ESP 重建（仍刷新 ESP 内容与 grub.cfg）
@@ -47,7 +48,7 @@ KVER=$(uname -r)   # Fedora 44 自带内核（6.19，已含 CONFIG_NVME_AUTH）
 ESP_VOLID=855B91DF
 ESP_UUID=855B-91DF
 CONSOLE=console=ttyS0,115200
-GRUB_ARGS="net.ifnames=0 biosdevname=0 ip=dhcp rd.neednet=1 nbft_auto systemd.mask=NetworkManager.service systemd.mask=systemd-networkd.service"
+GRUB_ARGS="net.ifnames=0 biosdevname=0 ip=dhcp rd.neednet=1 nvmeof_auto systemd.mask=NetworkManager.service systemd.mask=systemd-networkd.service"
 DO_DISK=1
 YES=0
 GRUB_EFI=
@@ -58,12 +59,13 @@ INITRD_SRC_TEMPLATE="/boot/initramfs-@KVER@.img"
 INITRD_ESP_NAME_TEMPLATE="initramfs-@KVER@.img"
 IDENTITY_DIRS=(/etc/systemd/network)
 PHASE_C_NETWORKD=1
-NBFT_SHELL=dash   # Fedora installs dash; nbft-connect is POSIX sh and also runs under bash
+NVMEOF_SHELL=dash   # Fedora installs dash; nvmeof-connect is POSIX sh and also runs under bash
 
-# ==== EMBEDDED initramfs-nbft components ====
-# 由 golden/shared/embed-components.py 从仓库 initramfs-nbft/ 生成(勿手改);
+# ==== EMBEDDED initramfs-nvmeof components ====
+# 由 golden/shared/embed-components.py 从仓库 initramfs-nvmeof/ 生成(勿手改);
 # 仓库组件目录不可用时释放到临时目录使用,使本脚本可单文件分发到母盘运行。
 EMBED_B64_CONNECT=''
+EMBED_B64_RUNTIME=''
 EMBED_B64_HOOK=''
 EMBED_B64_LOCALTOP=''
 EMBED_B64_BOOTX64=''
@@ -106,7 +108,7 @@ phase_a() {
     # dracut-network：initrd 网络模块（11systemd-networkd/40network 等，基础 dracut 不含）
     # systemd-networkd：networkd 二进制包（11systemd-networkd 模块 require_binaries 依赖）
     dnf install -y nvme-cli dash jq grub2-tools dosfstools dracut-network systemd-networkd \
-        python3 tar xz xfsprogs e2fsprogs keyutils ktls-utils
+        iproute python3 tar xz xfsprogs e2fsprogs keyutils ktls-utils
     # 内核段 TLS 工具链（缺一即失败，不静默退回明文）
     [ -x /usr/sbin/tlshd ] || { echo "ERROR: ktls-utils/tlshd not installed; kernel-stage TLS unavailable"; exit 1; }
     [ -x /usr/bin/keyctl ] || { echo "ERROR: keyutils/keyctl not installed; TLS-PSK injection unavailable"; exit 1; }
@@ -151,9 +153,10 @@ apply_sources() {
 
 # ---------------------------------------------------------------- B ----------
 phase_b() {
-    log "[B] initramfs seed module (dracut 95nbft: NBFT/NBCT + kernel TLS)"
-    golden_check_nbft_component
-    install -m 0755 "$COMPONENT_DIR/nbft-connect" /usr/libexec/nbft-connect
+    log "[B] initramfs seed module (dracut 95nvmeof: NBFT/NBCT + kernel TLS)"
+    golden_check_nvmeof_component
+    install -m 0755 "$COMPONENT_DIR/nvmeof-connect" /usr/libexec/nvmeof-connect
+    install -m 0644 "$COMPONENT_DIR/nvmeof-runtime" /usr/libexec/nvmeof-runtime
     golden_install_tlshd_config
     install_dracut_module
     # --no-hostonly keeps the image portable; --drivers replaces its full
@@ -162,47 +165,48 @@ phase_b() {
     # NBCT 带凭据连接互斥，必须排除以免先发明文/无认证握手。
     # --omit drm plymouth：initrd 只用串口控制台，drm 会拉入 amdgpu 等 GPU
     # 驱动，plymouth 依赖 drm，必须一并排除以保持模块闭包一致。
-    local drivers img=$INITRD_SRC list nbft_count netd_count tls_count
+    local drivers img=$INITRD_SRC list nvmeof_count netd_count tls_count
     drivers=$(golden_dracut_wired_drivers)
     [ -n "$drivers" ] || { echo "ERROR: no wired dracut drivers available"; exit 1; }
     golden_dracut_wired_network_module "$drivers"
     dracut --force --no-hostonly --drivers "$drivers" \
-        --add "nbft lvm" --omit "nvmf drm plymouth" --kver "$KVER"
+        --add "nvmeof lvm" --omit "nvmf drm plymouth" --kver "$KVER"
     list=$(mktemp "${TMPDIR:-/tmp}/golden-initrd.XXXXXX")
     lsinitrd "$img" > "$list" 2>/dev/null || {
         rm -f "$list"
         echo "ERROR: lsinitrd failed for $img"
         exit 1
     }
-    nbft_count=$(grep -c 'nbft' "$list" || true)
+    nvmeof_count=$(grep -c 'nvmeof' "$list" || true)
     netd_count=$(grep -c 'systemd-networkd' "$list" || true)
     tls_count=$(grep -c 'tlshd' "$list" || true)
-    [ "$nbft_count" -gt 0 ] || { echo "ERROR: $img 中未找到 nbft 组件"; exit 1; }
+    [ "$nvmeof_count" -gt 0 ] || { echo "ERROR: $img 中未找到 nvmeof 组件"; exit 1; }
     [ "$netd_count" -gt 0 ] || { echo "ERROR: $img 中未找到 systemd-networkd（initrd DHCP 承担者）"; exit 1; }
     [ "$tls_count" -gt 0 ] || { echo "ERROR: $img 中未找到 tlshd（内核段 TLS 必需）"; exit 1; }
     golden_verify_initramfs "$img" "$list" "$KVER" "dracut"
     rm -f "$list"
-    echo "    $img already carries nbft ($nbft_count items), systemd-networkd ($netd_count items), tlshd ($tls_count items)"
+    echo "    $img already carries nvmeof ($nvmeof_count items), systemd-networkd ($netd_count items), tlshd ($tls_count items)"
 }
 
 # Fedora dracut integration: the only differences from the NetworkManager
-# variants are the DHCP owner (systemd-networkd + runtime 09-nbft.network) and the
-# interpreter used for nbft-connect (dash is installed in the image).
+# variants are the DHCP owner (systemd-networkd + runtime 09-nvmeof.network) and the
+# interpreter used for nvmeof-connect (dash is installed in the image).
 install_dracut_module() {
-    local mod=/usr/lib/dracut/modules.d/95nbft
+    local mod=/usr/lib/dracut/modules.d/95nvmeof
     mkdir -p "$mod"
     cat > "$mod/module-setup.sh" <<'EOF'
 #!/bin/bash
-# 95nbft - NBFT/NBCT consumer (golden image injection, Fedora variant).
+# 95nvmeof - NBFT/NBCT consumer (golden image injection, Fedora variant).
 # dracut-108 has no network-legacy: initrd DHCP is owned by systemd-networkd;
-# nbft.sh writes /run/systemd/network/09-nbft.network for the target family.
-check() { [ -x /usr/libexec/nbft-connect ] || return 1; return 0; }
+# nvmeof.sh writes /run/systemd/network/09-nvmeof.network for the target family.
+check() { [ -x /usr/libexec/nvmeof-connect ] || return 1; return 0; }
 depends() { echo "rootfs-block systemd-network-management"; }
 install() {
     # dd extracts the fixed-width NBCT fields; keyctl/tlshd are required for
-    # kernel-side TLS; dash runs nbft-connect (see the hook header).
+    # kernel-side TLS; dash runs nvmeof-connect (see the hook header).
     inst_multiple -o nvme dash jq ip udevadm modprobe grep awk sed cut tr dd head wc od stat keyctl tlshd
-    inst_simple /usr/libexec/nbft-connect
+    inst_simple /usr/libexec/nvmeof-connect
+    inst_simple /usr/libexec/nvmeof-runtime
     inst_multiple -o /etc/tlshd.conf /etc/tlshd/config
     # GnuTLS @SYSTEM priority comes from crypto-policies; without it tlshd exits
     # with gnutls -50 (EINVAL) and kernel TLS fails.
@@ -212,14 +216,14 @@ install() {
     fi
     instmods nvme_fabrics nvme_tcp nvme_auth tls nvme-keyring
     # Two hook phases: initqueue/settled runs when a root wait stays, pre-mount
-    # runs when there is no queue; /run/nbft-done makes them idempotent.
-    inst_hook initqueue/settled 30 "$moddir/nbft.sh"
-    inst_hook pre-mount 30 "$moddir/nbft.sh"
+    # runs when there is no queue; /run/nvmeof-done makes them idempotent.
+    inst_hook initqueue/settled 30 "$moddir/nvmeof.sh"
+    inst_hook pre-mount 30 "$moddir/nvmeof.sh"
 }
 EOF
-    golden_write_nbft_hook "$mod" systemd-networkd.service dash
+    golden_write_nvmeof_hook "$mod" systemd-networkd.service dash
     chmod 0755 "$mod/module-setup.sh"
-    echo "    wrote dracut module $mod (module-setup.sh + nbft.sh)"
+    echo "    wrote dracut module $mod (module-setup.sh + nvmeof.sh)"
 }
 
 main() {

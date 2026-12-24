@@ -87,9 +87,9 @@ mac, hostname, nonce, attestation
 | `storager-uri-host` | URI 主机字段：IPv4 原样，IPv6 带方括号 |
 | `iscsi-sep` | iSCSI root 连接符（stgt 为 `:::1:`，LIO 为 `::::`）；仅 nvmet 之外的后端 |
 | `hostnqn` | 固件连接的 host NQN 覆盖值 |
-| `nbft-secret` | DH-HMAC-CHAP 密钥（`DHHC-1:…`） |
-| `nbft-tls-psk` | TLS 1.3 PSK（64 hex），由认证密钥派生 |
-| `nbft-tls-port` | NVMe/TCP TLS 数据面端口 |
+| `nvmeof-secret` | DH-HMAC-CHAP 密钥（`DHHC-1:…`） |
+| `nvmeof-tls-psk` | TLS 1.3 PSK（64 hex），由认证密钥派生 |
+| `nvmeof-tls-port` | NVMe/TCP TLS 数据面端口 |
 | `os`、`os-version` | 菜单默认系统标签 |
 | `menu-default`、`menu-timeout` | 菜单行为 |
 
@@ -144,7 +144,7 @@ IPv6 地址；固件在建立 socket/TLS 连接和写入 NBCT `traddr` 前去掉
 
 认证引导时，固件安装一张内存中的 ACPI 表，签名 `NBCT`，按会话携带
 `traddr` / `trsvcid` / `nqn` / `hostnqn` / `secret` / `tls_trsvcid` / `tls_psk`。
-`traddr` 以裸 IPv4/IPv6 地址保存。initramfs 种子模块（`initramfs-nbft/nbft-connect`）
+`traddr` 以裸 IPv4/IPv6 地址保存。initramfs 种子模块（`initramfs-nvmeof/nvmeof-connect`）
 读取该表，以 `nvme connect --dhchap-secret` 或 `--tls` 重连，并按目标地址族只配置
 IPv4 或 IPv6（静态 IPv6 记录使用前缀长度，不生成 IPv4 掩码），内核段不再二次从
 网络取凭据。

@@ -23,7 +23,7 @@ build() {
     # handshake (tlshd), network checks (ip) and fixed-width field extraction.
     add_binary /usr/bin/nvme
     # nvme-cli 3.x loads subcommands from versioned plugin directories
-    # (/usr/lib/nvme-cli/<version>/plugins). Ship only the plugins nbft-connect
+    # (/usr/lib/nvme-cli/<version>/plugins). Ship only the plugins nvmeof-connect
     # uses: cmds-fabrics.so (connect/connect-all) and cmds-nbft.so (nbft show).
     # Vendor plugins such as nvidia.so must stay out of the initramfs.
     # Require exactly one versioned copy of each plugin: a missing path or an
@@ -93,7 +93,8 @@ build() {
         modinfo -n "$_nic" >/dev/null 2>&1 && add_module "$_nic"
     done
 
-    add_file /usr/local/sbin/nbft-connect /usr/local/sbin/nbft-connect
+    add_file /usr/local/sbin/nvmeof-connect /usr/local/sbin/nvmeof-connect
+    add_file /usr/libexec/nvmeof-runtime /usr/libexec/nvmeof-runtime
     # tlshd exits at once when its configuration is missing. ktls-utils 1.5.0
     # reads /etc/tlshd/config; older releases default to /etc/tlshd.conf, so
     # ship either file the golden image carries.
@@ -126,6 +127,6 @@ help() {
 This hook connects NVMe/TCP boot sessions recorded in the firmware NBCT
 table, attaching DH-HMAC-CHAP secrets and TLS 1.3 PSKs, and starts tlshd
 for kernel-segment TLS. The hook obtains its own DHCP lease with dhcpcd
-before connecting. Requires the nbft_auto kernel parameter.
+before connecting. Requires the nvmeof_auto kernel parameter.
 HELPEOF
 }

@@ -5,7 +5,7 @@
 # The distributions keep their own A/B stages (package manager, kernel/initrd,
 # dracut modules, network stack); this library owns the A-F stages that must
 # behave identically: argument parsing, C/D/F, the whole E disk layout, and the
-# in-initrd 95nbft runtime hook (including family-aware wait/start_tlshd).
+# in-initrd 95nvmeof runtime hook (including family-aware wait/start_tlshd).
 #
 # Callers must set before golden_init:
 #   SCRIPT_DIR, KVER, MIRROR, GRUB_ARGS, MENU_LABEL,
@@ -15,7 +15,7 @@
 #   VMLINUZ_SRC_TEMPLATE (default /boot/vmlinuz-@KVER@),
 #   VMLINUZ_ESP_NAME_TEMPLATE (default vmlinuz-@KVER@; Arch images use the
 #   unversioned /boot/vmlinuz-linux),
-#   NBFT_SHELL (default bash), GRUB_CFG (default /boot/grub2/grub.cfg),
+#   NVMEOF_SHELL (default bash), GRUB_CFG (default /boot/grub2/grub.cfg),
 #   GRUB_MKCONFIG (default grub2-mkconfig; Arch uses grub-mkconfig),
 #   SB_GRUB_ALIAS (second-stage name required by the shim; Leap uses grub.efi)
 
@@ -28,7 +28,7 @@ KEEP_SOURCES=${KEEP_SOURCES:-0}
 GRUB_EFI=${GRUB_EFI:-}
 VMLINUZ_SRC_TEMPLATE=${VMLINUZ_SRC_TEMPLATE:-/boot/vmlinuz-@KVER@}
 VMLINUZ_ESP_NAME_TEMPLATE=${VMLINUZ_ESP_NAME_TEMPLATE:-vmlinuz-@KVER@}
-NBFT_SHELL=${NBFT_SHELL:-bash}
+NVMEOF_SHELL=${NVMEOF_SHELL:-bash}
 GRUB_CFG=${GRUB_CFG:-/boot/grub2/grub.cfg}
 MKFS_FAT_OPTS=${MKFS_FAT_OPTS:--S 4096}
 GRUB_MKIMAGE=${GRUB_MKIMAGE:-grub2-mkimage}
@@ -58,6 +58,7 @@ usage() {
     exit 0
 }
 
+# shellcheck disable=SC2034 # MIRROR is consumed by caller scripts
 golden_parse_args() {
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -77,22 +78,25 @@ golden_parse_args() {
 
 release_embedded_components() {
     [ -n "$EMBED_B64_CONNECT" ] || { echo "ERROR: no embedded components (run bash golden/shared/embed-components.py)" >&2; return 1; }
-    local d; d=$(mktemp -d /tmp/nbft-components.XXXXXX)
-    echo "$EMBED_B64_CONNECT" | base64 -d > "$d/nbft-connect"
+    local d; d=$(mktemp -d /tmp/nvmeof-components.XXXXXX)
+    echo "$EMBED_B64_CONNECT" | base64 -d > "$d/nvmeof-connect"
+    echo "$EMBED_B64_RUNTIME" | base64 -d > "$d/nvmeof-runtime"
     mkdir -p "$d/initramfs/hooks" "$d/initramfs/scripts/local-top"
-    echo "$EMBED_B64_HOOK" | base64 -d > "$d/initramfs/hooks/nbft"
-    echo "$EMBED_B64_LOCALTOP" | base64 -d > "$d/initramfs/scripts/local-top/nbft"
-    chmod 0755 "$d/nbft-connect" "$d/initramfs/hooks/nbft" "$d/initramfs/scripts/local-top/nbft"
+    echo "$EMBED_B64_HOOK" | base64 -d > "$d/initramfs/hooks/nvmeof"
+    echo "$EMBED_B64_LOCALTOP" | base64 -d > "$d/initramfs/scripts/local-top/nvmeof"
+    chmod 0755 "$d/nvmeof-connect" "$d/initramfs/hooks/nvmeof" "$d/initramfs/scripts/local-top/nvmeof"
+    chmod 0644 "$d/nvmeof-runtime"
     printf '%s\n' "$d"
 }
 
 golden_resolve_components() {
     # 默认组件目录：显式 -d > 仓库相对目录(开发态,组件改动即时生效) > 脚本内嵌(单文件分发)
     [ -n "${COMPONENT_DIR:-}" ] && return 0
-    if [ -f "$SCRIPT_DIR/../../initramfs-nbft/nbft-connect" ] \
-       && [ -f "$SCRIPT_DIR/../../initramfs-nbft/initramfs/hooks/nbft" ] \
-       && [ -f "$SCRIPT_DIR/../../initramfs-nbft/initramfs/scripts/local-top/nbft" ]; then
-        COMPONENT_DIR=$(cd "$SCRIPT_DIR/../../initramfs-nbft" && pwd)
+    if [ -f "$SCRIPT_DIR/../../initramfs-nvmeof/nvmeof-connect" ] \
+       && [ -f "$SCRIPT_DIR/../../initramfs-nvmeof/nvmeof-runtime" ] \
+       && [ -f "$SCRIPT_DIR/../../initramfs-nvmeof/initramfs/hooks/nvmeof" ] \
+       && [ -f "$SCRIPT_DIR/../../initramfs-nvmeof/initramfs/scripts/local-top/nvmeof" ]; then
+        COMPONENT_DIR=$(cd "$SCRIPT_DIR/../../initramfs-nvmeof" && pwd)
     else
         echo "    repository components unavailable, extracting the embedded copies..."
         COMPONENT_DIR=$(release_embedded_components) || exit 1
@@ -102,12 +106,15 @@ golden_resolve_components() {
     fi
 }
 
-golden_check_nbft_component() {
-    [ -f "$COMPONENT_DIR/nbft-connect" ] || {
-        echo "ERROR: missing $COMPONENT_DIR/nbft-connect (see -d)"; exit 1
+golden_check_nvmeof_component() {
+    [ -f "$COMPONENT_DIR/nvmeof-connect" ] || {
+        echo "ERROR: missing $COMPONENT_DIR/nvmeof-connect (see -d)"; exit 1
     }
-    grep -q -- '--hostid' "$COMPONENT_DIR/nbft-connect" || {
-        echo "ERROR: nbft-connect lacks the hostid fix (doc 3.1); update the component"; exit 1
+    [ -f "$COMPONENT_DIR/nvmeof-runtime" ] || {
+        echo "ERROR: missing $COMPONENT_DIR/nvmeof-runtime (see -d)"; exit 1
+    }
+    grep -q -- '--hostid' "$COMPONENT_DIR/nvmeof-connect" || {
+        echo "ERROR: nvmeof-connect lacks the hostid fix (doc 3.1); update the component"; exit 1
     }
 }
 
@@ -156,7 +163,7 @@ golden_build_ktls_utils() {
     src=$(find "$work" -mindepth 1 -maxdepth 1 -type d -name 'ktls-utils-*' | head -n 1)
     [ -n "$src" ] || { echo "ERROR: ktls-utils source directory not found" >&2; rm -rf "$work"; exit 1; }
     (
-        cd "$src"
+        cd "$src" || exit 1
         ./autogen.sh
         ./configure --prefix=/usr --sysconfdir=/etc
         make -j"$(nproc)"
@@ -368,12 +375,12 @@ PYEOF
 # Debian/Ubuntu 原实现用单列 `lsblk -no PKNAME`；在 vda1→vda、dm→分区等
 # 常见链路上与本实现等价，且本实现对多级链路与树形输出更稳健，故统一。
 root_disk() {
-    local name=${1#/dev/} p i
+    local name=${1#/dev/} p
     [ -n "$name" ] || return 0
     p=$(lsblk -rno NAME,PKNAME 2>/dev/null | awk -v d="$name" '$1 == d { print $2; exit }')
     [ -n "$p" ] || return 0
     name=$p
-    for i in 1 2 3 4 5 6 7 8; do
+    for _ in 1 2 3 4 5 6 7 8; do
         p=$(lsblk -rno NAME,PKNAME 2>/dev/null | awk -v d="$name" '$1 == d { print $2; exit }')
         [ -n "$p" ] || break
         name=$p
@@ -656,7 +663,8 @@ EOF
 
 # 512 扇区 GPT → 4K 原生 GPT（设备版；与 diag/convert-gpt-4k.sh 同源，仅输入为块设备）
 convert_gpt_4k() {
-    local disk=$1 bak=/root/golden-image-gpt-512-$(date +%Y%m%d%H%M%S).bak size
+    local disk=$1 bak size
+    bak=/root/golden-image-gpt-512-$(date +%Y%m%d%H%M%S).bak
     size=$(blockdev --getsize64 "$disk")
     echo "    GPT 512 -> 4K conversion (disk $((size / 1024 / 1024)) MiB), backup at $bak"
     python3 - "$disk" "$size" "$bak" <<'PYEOF'
@@ -772,7 +780,7 @@ phase_f() {
     # 先收齐再判断：head 早退会让上游 grep 收到 SIGPIPE，在 pipefail 下
     # 把“有命中”误判成失败。
     local conn_hits
-    conn_hits=$(grep -rlnE 'nvme://|traddr|trsvcid|tls_psk|nbft-secret' /etc 2>/dev/null \
+    conn_hits=$(grep -rlnE 'nvme://|traddr|trsvcid|tls_psk|nvmeof-secret' /etc 2>/dev/null \
         | grep -vE '^/etc/(ssl|pki|crypto-policies)/' | head -5) || true
     if [ -n "$conn_hits" ]; then
         echo "$conn_hits"
@@ -788,7 +796,7 @@ phase_f() {
 
 ==> Customization complete. Acceptance checklist (one cold SAN boot after distribution):
   1. firmware: sanboot handshake (DH-HMAC-CHAP or TLS 1.3 PSK), then the SAN device registers
-  2. kernel: nbft-connect connects each NBCT entry (--dhchap-secret / --tls);
+  2. kernel: nvmeof-connect connects each NBCT entry (--dhchap-secret / --tls);
      the target dmesg shows "Created nvm controller ... , TLS." (once per stage)
   3. nvme0n1 partitions -> rootfs mounted -> login:
   4. no keep-alive errors, no emergency mode
@@ -797,25 +805,38 @@ phase_f() {
 EOF
 }
 
-# ------------------------------------------------------- dracut 95nbft -------
+# ------------------------------------------------------- dracut 95nvmeof -------
 # Shared runtime hook. Distribution differences are parameters, not forks:
 #   $2 = unit that owns initrd DHCP (NetworkManager.service / systemd-networkd.service)
-#   $3 = shell used to run nbft-connect (bash on RHEL/SUSE, dash on Fedora)
-golden_write_nbft_hook() {
-    local mod=$1 nm_unit=$2 nbft_sh=$3 net_mode=nm
+#   $3 = shell used to run nvmeof-connect (bash on RHEL/SUSE, dash on Fedora)
+golden_write_nvmeof_hook() {
+    local mod=$1 nm_unit=$2 nvmeof_sh=$3 net_mode=nm
     case "$nm_unit" in
     *networkd*) net_mode=networkd ;;
     esac
-    cat > "$mod/nbft.sh" <<EOF
+    cat > "$mod/nvmeof.sh" <<EOF
 #!/bin/bash
-# 95nbft runtime hook (pre-mount): NBFT/NBCT -> NVMe-oF sessions.
+# 95nvmeof runtime hook (pre-mount): NBFT/NBCT -> NVMe-oF sessions.
 # Networking is owned by ${nm_unit}; this hook waits for the address
 # family of the NBCT/NBFT target, configures that family only, starts
 # tlshd, applies NBFT static entries and connects the NBCT credentials.
-# nbft-connect runs under ${nbft_sh}; it is POSIX sh (dash/busybox ash/bash)
+# nvmeof-connect runs under ${nvmeof_sh}; it is POSIX sh (dash/busybox ash/bash)
 # and strips NBCT NUL padding explicitly.
 # Log messages go to /dev/kmsg so they reach the serial console.
-log() { echo "95nbft: \$*" > /dev/kmsg 2>/dev/null || echo "95nbft: \$*"; }
+log() { echo "95nvmeof: \$*" > /dev/kmsg 2>/dev/null || echo "95nvmeof: \$*"; }
+nvmeof_log() { log "\$*"; }
+nvmeof_warn() { log "WARNING: \$*"; }
+
+NVMEOF_CONNECT=/usr/libexec/nvmeof-connect
+NVMEOF_CONNECT_SHELL=${nvmeof_sh}
+NVMEOF_TLSHD_EXTRA_ARGS=-s
+NVMEOF_RUNTIME_MISSING=
+if [ -r /usr/libexec/nvmeof-runtime ]; then
+    . /usr/libexec/nvmeof-runtime
+else
+    NVMEOF_RUNTIME_MISSING=1
+fi
+nvmeof_wait_tick() { systemctl start ${nm_unit} >/dev/null 2>&1 || true; }
 
 BOOT_IFACE=
 NET_MODE=${net_mode}
@@ -832,7 +853,7 @@ configure_networkd() {
             '[Network]' \
             'DHCP=ipv6' \
             'KeepConfiguration=yes' \
-            'IPv6AcceptRA=yes' > "\$dir/09-nbft.network"
+            'IPv6AcceptRA=yes' > "\$dir/09-nvmeof.network"
     else
         printf '%s\n' \
             '[Match]' \
@@ -843,7 +864,7 @@ configure_networkd() {
             'KeepConfiguration=yes' \
             '' \
             '[DHCPv4]' \
-            'SendRelease=no' > "\$dir/09-nbft.network"
+            'SendRelease=no' > "\$dir/09-nvmeof.network"
     fi
 }
 
@@ -854,7 +875,7 @@ configure_nm() {
     mkdir -p "\$dir"
     printf '%s\n' \
         '[connection]' \
-        'id=kurrent-nbft' \
+        'id=kurrent-nvmeof' \
         'type=ethernet' \
         'autoconnect=true' \
         'autoconnect-priority=100' \
@@ -862,130 +883,27 @@ configure_nm() {
         '[ipv4]' \
         "method=\$method4" \
         '[ipv6]' \
-        "method=\$method6" > "\$dir/95nbft.nmconnection"
-    chmod 600 "\$dir/95nbft.nmconnection"
-}
-
-apply_static_nbft() {
-    local i=0 iface mac proto family vlan ipaddr prefix netmask gateway
-    while [ "\$i" -lt "\${NBFT_ENTRY_COUNT:-0}" ]; do
-        eval "iface=\\\$NBFT_IFACE_\${i}"
-        eval "mac=\\\$NBFT_MAC_\${i}"
-        eval "proto=\\\$NBFT_PROTO_\${i}"
-        eval "family=\\\$NBFT_FAMILY_\${i}"
-        eval "vlan=\\\$NBFT_VLAN_\${i}"
-        eval "ipaddr=\\\$NBFT_IP_\${i}"
-        eval "prefix=\\\$NBFT_PREFIX_\${i}"
-        eval "netmask=\\\$NBFT_NETMASK_\${i}"
-        eval "gateway=\\\$NBFT_GATEWAY_\${i}"
-        case "\$family" in
-        ipv6|ipv4) ;;
-        *)
-            case "\$ipaddr" in
-            *:*) family=ipv6 ;;
-            *) family=ipv4 ;;
-            esac
-            ;;
-        esac
-        if [ -n "\$vlan" ]; then
-            log "WARNING: VLAN \${iface}.\${vlan} unsupported, skipping"
-        elif [ -z "\$iface" ]; then
-            log "WARNING: no interface for MAC \${mac}, skipping"
-        elif [ "\$proto" = "static" ] && [ -n "\$ipaddr" ]; then
-            ip link set dev "\$iface" up
-            if [ "\$family" = "ipv6" ]; then
-                ip -6 addr replace "\$ipaddr/\${prefix:-128}" dev "\$iface" nodad 2>/dev/null || \\
-                    ip -6 addr add "\$ipaddr/\${prefix:-128}" dev "\$iface" nodad 2>/dev/null || \\
-                    log "WARNING: cannot configure \$ipaddr on \$iface"
-                [ -n "\$gateway" ] && [ "\$gateway" != "::" ] && \\
-                    [ "\$gateway" != "0.0.0.0" ] && \\
-                    ip -6 route replace default via "\$gateway" dev "\$iface" 2>/dev/null || true
-            else
-                ip addr replace "\$ipaddr/\$prefix" dev "\$iface" 2>/dev/null || \\
-                    ip addr add "\$ipaddr" netmask "\$netmask" dev "\$iface" 2>/dev/null || \\
-                    log "WARNING: cannot configure \$ipaddr on \$iface"
-                [ -n "\$gateway" ] && [ "\$gateway" != "0.0.0.0" ] && \\
-                    ip route replace default via "\$gateway" 2>/dev/null || true
-            fi
-        fi
-        i=\$((i + 1))
-    done
-}
-
-# Only a purely static NBFT configuration skips DHCP; NBCT-only boots have
-# no NBFT entries and still obtain an address.
-nbft_needs_dhcp() {
-    local i=0 proto found=0
-    [ "\${NBFT_ENTRY_COUNT:-0}" -gt 0 ] || return 0
-    while [ "\$i" -lt "\$NBFT_ENTRY_COUNT" ]; do
-        eval "proto=\\\$NBFT_PROTO_\${i}"
-        case "\$proto" in
-        dhcp|dhcp6) found=1 ;;
-        esac
-        i=\$((i + 1))
-    done
-    [ "\$found" = 1 ]
-}
-
-wait_net() {
-    local t=0 d dev
-    while [ "\$t" -lt 120 ]; do
-        for d in /sys/class/net/*; do
-            dev=\${d##*/}
-            [ "\$dev" = "lo" ] && continue
-            if [ "\$TARGET_FAMILY" = "ipv6" ]; then
-                if ip -6 addr show dev "\$dev" 2>/dev/null | \
-                   grep 'inet6 .*scope global' | grep -vq tentative; then
-                    BOOT_IFACE=\$dev
-                    return 0
-                fi
-            else
-                if ip -4 addr show dev "\$dev" 2>/dev/null | grep -q 'inet '; then
-                    BOOT_IFACE=\$dev
-                    return 0
-                fi
-            fi
-        done
-        # One late start of the DHCP owner (covers an abnormal dracut net stage).
-        if [ "\$t" -eq 20 ]; then
-            systemctl start ${nm_unit} >/dev/null 2>&1 || true
-        fi
-        sleep 1
-        t=\$((t + 1))
-    done
-    return 1
-}
-
-start_tlshd() {
-    local conf=/etc/tlshd.conf
-    [ -f "\$conf" ] || conf=/etc/tlshd/config
-    [ -x /usr/sbin/tlshd ] || { log "WARNING: tlshd missing, TLS will fail"; return 0; }
-    if [ -s /run/tlshd.pid ] && kill -0 "\$(cat /run/tlshd.pid)" 2>/dev/null; then
-        return 0
-    fi
-    /usr/sbin/tlshd -s -c "\$conf" >/dev/kmsg 2>&1 &
-    echo \$! > /run/tlshd.pid
-    sleep 1
-    kill -0 "\$(cat /run/tlshd.pid)" 2>/dev/null || \\
-        log "WARNING: tlshd exited (missing /etc/tlshd/config?), TLS will fail"
+        "method=\$method6" > "\$dir/95nvmeof.nmconnection"
+    chmod 600 "\$dir/95nvmeof.nmconnection"
 }
 
 main() {
-    local nbft_auto= x out rc TBL
-    [ -e /run/nbft-done ] && return 0
+    local nvmeof_auto= x out rc l TBL
+    [ -e /run/nvmeof-done ] && return 0
     for x in \$(cat /proc/cmdline); do
-        [ "\$x" = "nbft_auto" ] && nbft_auto=1
+        [ "\$x" = "nvmeof_auto" ] && nvmeof_auto=1
     done
-    [ -n "\$nbft_auto" ] || { log "nbft_auto not on cmdline, skipping"; : > /run/nbft-done; return 0; }
-    [ -x /usr/libexec/nbft-connect ] || { log "ERROR: nbft-connect missing"; return 0; }
+    [ -n "\$nvmeof_auto" ] || { log "nvmeof_auto not on cmdline, skipping"; : > /run/nvmeof-done; return 0; }
+    [ -n "\${NVMEOF_RUNTIME_MISSING:-}" ] && { log "ERROR: nvmeof-runtime missing"; return 1; }
+    [ -x /usr/libexec/nvmeof-connect ] || { log "ERROR: nvmeof-connect missing"; return 1; }
 
     TBL=/sys/firmware/acpi/tables
     if [ ! -e "\$TBL/NBFT" ] && ! ls "\$TBL"/NBCT* >/dev/null 2>&1; then
         log "no NBFT/NBCT table, skipping"
-        : > /run/nbft-done
+        : > /run/nvmeof-done
         return 0
     fi
-    if ! TARGET_FAMILY="\$(${nbft_sh} /usr/libexec/nbft-connect --target-adrfam 2>/dev/null)"; then
+    if ! TARGET_FAMILY="\$(nvmeof_run_connect --target-adrfam 2>/dev/null)"; then
         log "ERROR: cannot determine a single target address family (mixed IPv4/IPv6 targets unsupported)"
         return 1
     fi
@@ -998,9 +916,12 @@ main() {
     esac
     log "NBFT/NBCT present, target \$TARGET_FAMILY"
     udevadm settle
-    eval "\$(${nbft_sh} /usr/libexec/nbft-connect)" || log "WARNING: NBFT parse failed"
+    if ! nvmeof_load_nbft_entries; then
+        log "ERROR: NBFT parse failed"
+        return 1
+    fi
 
-    if nbft_needs_dhcp; then
+    if nvmeof_nbft_needs_dhcp; then
         if [ "\$NET_MODE" = "networkd" ]; then
             configure_networkd
             systemctl restart systemd-networkd.service >/dev/null 2>&1 || true
@@ -1013,21 +934,34 @@ main() {
     else
         log "static NBFT configuration; skip DHCP setup"
     fi
-    apply_static_nbft
-    wait_net || log "WARNING: no \$TARGET_FAMILY address after 120s, connecting anyway"
+    nvmeof_apply_static_nbft
+    if ! nvmeof_wait_net "\$TARGET_FAMILY"; then
+        log "ERROR: no \$TARGET_FAMILY address after 120s; refusing to connect"
+        if [ "\$TARGET_FAMILY" = "ipv6" ]; then
+            log "ip: \$(ip -6 -br addr 2>/dev/null | tr '\n' ';')"
+        else
+            log "ip: \$(ip -4 -br addr 2>/dev/null | tr '\n' ';')"
+        fi
+        return 1
+    fi
+    BOOT_IFACE="\$NVMEOF_READY_IFACE"
 
     modprobe -q nvme_tcp 2>/dev/null || modprobe -q nvme-tcp 2>/dev/null || \\
         log "WARNING: nvme_tcp module not found"
     modprobe -q tls 2>/dev/null || true
     modprobe -q nvme-keyring 2>/dev/null || modprobe -q nvme_keyring 2>/dev/null || true
-    start_tlshd
+    nvmeof_start_tlshd || log "WARNING: tlshd unavailable; TLS sessions will fail"
 
-    out=\$(${nbft_sh} /usr/libexec/nbft-connect --connect --verbose 2>&1)
-    rc=\$?
+    rc=0
+    out=\$(nvmeof_run_connect --connect --verbose 2>&1) || rc=\$?
     [ -n "\$out" ] && printf '%s\n' "\$out" | while IFS= read -r l; do
         [ -n "\$l" ] && log "\$l"
     done
-    log "nbft-connect --connect rc=\$rc"
+    log "nvmeof-connect --connect rc=\$rc"
+    if [ "\$rc" -ne 0 ]; then
+        log "ERROR: NVMe-oF connect failed"
+        return 1
+    fi
 
     # Root on LVM needs an explicit activation (dracut's settled stage may not run).
     if command -v lvm >/dev/null 2>&1; then
@@ -1039,13 +973,13 @@ main() {
 
     udevadm settle
     [ -n "\$BOOT_IFACE" ] && echo "\$BOOT_IFACE" > /run/initramfs/nvmeof.interface
-    : > /run/nbft-done
+    : > /run/nvmeof-done
     return 0
 }
 
 main
 EOF
-    chmod 0755 "$mod/nbft.sh"
+    chmod 0755 "$mod/nvmeof.sh"
 }
 
 # dracut module for the NetworkManager variants (AlmaLinux, openSUSE Leap).
@@ -1054,16 +988,17 @@ golden_write_dracut_module_nm() {
     mkdir -p "$mod"
     cat > "$mod/module-setup.sh" <<EOF
 #!/bin/bash
-# 95nbft - NBFT/NBCT consumer (golden image injection, not shipped by the distro).
+# 95nvmeof - NBFT/NBCT consumer (golden image injection, not shipped by the distro).
 # Unlike the native 95nvmf it reads DH-HMAC-CHAP credentials and TLS-PSK from
 # NBCT and connects them one by one (--dhchap-secret / --tls).
-check() { [ -x /usr/libexec/nbft-connect ] || return 1; return 0; }
+check() { [ -x /usr/libexec/nvmeof-connect ] || return 1; return 0; }
 depends() { echo "rootfs-block network network-manager"; }
 install() {
     # dd extracts the fixed-width NBCT fields; keyctl/tlshd are required for
-    # kernel-side TLS; ${NBFT_SHELL} runs nbft-connect (see hook header).
-    inst_multiple -o nvme jq ip udevadm modprobe grep awk sed cut tr dd head wc od stat keyctl tlshd ${NBFT_SHELL}
-    inst_simple /usr/libexec/nbft-connect
+    # kernel-side TLS; ${NVMEOF_SHELL} runs nvmeof-connect (see hook header).
+    inst_multiple -o nvme jq ip udevadm modprobe grep awk sed cut tr dd head wc od stat keyctl tlshd ${NVMEOF_SHELL}
+    inst_simple /usr/libexec/nvmeof-connect
+    inst_simple /usr/libexec/nvmeof-runtime
     inst_multiple -o /etc/tlshd.conf /etc/tlshd/config
     # GnuTLS @SYSTEM priority comes from crypto-policies; without it tlshd exits
     # with gnutls -50 (EINVAL) and kernel TLS fails.
@@ -1077,17 +1012,17 @@ install() {
     # nvme reports EIO ("TLS handshake complete, error -5").
     instmods gcm ccm chacha20poly1305 ghash_generic aesni_intel ghash_clmulni_intel
     # Two hook phases: initqueue/settled runs when root-wait stays, pre-mount
-    # runs when there is no queue; /run/nbft-done makes them idempotent.
-    inst_hook initqueue/settled 30 "\$moddir/nbft.sh"
-    inst_hook pre-mount 30 "\$moddir/nbft.sh"
+    # runs when there is no queue; /run/nvmeof-done makes them idempotent.
+    inst_hook initqueue/settled 30 "\$moddir/nvmeof.sh"
+    inst_hook pre-mount 30 "\$moddir/nvmeof.sh"
 }
 EOF
-    golden_write_nbft_hook "$mod" NetworkManager.service "$NBFT_SHELL"
+    golden_write_nvmeof_hook "$mod" NetworkManager.service "$NVMEOF_SHELL"
     chmod 0755 "$mod/module-setup.sh"
 }
 
 # Wired NIC candidates shared with the Arch mkinitcpio hook
-# (golden/archlinux/mkinitcpio-nbft/install/nbft). Wireless, USB, WWAN and CAN
+# (golden/archlinux/mkinitcpio-nvmeof/install/nvmeof). Wireless, USB, WWAN and CAN
 # adapters are not boot paths; GPU drivers stay out with early KMS disabled.
 GOLDEN_WIRED_NICS="virtio_net vmxnet3 hv_netvsc \
     e1000 e1000e igb igc ixgbe ixgbevf i40e iavf ice \
@@ -1124,7 +1059,7 @@ golden_verify_initramfs() {
     local img=$1 listing=$2 kver=$3 label=$4 pat n size
     [ -f "$img" ] || { echo "ERROR: $label: $img is missing"; exit 1; }
     [ -f "$listing" ] || { echo "ERROR: $label: initramfs listing $listing is missing"; exit 1; }
-    for pat in '(^|/)nbft-connect$' '(^|/)tlshd$' '(^|/)keyctl$' \
+    for pat in '(^|/)nvmeof-connect$' '(^|/)nvmeof-runtime$' '(^|/)tlshd$' '(^|/)keyctl$' \
         '(^|/)nvme$' '/nvme\.ko' '/nvme[-_]tcp\.ko' 'net/tls/tls' \
         '/virtio_net\.ko' '/ipv6\.ko' '/gcm\.ko' '/ccm\.ko' \
         '/chacha20poly1305\.ko' '/aesni[-_]intel\.ko' \
@@ -1156,12 +1091,12 @@ golden_verify_initramfs() {
 # repeated runs are idempotent.
 golden_initramfs_tools_wired() {
     local confdir=/etc/initramfs-tools/conf.d modfile=/etc/initramfs-tools/modules
-    local begin='# BEGIN kurrent nbft (managed)' end='# END kurrent nbft (managed)'
+    local begin='# BEGIN kurrent nvmeof (managed)' end='# END kurrent nvmeof (managed)'
     local img=/boot/initrd.img-$KVER list mods tmp
     mkdir -p "$confdir"
     printf '%s\n' \
         '# Written by the golden image setup: use the explicit module list only.' \
-        'MODULES=list' > "$confdir/90-kurrent-nbft"
+        'MODULES=list' > "$confdir/90-kurrent-nvmeof"
     mods=$(golden_available_wired_nics)
     mods="$mods
 $(golden_available_modules $GOLDEN_CORE_MODULES)"
@@ -1230,36 +1165,37 @@ golden_dracut_wired_drivers() {
 
 # Full B stage for the NetworkManager variants (shared package-independent part).
 phase_b_dracut_nm() {
-    log "[B] initramfs seed module (dracut 95nbft: NBCT credentials + kernel TLS)"
-    golden_check_nbft_component
-    install -m 0755 "$COMPONENT_DIR/nbft-connect" /usr/libexec/nbft-connect
+    log "[B] initramfs seed module (dracut 95nvmeof: NBCT credentials + kernel TLS)"
+    golden_check_nvmeof_component
+    install -m 0755 "$COMPONENT_DIR/nvmeof-connect" /usr/libexec/nvmeof-connect
+    install -m 0644 "$COMPONENT_DIR/nvmeof-runtime" /usr/libexec/nvmeof-runtime
     golden_install_tlshd_config
-    golden_write_dracut_module_nm /usr/lib/dracut/modules.d/95nbft
+    golden_write_dracut_module_nm /usr/lib/dracut/modules.d/95nvmeof
     # --no-hostonly keeps the image portable; --drivers replaces its full
     # driver set with the shared wired NIC and storage/crypto whitelist.
     # --omit nvmf：发行版原生 95nvmf 只做无凭据的 connect-all --nbft，
     # 与本模块的 NBCT 带凭据连接互斥，必须排除以免先发明文/无认证握手。
     # --omit drm plymouth：initrd 只用串口控制台，drm 会拉入 amdgpu 等 GPU
     # 驱动，plymouth 依赖 drm，必须一并排除以保持模块闭包一致。
-    local drivers img=$INITRD_SRC list nbft_count nm_count tls_count
+    local drivers img=$INITRD_SRC list nvmeof_count nm_count tls_count
     drivers=$(golden_dracut_wired_drivers)
     [ -n "$drivers" ] || { echo "ERROR: no wired dracut drivers available"; exit 1; }
     golden_dracut_wired_network_module "$drivers"
     dracut --force --no-hostonly --drivers "$drivers" \
-        --add "nbft network network-manager" --omit "nvmf drm plymouth" --kver "$KVER"
+        --add "nvmeof network network-manager" --omit "nvmf drm plymouth" --kver "$KVER"
     list=$(mktemp "${TMPDIR:-/tmp}/golden-initrd.XXXXXX")
     lsinitrd "$img" > "$list" 2>/dev/null || {
         rm -f "$list"
         echo "ERROR: lsinitrd failed for $img"
         exit 1
     }
-    nbft_count=$(grep -c 'nbft' "$list" || true)
+    nvmeof_count=$(grep -c 'nvmeof' "$list" || true)
     nm_count=$(grep -c 'NetworkManager' "$list" || true)
     tls_count=$(grep -c 'tlshd' "$list" || true)
-    [ "$nbft_count" -gt 0 ] || { echo "ERROR: $img has no nbft component"; exit 1; }
+    [ "$nvmeof_count" -gt 0 ] || { echo "ERROR: $img has no nvmeof component"; exit 1; }
     [ "$nm_count" -gt 0 ] || { echo "ERROR: $img has no NetworkManager (initrd DHCP owner)"; exit 1; }
     [ "$tls_count" -gt 0 ] || { echo "ERROR: $img has no tlshd (required for kernel TLS)"; exit 1; }
     golden_verify_initramfs "$img" "$list" "$KVER" "dracut"
     rm -f "$list"
-    echo "    $img contains nbft ($nbft_count), NetworkManager ($nm_count), tlshd ($tls_count)"
+    echo "    $img contains nvmeof ($nvmeof_count), NetworkManager ($nm_count), tlshd ($tls_count)"
 }

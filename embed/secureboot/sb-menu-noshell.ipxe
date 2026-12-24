@@ -28,13 +28,13 @@ isset ${data-plane-adrfam} || set data-plane-adrfam ipv4
 isset ${storager-uri-host} || set storager-uri-host ${storager-ip}
 # IPv4 uses the storage target as gateway; IPv6 uses RA/DHCPv6 routes.
 iseq ${data-plane-adrfam} ipv6 || set netX/gateway ${storager-ip}
-isset ${nbft-tls-port} || goto failed
-isset ${nbft-tls-psk} || goto failed
+isset ${nvmeof-tls-port} || goto failed
+isset ${nvmeof-tls-psk} || goto failed
 isset ${disk-nqn} || goto failed
 set nvme-sep ?
-set root-path nvme://${storager-uri-host}:${nbft-tls-port}/${disk-nqn}
-isset ${nbft-secret} && set root-path ${root-path}?secret=${nbft-secret} && set nvme-sep & ||
-set root-path ${root-path}${nvme-sep}tls_psk=${nbft-tls-psk}&tls_trsvcid=${nbft-tls-port}
+set root-path nvme://${storager-uri-host}:${nvmeof-tls-port}/${disk-nqn}
+isset ${nvmeof-secret} && set root-path ${root-path}?secret=${nvmeof-secret} && set nvme-sep & ||
+set root-path ${root-path}${nvme-sep}tls_psk=${nvmeof-tls-psk}&tls_trsvcid=${nvmeof-tls-port}
 set keep-san 1
 sanboot ${root-path} || goto failed
 goto start

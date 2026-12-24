@@ -193,7 +193,7 @@ phase_d_out=$(
         set -euo pipefail
         log() { :; }
         golden_update_bls_if_present() { :; }
-        PATH="$TMP/binD:$PATH" GRUB_ARGS="net.ifnames=0 ip=dhcp nbft_auto console=ttyS0,115200"             GRUB_DEFAULT_ONLY=1 GRUB_DROP_WORDS="quiet rhgb" CONSOLE=console=ttyS0,115200             PHASE_E_LVM_PARAM=0 GRUB_REGEN=update-grub
+        PATH="$TMP/binD:$PATH" GRUB_ARGS="net.ifnames=0 ip=dhcp nvmeof_auto console=ttyS0,115200"             GRUB_DEFAULT_ONLY=1 GRUB_DROP_WORDS="quiet rhgb" CONSOLE=console=ttyS0,115200             PHASE_E_LVM_PARAM=0 GRUB_REGEN=update-grub
         # shellcheck source=/dev/null
         . "$TMP/phase_d.sh"
         phase_d
@@ -204,7 +204,7 @@ if [ "$phase_d_rc" -eq 0 ] &&
     grep -Fq 'net.ifnames=0' "$TMP/etcD/default/grub" &&
     grep -Fq 'net.ifnames=0' "$TMP/etcD/default/grub.d/50-cloudimg-settings.cfg" &&
     grep -Fq 'ip=dhcp' "$TMP/etcD/default/grub.d/50-cloudimg-settings.cfg" &&
-    grep -Fq 'nbft_auto' "$TMP/etcD/default/grub.d/50-cloudimg-settings.cfg" &&
+    grep -Fq 'nvmeof_auto' "$TMP/etcD/default/grub.d/50-cloudimg-settings.cfg" &&
     grep -Fq 'console=ttyS0,115200' "$TMP/etcD/default/grub.d/50-cloudimg-settings.cfg" &&
     ! grep -Fq 'quiet' "$TMP/etcD/default/grub" &&
     ! grep -Fq 'quiet' "$TMP/etcD/default/grub.d/50-cloudimg-settings.cfg"; then
@@ -332,51 +332,20 @@ else
     bad "the previous pipeline form unexpectedly passes; check the fixture"
 fi
 
-# [6] dracut --omit "drm" needs its dependent module plymouth in the omit list
-# too; otherwise dracut fails module-closure resolution when plymouth is
-# installed (Fedora 44 installs it).
-for dracut_script in \
-    "$ROOT/golden/fedora44/golden-image-setup-fedora44.sh" \
-    "$ROOT/golden/shared/golden-common.sh"; do
-    dracut_args=$(sed -n '/dracut --force --no-hostonly/,/--kver/p' "$dracut_script" | tr '\n' ' ')
-    case "$dracut_args" in
-    *'--omit "nvmf drm plymouth"'*) pass "dracut invocation omits drm with dependent plymouth ($(basename "$dracut_script"))" ;;
-    *) bad "dracut invocation omits drm without plymouth ($(basename "$dracut_script"))" ;;
-    esac
-done
-
-# [7] The generated dracut 95nbft hook must select the address family of the
+# [6] The generated dracut 95nvmeof hook must select the address family of the
 # NBCT/NBFT target instead of waiting for IPv4 only: systemd-networkd writes a
-# family-specific 09-nbft.network, NetworkManager writes a keyfile for IPv6 and
+# family-specific 09-nvmeof.network, NetworkManager writes a keyfile for IPv6 and
 # starts its existing IPv4 path, and static NBFT entries are applied before the
 # wait (IPv6 by prefix length, IPv4 by netmask).
 dracut_entries_empty=$TMP/dracut-entries-empty
-printf 'NBFT_ENTRY_COUNT=0\n' > "$dracut_entries_empty"
+: > "$dracut_entries_empty"
 dracut_entries_v6static=$TMP/dracut-entries-v6static
 cat > "$dracut_entries_v6static" <<'EOF'
-NBFT_ENTRY_COUNT=1
-NBFT_IFACE_0='eth0'
-NBFT_MAC_0='52:54:00:aa:bb:01'
-NBFT_PROTO_0='static'
-NBFT_FAMILY_0='ipv6'
-NBFT_VLAN_0=''
-NBFT_IP_0='2001:db8::20'
-NBFT_PREFIX_0='64'
-NBFT_NETMASK_0=''
-NBFT_GATEWAY_0='2001:db8::1'
+eth0|52:54:00:aa:bb:01|static|ipv6||2001:db8::20|64||2001:db8::1||
 EOF
 dracut_entries_v4static=$TMP/dracut-entries-v4static
 cat > "$dracut_entries_v4static" <<'EOF'
-NBFT_ENTRY_COUNT=1
-NBFT_IFACE_0='eth0'
-NBFT_MAC_0='52:54:00:aa:bb:01'
-NBFT_PROTO_0='static'
-NBFT_FAMILY_0='ipv4'
-NBFT_VLAN_0=''
-NBFT_IP_0='192.0.2.20'
-NBFT_PREFIX_0='24'
-NBFT_NETMASK_0='255.255.255.0'
-NBFT_GATEWAY_0='192.0.2.1'
+eth0|52:54:00:aa:bb:01|static|ipv4||192.0.2.20|24|255.255.255.0|192.0.2.1||
 EOF
 
 setup_dracut_case() { # dir nm_unit family have4 have6 entries_file
@@ -384,7 +353,7 @@ setup_dracut_case() { # dir nm_unit family have4 have6 entries_file
     rm -rf "$d"
     mkdir -p "$d/bin" "$d/usr/libexec" "$d/usr/sbin" "$d/run/initramfs" \
         "$d/sys/net/eth0" "$d/tables" "$d/etc/tlshd" "$d/proc" "$d/mod"
-    printf 'quiet nbft_auto\n' > "$d/cmdline"
+    printf 'quiet nvmeof_auto\n' > "$d/cmdline"
     : > "$d/tables/NBFT"
     cp "$entries" "$d/entries"
     cat > "$d/bin/ip" <<EOF
@@ -415,16 +384,16 @@ EOF
     cp "$d/bin/udevadm" "$d/bin/modprobe"
     printf '#!/bin/sh\nexit 1\n' > "$d/bin/lvm"
     if [ "$family" = mixed ]; then
-        cat > "$d/usr/libexec/nbft-connect" <<EOF
+        cat > "$d/usr/libexec/nvmeof-connect" <<EOF
 #!/bin/sh
 case "\$1" in
---target-adrfam) echo 'nbft-connect: ERROR: mixed targets' >&2; exit 2 ;;
+--target-adrfam) echo 'nvmeof-connect: ERROR: mixed targets' >&2; exit 2 ;;
 --connect) echo 'connect stub'; exit 0 ;;
 *) cat '$d/entries' ;;
 esac
 EOF
     else
-        cat > "$d/usr/libexec/nbft-connect" <<EOF
+        cat > "$d/usr/libexec/nvmeof-connect" <<EOF
 #!/bin/sh
 case "\$1" in
 --target-adrfam) echo '$family' ;;
@@ -434,12 +403,18 @@ esac
 EOF
     fi
     chmod 755 "$d/bin/ip" "$d/bin/systemctl" "$d/bin/udevadm" \
-        "$d/bin/modprobe" "$d/bin/lvm" "$d/usr/libexec/nbft-connect"
+        "$d/bin/modprobe" "$d/bin/lvm" "$d/usr/libexec/nvmeof-connect"
     (
         # shellcheck source=golden/shared/golden-common.sh
         . "$ROOT/golden/shared/golden-common.sh"
-        golden_write_nbft_hook "$d/mod" "$nm" dash
+        golden_write_nvmeof_hook "$d/mod" "$nm" dash
     )
+    sed -e "s|/run/|$d/run/|g" \
+        -e "s|/etc/tlshd|$d/etc/tlshd|g" \
+        -e "s|/dev/kmsg|$d/kmsg|g" \
+        -e "s|/sys/class/net|$d/sys/net|g" \
+        -e "s|/usr/sbin/tlshd|$d/usr/sbin/tlshd|g" \
+        "$ROOT/initramfs-nvmeof/nvmeof-runtime" > "$d/nvmeof-runtime"
     sed -e "s|/run/|$d/run/|g" \
         -e "s|/etc/NetworkManager|$d/etc/NetworkManager|g" \
         -e "s|/etc/tlshd|$d/etc/tlshd|g" \
@@ -448,13 +423,14 @@ EOF
         -e "s|/proc/cmdline|$d/cmdline|g" \
         -e "s|/sys/firmware/acpi/tables|$d/tables|g" \
         -e "s|/sys/class/net|$d/sys/net|g" \
-        -e "s|/usr/libexec/nbft-connect|$d/usr/libexec/nbft-connect|g" \
+        -e "s|/usr/libexec/nvmeof-connect|$d/usr/libexec/nvmeof-connect|g" \
+        -e "s|/usr/libexec/nvmeof-runtime|$d/nvmeof-runtime|g" \
         -e "s|/usr/sbin/tlshd|$d/usr/sbin/tlshd|g" \
-        "$d/mod/nbft.sh" > "$d/nbft.sh"
+        "$d/mod/nvmeof.sh" > "$d/nvmeof.sh"
 }
 run_dracut_case() {
     local d=$1
-    PATH="$d/bin:/usr/bin:/bin" bash -c 'sleep() { :; }; . "$1"' _ "$d/nbft.sh" \
+    PATH="$d/bin:/usr/bin:/bin" bash -c 'sleep() { :; }; . "$1"' _ "$d/nvmeof.sh" \
         > "$d/hook.log" 2>&1
 }
 
@@ -465,7 +441,7 @@ assert_rc=0
 (
     set -euo pipefail
     d=$TMP/dracut-net-v6
-    net="$d/run/systemd/network/09-nbft.network"
+    net="$d/run/systemd/network/09-nvmeof.network"
     [ -f "$net" ]
     grep -Fxq 'DHCP=ipv6' "$net"
     grep -Fxq 'IPv6AcceptRA=yes' "$net"
@@ -474,7 +450,7 @@ assert_rc=0
     grep -Fq -- '-6 addr show dev eth0' "$d/ip.log"
     ! grep -Fq -- '-4 addr show' "$d/ip.log"
     grep -Fq 'target ipv6' "$d/kmsg"
-    [ -e "$d/run/nbft-done" ]
+    [ -e "$d/run/nvmeof-done" ]
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
 if [ "$assert_rc" -eq 0 ]; then
@@ -493,7 +469,7 @@ assert_rc=0
 (
     set -euo pipefail
     d=$TMP/dracut-net-v4
-    net="$d/run/systemd/network/09-nbft.network"
+    net="$d/run/systemd/network/09-nvmeof.network"
     [ -f "$net" ]
     grep -Fxq 'DHCP=ipv4' "$net"
     grep -Fxq 'SendRelease=no' "$net"
@@ -502,7 +478,7 @@ assert_rc=0
     grep -Fq -- '-4 addr show dev eth0' "$d/ip.log"
     ! grep -Fq -- '-6 addr show' "$d/ip.log"
     grep -Fq 'target ipv4' "$d/kmsg"
-    [ -e "$d/run/nbft-done" ]
+    [ -e "$d/run/nvmeof-done" ]
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
 if [ "$assert_rc" -eq 0 ]; then
@@ -521,7 +497,7 @@ assert_rc=0
 (
     set -euo pipefail
     d=$TMP/dracut-nm-v6
-    key="$d/etc/NetworkManager/system-connections/95nbft.nmconnection"
+    key="$d/etc/NetworkManager/system-connections/95nvmeof.nmconnection"
     [ -f "$key" ]
     grep -A1 -Fx '[ipv4]' "$key" | grep -Fxq 'method=disabled'
     grep -A1 -Fx '[ipv6]' "$key" | grep -Fxq 'method=auto'
@@ -530,7 +506,7 @@ assert_rc=0
     grep -Fq -- '-6 addr show dev eth0' "$d/ip.log"
     ! grep -Fq -- '-4 addr show' "$d/ip.log"
     grep -Fq 'target ipv6' "$d/kmsg"
-    [ -e "$d/run/nbft-done" ]
+    [ -e "$d/run/nvmeof-done" ]
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
 if [ "$assert_rc" -eq 0 ]; then
@@ -549,13 +525,13 @@ assert_rc=0
 (
     set -euo pipefail
     d=$TMP/dracut-nm-v4
-    [ ! -e "$d/etc/NetworkManager/system-connections/95nbft.nmconnection" ]
+    [ ! -e "$d/etc/NetworkManager/system-connections/95nvmeof.nmconnection" ]
     grep -Fq 'start NetworkManager.service' "$d/systemctl.log"
     ! grep -Fq 'restart NetworkManager.service' "$d/systemctl.log"
     grep -Fq -- '-4 addr show dev eth0' "$d/ip.log"
     ! grep -Fq -- '-6 addr show' "$d/ip.log"
     grep -Fq 'target ipv4' "$d/kmsg"
-    [ -e "$d/run/nbft-done" ]
+    [ -e "$d/run/nvmeof-done" ]
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
 if [ "$assert_rc" -eq 0 ]; then
@@ -579,12 +555,12 @@ assert_rc=0
     grep -Fq -- '-6 route replace default via 2001:db8::1 dev eth0' "$d/ip.log"
     ! grep -Fq 'netmask' "$d/ip.log"
     ! grep -Fq -- ' -4 ' "$d/ip.log"
-    [ ! -e "$d/run/systemd/network/09-nbft.network" ]
+    [ ! -e "$d/run/systemd/network/09-nvmeof.network" ]
     [ ! -e "$d/systemctl.log" ]
     grep -Fq 'static NBFT configuration; skip DHCP setup' "$d/kmsg"
     ! grep -Fq 'no ipv6 address after 120s' "$d/kmsg"
     [ "$(cat "$d/run/initramfs/nvmeof.interface")" = eth0 ]
-    [ -e "$d/run/nbft-done" ]
+    [ -e "$d/run/nvmeof-done" ]
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
 if [ "$assert_rc" -eq 0 ]; then
@@ -608,10 +584,10 @@ assert_rc=0
     grep -Fq -- 'addr replace 192.0.2.20/24 dev eth0' "$d/ip.log"
     grep -Fq -- 'route replace default via 192.0.2.1' "$d/ip.log"
     ! grep -Fq -- ' -6 ' "$d/ip.log"
-    [ ! -e "$d/run/systemd/network/09-nbft.network" ]
+    [ ! -e "$d/run/systemd/network/09-nvmeof.network" ]
     grep -Fq 'static NBFT configuration; skip DHCP setup' "$d/kmsg"
     [ "$(cat "$d/run/initramfs/nvmeof.interface")" = eth0 ]
-    [ -e "$d/run/nbft-done" ]
+    [ -e "$d/run/nvmeof-done" ]
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
 if [ "$assert_rc" -eq 0 ]; then
@@ -636,18 +612,21 @@ fi
 exit 0
 EOF
 chmod 755 "$TMP/dracut-tentative-v6/bin/ip"
-run_dracut_case "$TMP/dracut-tentative-v6"
+rc=0
+run_dracut_case "$TMP/dracut-tentative-v6" || rc=$?
 assert_rc=0
 (
     set -euo pipefail
     d=$TMP/dracut-tentative-v6
-    grep -Fq 'no ipv6 address after 120s' "$d/kmsg"
+    [ "$rc" -ne 0 ]
+    grep -Fq 'ERROR: no ipv6 address after 120s; refusing to connect' "$d/kmsg"
     [ ! -e "$d/run/initramfs/nvmeof.interface" ]
-    [ -e "$d/run/nbft-done" ]
+    [ ! -e "$d/run/nvmeof-done" ]
+    ! grep -Fq 'connect-all' "$d/hook.log"
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
 if [ "$assert_rc" -eq 0 ]; then
-    pass "dracut wait_net ignores tentative IPv6 addresses"
+    pass "dracut wait_net ignores tentative IPv6 addresses and fails closed"
 else
     bad "dracut wait_net accepts a tentative IPv6 address"
     cat "$TMP/assert.log" >&2 2>/dev/null || true
@@ -666,9 +645,9 @@ assert_rc=0
     set -euo pipefail
     d=$TMP/dracut-mixed
     [ "$rc" -ne 0 ]
-    [ ! -e "$d/run/systemd/network/09-nbft.network" ]
+    [ ! -e "$d/run/systemd/network/09-nvmeof.network" ]
     [ ! -e "$d/systemctl.log" ]
-    [ ! -e "$d/run/nbft-done" ]
+    [ ! -e "$d/run/nvmeof-done" ]
     grep -Fq 'ERROR: cannot determine a single target address family' "$d/kmsg"
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
@@ -681,49 +660,28 @@ else
     cat "$TMP/dracut-mixed/kmsg" >&2 2>/dev/null || true
 fi
 
-# [8] initramfs-tools local-top must select only the target address family:
+# [7] initramfs-tools local-top must select only the target address family:
 # it overrides the generic ip=/ip6= cmdline so a single-stack boot does not
 # wait for the other family, writes net6-<iface>.conf with a prefix length for
 # static IPv6, and keeps the PROTO='none' IPv4 net record.
 localtop_entries_empty=$TMP/localtop-entries-empty
-printf 'NBFT_ENTRY_COUNT=0\n' > "$localtop_entries_empty"
+: > "$localtop_entries_empty"
 localtop_entries_v6static=$TMP/localtop-entries-v6static
 cat > "$localtop_entries_v6static" <<'EOF'
-NBFT_ENTRY_COUNT=1
-NBFT_IFACE_0='eth0'
-NBFT_MAC_0='52:54:00:aa:bb:01'
-NBFT_PROTO_0='static'
-NBFT_FAMILY_0='ipv6'
-NBFT_VLAN_0=''
-NBFT_IP_0='2001:db8::20'
-NBFT_PREFIX_0='64'
-NBFT_NETMASK_0=''
-NBFT_GATEWAY_0='2001:db8::1'
-NBFT_DNS0_0='2001:db8::53'
-NBFT_DNS1_0='2001:db8::54'
+eth0|52:54:00:aa:bb:01|static|ipv6||2001:db8::20|64||2001:db8::1|2001:db8::53|2001:db8::54
 EOF
 localtop_entries_v4static=$TMP/localtop-entries-v4static
 cat > "$localtop_entries_v4static" <<'EOF'
-NBFT_ENTRY_COUNT=1
-NBFT_IFACE_0='eth0'
-NBFT_MAC_0='52:54:00:aa:bb:01'
-NBFT_PROTO_0='static'
-NBFT_FAMILY_0='ipv4'
-NBFT_VLAN_0=''
-NBFT_IP_0='192.0.2.20'
-NBFT_PREFIX_0='24'
-NBFT_NETMASK_0='255.255.255.0'
-NBFT_GATEWAY_0='192.0.2.1'
-NBFT_DNS0_0='192.0.2.53'
-NBFT_DNS1_0='192.0.2.54'
+eth0|52:54:00:aa:bb:01|static|ipv4||192.0.2.20|24|255.255.255.0|192.0.2.1|192.0.2.53|192.0.2.54
 EOF
 
 setup_localtop_case() { # dir family entries_file
     local d=$1 family=$2 entries=$3
     rm -rf "$d"
     mkdir -p "$d/bin" "$d/scripts" "$d/conf" "$d/usr/local/sbin" \
-        "$d/run/initramfs" "$d/tables"
-    printf 'quiet nbft_auto\n' > "$d/cmdline"
+        "$d/usr/sbin" "$d/run/initramfs" "$d/tables" \
+        "$d/sys-class-net/lo" "$d/sys-class-net/eth0"
+    printf 'quiet nvmeof_auto\n' > "$d/cmdline"
     : > "$d/tables/NBFT"
     : > "$d/conf/initramfs.conf"
     cp "$entries" "$d/entries"
@@ -747,16 +705,16 @@ configure_networking() {
 }
 EOF
     if [ "$family" = mixed ]; then
-        cat > "$d/usr/local/sbin/nbft-connect" <<EOF
+        cat > "$d/usr/local/sbin/nvmeof-connect" <<EOF
 #!/bin/sh
 case "\$1" in
---target-adrfam) echo 'nbft-connect: ERROR: mixed targets' >&2; exit 2 ;;
+--target-adrfam) echo 'nvmeof-connect: ERROR: mixed targets' >&2; exit 2 ;;
 --connect) exit 0 ;;
 *) cat '$d/entries' ;;
 esac
 EOF
     else
-        cat > "$d/usr/local/sbin/nbft-connect" <<EOF
+        cat > "$d/usr/local/sbin/nvmeof-connect" <<EOF
 #!/bin/sh
 case "\$1" in
 --target-adrfam) echo '$family' ;;
@@ -768,21 +726,43 @@ EOF
     cat > "$d/bin/ip" <<EOF
 #!/bin/sh
 echo "\$*" >> "$d/ip.log"
+case "\$*" in
+*"addr show dev"*)
+    if [ -f "$d/have_v6" ]; then
+        echo "    inet6 2001:db8::50/64 scope global dynamic"
+    fi
+    ;;
+esac
+exit 0
+EOF
+    cat > "$d/usr/sbin/dhcpcd" <<EOF
+#!/bin/sh
+echo "\$*" >> "$d/dhcpcd.log"
+: > "$d/have_v6"
 exit 0
 EOF
     printf '#!/bin/sh\nexit 0\n' > "$d/bin/modprobe"
     cp "$d/bin/modprobe" "$d/bin/udevadm"
-    chmod 755 "$d/usr/local/sbin/nbft-connect" "$d/bin/ip" \
-        "$d/bin/modprobe" "$d/bin/udevadm"
+    chmod 755 "$d/usr/local/sbin/nvmeof-connect" "$d/bin/ip" \
+        "$d/usr/sbin/dhcpcd" "$d/bin/modprobe" "$d/bin/udevadm"
+    sed -e "s|/run/|$d/run/|g" \
+        -e "s|/etc/tlshd|$d/etc/tlshd|g" \
+        -e "s|/dev/kmsg|$d/kmsg|g" \
+        -e "s|/sys/class/net|$d/sys-class-net|g" \
+        -e "s|/usr/sbin/tlshd|$d/no-tlshd|g" \
+        "$ROOT/initramfs-nvmeof/nvmeof-runtime" > "$d/nvmeof-runtime"
     sed -e "s|/scripts/functions|$d/scripts/functions|g" \
         -e "s|/conf/initramfs.conf|$d/conf/initramfs.conf|g" \
         -e "s|/conf/param.conf|$d/conf/param.conf|g" \
-        -e "s|/usr/local/sbin/nbft-connect|$d/usr/local/sbin/nbft-connect|g" \
+        -e "s|/usr/local/sbin/nvmeof-connect|$d/usr/local/sbin/nvmeof-connect|g" \
+        -e "s|/usr/libexec/nvmeof-runtime|$d/nvmeof-runtime|g" \
         -e "s|/usr/sbin/tlshd|$d/no-tlshd|g" \
+        -e "s|/usr/sbin/dhcpcd|$d/usr/sbin/dhcpcd|g" \
         -e "s|/proc/cmdline|$d/cmdline|g" \
         -e "s|/sys/firmware/acpi/tables|$d/tables|g" \
+        -e "s|/sys/class/net|$d/sys-class-net|g" \
         -e "s|/run/|$d/run/|g" \
-        "$ROOT/initramfs-nbft/initramfs/scripts/local-top/nbft" > "$d/localtop"
+        "$ROOT/initramfs-nvmeof/initramfs/scripts/local-top/nvmeof" > "$d/localtop"
 }
 run_localtop() {
     local d=$1
@@ -796,22 +776,23 @@ assert_rc=0
 (
     set -euo pipefail
     d=$TMP/lt-nbct-v6
-    grep -Fxq 'IP=off' "$d/configure.env"
-    grep -Fxq 'IP6=dhcp' "$d/configure.env"
-    [ -f "$d/configure.called" ]
+    [ ! -e "$d/configure.called" ]
+    grep -Fxq -- '-6 -1 -t 30 eth0' "$d/dhcpcd.log"
     [ ! -e "$d/run/net6-eth0.conf" ]
     [ ! -e "$d/run/net-eth0.conf" ]
     grep -Fxq 'export IP=off' "$d/conf/param.conf"
     grep -Fxq 'export IP6=off' "$d/conf/param.conf"
+    grep -Fxq "export DEVICE6='eth0'" "$d/conf/param.conf"
+    [ "$(cat "$d/run/initramfs/nvmeof.interface")" = eth0 ]
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
 if [ "$assert_rc" -eq 0 ]; then
-    pass "initramfs local-top IPv6 NBCT disables IPv4 and enables IP6 DHCP"
+    pass "initramfs local-top IPv6 NBCT uses dhcpcd and skips IPv4 configure_networking"
 else
     bad "initramfs local-top IPv6 NBCT still waits on IPv4"
     cat "$TMP/assert.log" >&2 2>/dev/null || true
     cat "$TMP/lt-nbct-v6/run.log" >&2
-    cat "$TMP/lt-nbct-v6/configure.env" >&2 2>/dev/null || true
+    cat "$TMP/lt-nbct-v6/dhcpcd.log" >&2 2>/dev/null || true
 fi
 
 setup_localtop_case "$TMP/lt-nbct-v4" ipv4 "$localtop_entries_empty"
@@ -842,9 +823,8 @@ assert_rc=0
 (
     set -euo pipefail
     d=$TMP/lt-static-v6
-    grep -Fxq 'IP=off' "$d/configure.env"
-    grep -Fxq 'IP6=off' "$d/configure.env"
-    grep -Fxq 'DEVICE6=eth0' "$d/configure.env"
+    [ ! -e "$d/configure.called" ]
+    [ ! -e "$d/dhcpcd.log" ]
     net6="$d/run/net6-eth0.conf"
     [ -f "$net6" ]
     grep -Fxq "DEVICE6='eth0'" "$net6"
@@ -854,8 +834,8 @@ assert_rc=0
     grep -Fxq "IPV6GATEWAY='2001:db8::1'" "$net6"
     [ ! -e "$d/run/net-eth0.conf" ]
     grep -Fq -- 'link set dev eth0 up' "$d/ip.log"
-    grep -Fq -- '-6 addr add 2001:db8::20/64 dev eth0 nodad' "$d/ip.log"
-    grep -Fq -- '-6 route add default via 2001:db8::1 dev eth0' "$d/ip.log"
+    grep -Fq -- '-6 addr replace 2001:db8::20/64 dev eth0 nodad' "$d/ip.log"
+    grep -Fq -- '-6 route replace default via 2001:db8::1 dev eth0' "$d/ip.log"
     ! grep -Fq 'netmask' "$d/ip.log"
     [ "$(cat "$d/run/initramfs/nvmeof.interface")" = eth0 ]
     grep -Fxq 'export IP=off' "$d/conf/param.conf"
@@ -890,8 +870,8 @@ assert_rc=0
     grep -Fxq "IPV4GATEWAY='192.0.2.1'" "$net"
     [ ! -e "$d/run/net6-eth0.conf" ]
     grep -Fq -- 'link set dev eth0 up' "$d/ip.log"
-    grep -Fq -- 'addr add 192.0.2.20/24 dev eth0' "$d/ip.log"
-    grep -Fq -- 'route add default via 192.0.2.1' "$d/ip.log"
+    grep -Fq -- 'addr replace 192.0.2.20/24 dev eth0' "$d/ip.log"
+    grep -Fq -- 'route replace default via 192.0.2.1' "$d/ip.log"
     ! grep -Fq -- ' -6 ' "$d/ip.log"
     [ "$(cat "$d/run/initramfs/nvmeof.interface")" = eth0 ]
     grep -Fxq 'export IP=off' "$d/conf/param.conf"
@@ -913,18 +893,7 @@ fi
 # invalid net6 record; the prefix defaults to /128 and the route is omitted.
 localtop_entries_v6zero=$TMP/localtop-entries-v6zero
 cat > "$localtop_entries_v6zero" <<'EOF'
-NBFT_ENTRY_COUNT=1
-NBFT_IFACE_0='eth0'
-NBFT_MAC_0='52:54:00:aa:bb:01'
-NBFT_PROTO_0='static'
-NBFT_FAMILY_0='ipv6'
-NBFT_VLAN_0=''
-NBFT_IP_0='2001:db8::21'
-NBFT_PREFIX_0=''
-NBFT_NETMASK_0=''
-NBFT_GATEWAY_0='::'
-NBFT_DNS0_0='::'
-NBFT_DNS1_0='::'
+eth0|52:54:00:aa:bb:01|static|ipv6||2001:db8::21|||||
 EOF
 setup_localtop_case "$TMP/lt-static-v6zero" ipv6 "$localtop_entries_v6zero"
 run_localtop "$TMP/lt-static-v6zero"
@@ -939,8 +908,8 @@ assert_rc=0
     grep -Fxq "IPV6GATEWAY=''" "$net6"
     grep -Fxq "IPV6DNS0=''" "$net6"
     grep -Fxq "IPV6DNS1=''" "$net6"
-    grep -Fq -- '-6 addr add 2001:db8::21/128 dev eth0 nodad' "$d/ip.log"
-    ! grep -Fq -- '-6 route add default' "$d/ip.log"
+    grep -Fq -- '-6 addr replace 2001:db8::21/128 dev eth0 nodad' "$d/ip.log"
+    ! grep -Fq -- '-6 route replace default' "$d/ip.log"
     [ "$(cat "$d/run/initramfs/nvmeof.interface")" = eth0 ]
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
@@ -976,8 +945,188 @@ else
     cat "$TMP/lt-mixed/run.log" >&2
 fi
 
+# Hook failure semantics: missing components, parse failures and connect
+# failures must fail closed without marking /run/nvmeof-done or recording a
+# boot interface.
+
+setup_dracut_case "$TMP/dracut-connect-fail" systemd-networkd.service ipv4 1 0 \
+    "$dracut_entries_empty"
+d=$TMP/dracut-connect-fail
+cat > "$d/usr/libexec/nvmeof-connect" <<EOF
+#!/bin/sh
+case "\$1" in
+--target-adrfam) echo ipv4 ;;
+--connect) echo 'connect failed'; exit 3 ;;
+*) cat '$d/entries' ;;
+esac
+EOF
+chmod 755 "$d/usr/libexec/nvmeof-connect"
+rc=0
+run_dracut_case "$d" || rc=$?
+assert_rc=0
+(
+    set -euo pipefail
+    [ "$rc" -ne 0 ]
+    grep -Fq 'ERROR: NVMe-oF connect failed' "$d/kmsg"
+    [ ! -e "$d/run/nvmeof-done" ]
+    [ ! -e "$d/run/initramfs/nvmeof.interface" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "dracut connect failure fails closed without marking the hook done"
+else
+    bad "dracut connect failure is treated as success"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$d/hook.log" >&2 2>/dev/null || true
+    cat "$d/kmsg" >&2 2>/dev/null || true
+fi
+
+setup_dracut_case "$TMP/dracut-missing-connect" systemd-networkd.service ipv4 1 0 \
+    "$dracut_entries_empty"
+d=$TMP/dracut-missing-connect
+rm -f "$d/usr/libexec/nvmeof-connect"
+rc=0
+run_dracut_case "$d" || rc=$?
+assert_rc=0
+(
+    set -euo pipefail
+    [ "$rc" -ne 0 ]
+    grep -Fq 'ERROR: nvmeof-connect missing' "$d/kmsg"
+    [ ! -e "$d/run/nvmeof-done" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "dracut hook fails closed when nvmeof-connect is missing"
+else
+    bad "dracut hook succeeds without nvmeof-connect"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$d/kmsg" >&2 2>/dev/null || true
+fi
+
+setup_dracut_case "$TMP/dracut-parse-fail" systemd-networkd.service ipv4 1 0 \
+    "$dracut_entries_empty"
+d=$TMP/dracut-parse-fail
+cat > "$d/usr/libexec/nvmeof-connect" <<EOF
+#!/bin/sh
+case "\$1" in
+--target-adrfam) echo ipv4 ;;
+--connect) exit 0 ;;
+*) echo 'entries parse failed' >&2; exit 1 ;;
+esac
+EOF
+chmod 755 "$d/usr/libexec/nvmeof-connect"
+rc=0
+run_dracut_case "$d" || rc=$?
+assert_rc=0
+(
+    set -euo pipefail
+    [ "$rc" -ne 0 ]
+    grep -Fq 'ERROR: NBFT parse failed' "$d/kmsg"
+    [ ! -e "$d/run/nvmeof-done" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "dracut hook fails closed on NBFT parsing failure"
+else
+    bad "dracut hook ignores NBFT parsing failure"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$d/kmsg" >&2 2>/dev/null || true
+fi
+
+setup_localtop_case "$TMP/lt-connect-fail" ipv4 "$localtop_entries_empty"
+d=$TMP/lt-connect-fail
+cat > "$d/usr/local/sbin/nvmeof-connect" <<EOF
+#!/bin/sh
+case "\$1" in
+--target-adrfam) echo ipv4 ;;
+--connect) exit 3 ;;
+*) cat '$d/entries' ;;
+esac
+EOF
+chmod 755 "$d/usr/local/sbin/nvmeof-connect"
+rc=0
+run_localtop "$d" || rc=$?
+assert_rc=0
+(
+    set -euo pipefail
+    [ "$rc" -ne 0 ]
+    grep -Fq 'NVMe-oF connect failed' "$d/run.log"
+    [ ! -e "$d/run/initramfs/nvmeof.interface" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "initramfs local-top connect failure exits non-zero without boot interface marker"
+else
+    bad "initramfs local-top connect failure is treated as success"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$d/run.log" >&2 2>/dev/null || true
+fi
+
+setup_localtop_case "$TMP/lt-missing-connect" ipv4 "$localtop_entries_empty"
+d=$TMP/lt-missing-connect
+rm -f "$d/usr/local/sbin/nvmeof-connect"
+rc=0
+run_localtop "$d" || rc=$?
+assert_rc=0
+(
+    set -euo pipefail
+    [ "$rc" -ne 0 ]
+    grep -Fq 'nvmeof-connect missing' "$d/run.log"
+    [ ! -e "$d/run/initramfs/nvmeof.interface" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "initramfs local-top fails closed when nvmeof-connect is missing"
+else
+    bad "initramfs local-top succeeds without nvmeof-connect"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$d/run.log" >&2 2>/dev/null || true
+fi
+
+setup_localtop_case "$TMP/lt-parse-fail" ipv4 "$localtop_entries_empty"
+d=$TMP/lt-parse-fail
+cat > "$d/usr/local/sbin/nvmeof-connect" <<EOF
+#!/bin/sh
+case "\$1" in
+--target-adrfam) echo ipv4 ;;
+--connect) exit 0 ;;
+*) echo 'entries parse failed' >&2; exit 1 ;;
+esac
+EOF
+chmod 755 "$d/usr/local/sbin/nvmeof-connect"
+rc=0
+run_localtop "$d" || rc=$?
+assert_rc=0
+(
+    set -euo pipefail
+    [ "$rc" -ne 0 ]
+    grep -Fq 'NBFT parse failed' "$d/run.log"
+    [ ! -e "$d/configure.called" ]
+) > "$TMP/assert.log" 2>&1
+assert_rc=$?
+if [ "$assert_rc" -eq 0 ]; then
+    pass "initramfs local-top fails closed on NBFT parsing failure"
+else
+    bad "initramfs local-top ignores NBFT parsing failure"
+    cat "$TMP/assert.log" >&2 2>/dev/null || true
+    cat "$d/run.log" >&2 2>/dev/null || true
+fi
+
+# [8] dracut --omit "drm" needs its dependent module plymouth in the omit list
+# too; otherwise dracut fails module-closure resolution when plymouth is
+# installed (Fedora 44 installs it).
+for dracut_script in \
+    "$ROOT/golden/fedora44/golden-image-setup-fedora44.sh" \
+    "$ROOT/golden/shared/golden-common.sh"; do
+    dracut_args=$(sed -n '/dracut --force --no-hostonly/,/--kver/p' "$dracut_script" | tr '\n' ' ')
+    case "$dracut_args" in
+    *'--omit "nvmf drm plymouth"'*) pass "dracut invocation omits drm with dependent plymouth ($(basename "$dracut_script"))" ;;
+    *) bad "dracut invocation omits drm without plymouth ($(basename "$dracut_script"))" ;;
+    esac
+done
+
 # [9] The Arch mkinitcpio install hook must ship only the nvme-cli plugins
-# nbft-connect uses: cmds-fabrics.so (connect/connect-all) and cmds-nbft.so
+# nvmeof-connect uses: cmds-fabrics.so (connect/connect-all) and cmds-nbft.so
 # (nbft show), preserving the versioned plugin path and excluding vendor
 # plugins such as nvidia.so. Each plugin must match exactly one versioned
 # copy; missing or ambiguous copies must fail the build.
@@ -988,7 +1137,7 @@ mkdir -p "$arch_case/nvme-cli/3.3/plugins"
 : > "$arch_case/nvme-cli/3.3/plugins/cmds-other.so"
 : > "$arch_case/nvme-cli/3.3/plugins/nvidia.so"
 sed "s|/usr/lib/nvme-cli|$arch_case/nvme-cli|g" \
-    "$ROOT/golden/archlinux/mkinitcpio-nbft/install/nbft" > "$arch_case/install"
+    "$ROOT/golden/archlinux/mkinitcpio-nvmeof/install/nvmeof" > "$arch_case/install"
 assert_rc=0
 (
     set -euo pipefail
@@ -1007,6 +1156,7 @@ assert_rc=0
     grep -Fxq "$arch_case/nvme-cli/3.3/plugins/cmds-nbft.so	$arch_case/nvme-cli/3.3/plugins/cmds-nbft.so" "$log"
     ! grep -Fq 'nvidia.so' "$log"
     ! grep -Fq 'cmds-other.so' "$log"
+    grep -Fq 'usr/libexec/nvmeof-runtime' "$log"
 ) > "$TMP/assert.log" 2>&1
 assert_rc=$?
 if [ "$assert_rc" -eq 0 ]; then
@@ -1023,7 +1173,7 @@ arch_missing=$TMP/arch-install-missing
 mkdir -p "$arch_missing/nvme-cli/3.3/plugins"
 : > "$arch_missing/nvme-cli/3.3/plugins/cmds-fabrics.so"
 sed "s|/usr/lib/nvme-cli|$arch_missing/nvme-cli|g" \
-    "$ROOT/golden/archlinux/mkinitcpio-nbft/install/nbft" > "$arch_missing/install"
+    "$ROOT/golden/archlinux/mkinitcpio-nvmeof/install/nvmeof" > "$arch_missing/install"
 assert_rc=0
 (
     set -euo pipefail
@@ -1055,7 +1205,7 @@ for v in 3.3 3.4; do
     : > "$arch_multi/nvme-cli/$v/plugins/cmds-nbft.so"
 done
 sed "s|/usr/lib/nvme-cli|$arch_multi/nvme-cli|g" \
-    "$ROOT/golden/archlinux/mkinitcpio-nbft/install/nbft" > "$arch_multi/install"
+    "$ROOT/golden/archlinux/mkinitcpio-nvmeof/install/nvmeof" > "$arch_multi/install"
 assert_rc=0
 (
     set -euo pipefail
@@ -1086,7 +1236,8 @@ mkdir -p "$arch_verify/bin"
 : > "$arch_verify/modules.builtin"
 : > "$arch_verify/modules.builtin.modinfo"
 cat > "$arch_verify/listing" <<'EOF'
-usr/local/sbin/nbft-connect
+usr/local/sbin/nvmeof-connect
+usr/libexec/nvmeof-runtime
 usr/sbin/tlshd
 usr/bin/keyctl
 usr/bin/dhcpcd
@@ -1099,7 +1250,7 @@ usr/lib/modules/test/kernel/net/tls/tls.ko
 usr/lib/modules/test/kernel/crypto/gcm.ko
 usr/lib/modules/test/kernel/crypto/chacha20poly1305.ko
 usr/lib/modules/test/kernel/arch/x86/crypto/aesni-intel.ko
-etc/initcpio/hooks/nbft
+etc/initcpio/hooks/nvmeof
 lib/x86_64-linux-gnu/libnss_files.so.2
 usr/lib/nvme-cli/3.3/plugins/cmds-fabrics.so
 usr/lib/nvme-cli/3.3/plugins/cmds-nbft.so
@@ -1234,6 +1385,59 @@ if grep -Fq 'set controller_ip @CONTROLLER_EXPR@' "$ROOT/embed/secureboot/sb-boo
     pass "secureboot sb-boot template and identity are consistent"
 else
     bad "secureboot sb-boot template or identity regressed"
+fi
+
+# [11] Golden initramfs DHCP/IPv6 prerequisites: Debian/Ubuntu install an
+# explicit DHCP client and iproute2, and the initramfs-tools hook ships ip.
+for setup in "$ROOT"/golden/debian12/golden-image-setup-debian12.sh \
+    "$ROOT"/golden/debian13/golden-image-setup-debian13.sh \
+    "$ROOT"/golden/ubuntu2404/golden-image-setup-ubuntu2404.sh \
+    "$ROOT"/golden/ubuntu2604/golden-image-setup-ubuntu2604.sh; do
+    if grep -Eq '^[[:space:]]+iproute2 dhcpcd-base$' "$setup"; then
+        pass "$(basename "$setup") installs iproute2 and dhcpcd-base"
+    else
+        bad "$(basename "$setup") misses iproute2 or dhcpcd-base"
+    fi
+done
+for setup in "$ROOT"/golden/fedora44/golden-image-setup-fedora44.sh \
+    "$ROOT"/golden/almalinux10/golden-image-setup-almalinux10.sh \
+    "$ROOT"/golden/opensuse-leap16/golden-image-setup-leap16.sh; do
+    if grep -Eq 'iproute2? ' "$setup"; then
+        pass "$(basename "$setup") installs iproute explicitly"
+    else
+        bad "$(basename "$setup") misses explicit iproute package"
+    fi
+done
+if grep -Fq 'copy_exec "$IP_BIN" "${IP_BIN%/*}/"' "$ROOT/initramfs-nvmeof/initramfs/hooks/nvmeof"; then
+    pass "initramfs-tools hook ships ip"
+else
+    bad "initramfs-tools hook does not ship ip"
+fi
+if grep -Fq 'copy_exec "$DHCPCD_BIN" "${DHCPCD_BIN%/*}/"' "$ROOT/initramfs-nvmeof/initramfs/hooks/nvmeof"; then
+    pass "initramfs-tools hook ships dhcpcd"
+else
+    bad "initramfs-tools hook does not ship dhcpcd"
+fi
+
+if grep -Fq 'nvmeof-runtime' "$ROOT/initramfs-nvmeof/initramfs/hooks/nvmeof"; then
+    pass "initramfs-tools hook ships nvmeof-runtime"
+else
+    bad "initramfs-tools hook does not ship nvmeof-runtime"
+fi
+for setup in "$ROOT/golden/debian13/golden-image-setup-debian13.sh" \
+    "$ROOT/golden/ubuntu2604/golden-image-setup-ubuntu2604.sh"; do
+    if ! grep -Fq 'plaintext' "$setup" &&
+       grep -Fq 'ktls-utils/tlshd not installed' "$setup" &&
+       grep -Fq 'keyutils/keyctl not installed' "$setup"; then
+        pass "$(basename "$setup") fails closed when TLS tooling is missing"
+    else
+        bad "$(basename "$setup") still degrades to plaintext"
+    fi
+done
+if grep -Fq 'Suites: $suite-updates' "$ROOT/golden/ubuntu2604/golden-image-setup-ubuntu2604.sh"; then
+    pass "Ubuntu 26.04 apt sources include -updates"
+else
+    bad "Ubuntu 26.04 apt sources omit -updates"
 fi
 
 if [ "$fail" -eq 0 ]; then

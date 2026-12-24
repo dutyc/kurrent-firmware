@@ -1,8 +1,9 @@
 #!/bin/sh
-# initramfs-tools local-top script for the NBFT (NVMe Boot Firmware Table)
-# consumer.  Seed implementation; the kernel parameter `nbft_auto` enables
-# automatic NBFT-based network and NVMe-oF configuration, mirroring
-# open-iscsi's `iscsi_auto` for iBFT (see initramfs-nbft/README).
+# shellcheck disable=SC3043  # local is supported by dash, busybox ash and bash
+# initramfs-tools local-top script for the NBFT/NBCT (NVMe boot tables)
+# consumer.  The kernel parameter `nvmeof_auto` enables automatic NBFT-based
+# network and NVMe-oF configuration, mirroring open-iscsi's `iscsi_auto` for
+# iBFT (see initramfs-nvmeof/README).
 
 PREREQ=""
 
@@ -22,76 +23,80 @@ esac
 . /scripts/functions
 . /conf/initramfs.conf
 for conf in conf/conf.d/*; do
+	# shellcheck disable=SC1090
 	[ -f "${conf}" ] && . "${conf}"
 done
 
-NBFT_AUTO=
+NVMEOF_AUTO=
 for x in $(cat /proc/cmdline); do
 	case ${x} in
-	nbft_auto)
-		NBFT_AUTO=1
+	nvmeof_auto)
+		NVMEOF_AUTO=1
 		;;
 	esac
 done
 
-# Only act when explicitly enabled (nbft_auto), like iscsi_auto.
-[ -n "${NBFT_AUTO}" ] || exit 0
-[ -x /usr/local/sbin/nbft-connect ] || exit 0
+# Only act when explicitly enabled (nvmeof_auto), like iscsi_auto.
+[ -n "${NVMEOF_AUTO}" ] || exit 0
+[ -x /usr/local/sbin/nvmeof-connect ] || {
+	echo "nvmeof: ERROR: nvmeof-connect missing at /usr/local/sbin" >&2
+	exit 1
+}
 # Proceed with either an NBFT table (HFI network records) or a NBCT table
 # (in-band boot credentials).  NBCT carries no network records: with
 # `ip=dhcp` on the command line configure_networking below handles
-# addressing, and nbft-connect --connect re-establishes the NVMe/TCP
+# addressing, and nvmeof-connect --connect re-establishes the NVMe/TCP
 # sessions straight from the table.
 [ -e /sys/firmware/acpi/tables/NBFT ] || \
 	ls /sys/firmware/acpi/tables/NBCT* >/dev/null 2>&1 || exit 0
 
 udevadm settle
 
-# 1. Parse the NBFT tables into per-HFI records (empty output without NBFT).
-eval "$(/usr/local/sbin/nbft-connect)" || exit 1
+nvmeof_log() { echo "nvmeof: $*" >&2; }
+nvmeof_warn() { echo "nvmeof: WARNING: $*" >&2; }
+# shellcheck disable=SC2034 # consumed by nvmeof-runtime
+NVMEOF_CONNECT=/usr/local/sbin/nvmeof-connect
+# shellcheck disable=SC2034 # consumed by nvmeof-runtime
+NVMEOF_CONNECT_SHELL=''
+if [ ! -r /usr/libexec/nvmeof-runtime ] ; then
+	echo "nvmeof: ERROR: nvmeof-runtime missing at /usr/libexec" >&2
+	exit 1
+fi
+. /usr/libexec/nvmeof-runtime
 
-# Without NBFT (NBCT-only boot) there are no HFI records to apply; the
-# connect step below consumes the NBCT credentials directly.
-NBFT_ENTRY_COUNT=${NBFT_ENTRY_COUNT:-0}
-if ! TARGET_FAMILY="$(/usr/local/sbin/nbft-connect --target-adrfam)" ; then
-	echo "nbft: ERROR: cannot determine a single target address family (mixed IPv4/IPv6 targets are unsupported)" >&2
+if ! TARGET_FAMILY="$(nvmeof_run_connect --target-adrfam)" ; then
+	echo "nvmeof: ERROR: cannot determine a single target address family (mixed IPv4/IPv6 targets are unsupported)" >&2
 	exit 1
 fi
 case "${TARGET_FAMILY}" in
 ipv4|ipv6) ;;
 *)
-	echo "nbft: ERROR: unexpected target address family '${TARGET_FAMILY}'" >&2
+	echo "nvmeof: ERROR: unexpected target address family '${TARGET_FAMILY}'" >&2
 	exit 1
 	;;
 esac
+
+# 1. Parse the NBFT tables into validated records (empty without NBFT).
+nvmeof_load_nbft_entries || exit 1
 
 # 2. Apply network configuration.
 #    DHCP entries are left to configure_networking (dhcpcd/ipconfig).
 #    Static entries are applied here and recorded in /run/net-<iface>.conf
 #    so that configure_networking treats networking as done -- the same
 #    pattern as open-iscsi's local-top/iscsi for iBFT.
-i=0
 DEVICE=
 DEVICE6=
 ipv4_dhcp=0
 ipv6_dhcp=0
 ipv4_static=0
 ipv6_static=0
-while [ "$i" -lt "${NBFT_ENTRY_COUNT}" ] ; do
-	eval "iface=\$NBFT_IFACE_${i}"
-	eval "mac=\$NBFT_MAC_${i}"
-	eval "proto=\$NBFT_PROTO_${i}"
-	eval "family=\$NBFT_FAMILY_${i}"
-	eval "vlan=\$NBFT_VLAN_${i}"
-	eval "ipaddr=\$NBFT_IP_${i}"
-	eval "prefix=\$NBFT_PREFIX_${i}"
-	eval "netmask=\$NBFT_NETMASK_${i}"
-	eval "gateway=\$NBFT_GATEWAY_${i}"
-	eval "dns0=\$NBFT_DNS0_${i}"
-	eval "dns1=\$NBFT_DNS1_${i}"
 
+localtop_apply_entry() {
+	local iface=$1 mac=$2 proto=$3 family=$4 vlan=$5 ipaddr=$6
+	local prefix=$7 netmask=$8 gateway=$9 dns0="${10}" dns1="${11}"
+	local prefix_len
 	case "${family}" in
-	ipv6|ipv4) ;;
+	ipv4|ipv6) ;;
 	*)
 		case "${ipaddr}" in
 		*:*) family=ipv6 ;;
@@ -99,48 +104,23 @@ while [ "$i" -lt "${NBFT_ENTRY_COUNT}" ] ; do
 		esac
 		;;
 	esac
-
-	case "${prefix}" in
-	null) prefix= ;;
-	esac
-	case "${gateway}" in
-	::|0.0.0.0|null) gateway= ;;
-	esac
-	case "${dns0}" in
-	::|0.0.0.0|null) dns0= ;;
-	esac
-	case "${dns1}" in
-	::|0.0.0.0|null) dns1= ;;
-	esac
-
 	if [ -n "${vlan}" ] ; then
-		echo "nbft: WARNING: VLAN ${iface}.${vlan} not supported yet, skipping entry" >&2
-		i=$((i + 1))
-		continue
+		echo "nvmeof: WARNING: VLAN ${iface}.${vlan} not supported yet, skipping entry" >&2
+		return 0
 	fi
-
 	if [ -z "${iface}" ] ; then
-		echo "nbft: WARNING: no interface for MAC ${mac}, skipping entry" >&2
-		i=$((i + 1))
-		continue
+		echo "nvmeof: WARNING: no interface for MAC ${mac}, skipping entry" >&2
+		return 0
 	fi
-
 	case "${proto}" in
 	dhcp) ipv4_dhcp=1 ;;
 	dhcp6) ipv6_dhcp=1 ;;
 	esac
-
 	if [ "${proto}" = "static" ] && [ -n "${ipaddr}" ] ; then
-		# Apply the static address from the NBFT table.
 		if [ "${family}" = "ipv6" ] ; then
 			prefix_len="${prefix:-128}"
-			ip link set dev "${iface}" up
-			ip -6 addr add "${ipaddr}/${prefix_len}" dev "${iface}" nodad 2>/dev/null || \
-				ip -6 addr replace "${ipaddr}/${prefix_len}" dev "${iface}" nodad 2>/dev/null || \
-				echo "nbft: WARNING: failed to configure ${ipaddr} on ${iface}" >&2
-			if [ -n "${gateway}" ] ; then
-				ip -6 route add default via "${gateway}" dev "${iface}" 2>/dev/null || :
-			fi
+			nvmeof_apply_static_ip "${iface}" ipv6 "${ipaddr}" \
+				"${prefix_len}" "" "${gateway}"
 			# initramfs-tools reads static addresses from net6-<iface>.conf
 			# with PROTO=none and the IPv6 prefix length (no IPv4 netmask).
 			{
@@ -155,13 +135,8 @@ while [ "$i" -lt "${NBFT_ENTRY_COUNT}" ] ; do
 			} > "/run/net6-${iface}.conf"
 			ipv6_static=1
 		elif [ -n "${prefix}" ] ; then
-			ip link set dev "${iface}" up
-			ip addr add "${ipaddr}/${prefix}" dev "${iface}" 2>/dev/null || \
-				ip addr add "${ipaddr}" netmask "${netmask}" dev "${iface}" 2>/dev/null || \
-				echo "nbft: WARNING: failed to configure ${ipaddr} on ${iface}" >&2
-			if [ -n "${gateway}" ] && [ "${gateway}" != "0.0.0.0" ] ; then
-				ip route add default via "${gateway}" 2>/dev/null || :
-			fi
+			nvmeof_apply_static_ip "${iface}" ipv4 "${ipaddr}" \
+				"${prefix}" "${netmask}" "${gateway}"
 			# Record the configuration in the format used by ipconfig/dhcpcd,
 			# so configure_networking marks networking as done.
 			{
@@ -185,19 +160,19 @@ while [ "$i" -lt "${NBFT_ENTRY_COUNT}" ] ; do
 			ipv4_static=1
 		fi
 	fi
-
 	if [ "${family}" = "ipv6" ] ; then
 		[ -n "${DEVICE6}" ] || DEVICE6="${iface}"
 	else
 		[ -n "${DEVICE}" ] || DEVICE="${iface}"
 	fi
-	i=$((i + 1))
-done
+	return 0
+}
+nvmeof_for_each_entry localtop_apply_entry
 
 # Select only the target family for DHCP/static configuration.  The kernel
 # ip= / ip6= parameters come from the fixed image cmdline (ip=dhcp), so the
 # other family would otherwise wait for a lease on a single-stack network.
-if [ "${NBFT_ENTRY_COUNT}" -eq 0 ] ; then
+if [ "${NVMEOF_ENTRY_COUNT}" -eq 0 ] ; then
 	if [ "${TARGET_FAMILY}" = "ipv6" ] ; then
 		ipv6_dhcp=1
 	else
@@ -217,7 +192,7 @@ if [ "${TARGET_FAMILY}" = "ipv6" ] ; then
 	esac
 else
 	if [ "${ipv4_static}" -eq 1 ] && [ "${ipv4_dhcp}" -eq 0 ] ; then
-		IP=done
+		IP='done'
 	elif [ "${ipv4_dhcp}" -eq 1 ] ; then
 		case "${IP-}" in
 		""|on|any|dhcp|bootp|both) IP=dhcp ;;
@@ -228,9 +203,83 @@ else
 	esac
 fi
 
-# 3. configure_networking waits for the device and runs DHCP for entries
-#    without a static configuration.
-configure_networking
+# 3. initramfs-tools configure_networking supports IPv4 only (klibc
+#    ipconfig). IPv6 DHCP is obtained with dhcpcd on the boot interface.
+ipv6_dhcp_run() {
+	local iface d t=0 candidates='' tried=0 dhcpcd first_iface
+	while [ "$t" -lt 30 ]; do
+		for d in /sys/class/net/*; do
+			if [ -d "$d" ] && [ "${d##*/}" != "lo" ]; then
+				break 2
+			fi
+		done
+		sleep 1
+		t=$((t + 1))
+	done
+	first_iface="$(nvmeof_first_iface 2>/dev/null || true)"
+	if [ -n "${DEVICE6:-}" ] && [ -d "/sys/class/net/${DEVICE6}" ] ; then
+		candidates="${DEVICE6}"
+	elif [ -n "${first_iface}" ] && [ -d "/sys/class/net/${first_iface}" ] ; then
+		candidates="${first_iface}"
+	fi
+	for d in /sys/class/net/*; do
+		[ -d "$d" ] || continue
+		iface="${d##*/}"
+		[ "$iface" = "lo" ] && continue
+		case " ${candidates} " in
+		*" ${iface} "*) continue ;;
+		esac
+		candidates="${candidates}${candidates:+ }${iface}"
+	done
+	if [ -z "${candidates}" ] ; then
+		echo "nvmeof: WARNING: no network interface for IPv6 DHCP" >&2
+		return 1
+	fi
+	dhcpcd=/usr/sbin/dhcpcd
+	[ -x "$dhcpcd" ] || dhcpcd=/sbin/dhcpcd
+	if [ ! -x "$dhcpcd" ] ; then
+		echo "nvmeof: WARNING: dhcpcd not found; cannot configure IPv6" >&2
+		return 1
+	fi
+	mkdir -p /var/lib/dhcpcd 2>/dev/null || true
+	for iface in ${candidates} ; do
+		tried=$((tried + 1))
+		if ! "$dhcpcd" -6 -1 -t 30 "$iface" >/dev/null 2>&1 ; then
+			echo "nvmeof: WARNING: dhcpcd -6 failed on ${iface}" >&2
+		fi
+		t=0
+		while [ "$t" -lt 10 ] ; do
+			if ip -6 addr show dev "$iface" scope global 2>/dev/null | \
+			   grep -vq 'tentative' ; then
+				DEVICE6="${iface}"
+				return 0
+			fi
+			sleep 1
+			t=$((t + 1))
+		done
+		echo "nvmeof: WARNING: no IPv6 address on ${iface} after DHCPv6" >&2
+	done
+	echo "nvmeof: WARNING: no IPv6 address after DHCPv6 (${tried} interface(s))" >&2
+	return 1
+}
+
+if [ "${TARGET_FAMILY}" = "ipv6" ] ; then
+	if [ "${ipv6_dhcp}" -eq 1 ] || [ "${NVMEOF_ENTRY_COUNT}" -eq 0 ] ; then
+		ipv6_dhcp_run || {
+			echo "nvmeof: ERROR: IPv6 network configuration failed" >&2
+			exit 1
+		}
+	fi
+else
+	# IPv4: configure_networking waits for the device and runs DHCP for
+	# entries without a static configuration. IPv6 must not call it:
+	# older initramfs-tools versions fail sourcing a missing IPv4
+	# net-*.conf and abort the local-top script.
+	configure_networking || {
+		echo "nvmeof: ERROR: IPv4 network configuration failed" >&2
+		exit 1
+	}
+fi
 
 # local-top runs in a child process, so its IP/IP6/DEVICE changes do not
 # propagate to /init.  Persist the final state for the init shell; /init
@@ -250,7 +299,7 @@ configure_networking
 #    (nvme_scan() -> ENOENT on /sys/class/nvme).  nvme-tcp pulls in the
 #    core and fabrics dependencies via modules.dep.
 modprobe -q nvme-tcp 2>/dev/null || modprobe -q nvme_tcp 2>/dev/null || \
-        echo "nbft: WARNING: nvme-tcp module not found" >&2
+	echo "nvmeof: WARNING: nvme-tcp module not found" >&2
 
 # 4b/5. Load kTLS, start tlshd and connect inside one session keyring.  The
 #       kernel runs the TLS 1.3 handshake for NVMe/TCP sessions via a
@@ -262,23 +311,28 @@ modprobe -q nvme-tcp 2>/dev/null || modprobe -q nvme_tcp 2>/dev/null || \
 #       explicitly; without it tlshd exits at once and the upcall then fails
 #       with ESRCH).  The initramfs has no login session, so a bare keyctl
 #       call gets a throwaway session keyring: the PSK injected by
-#       nbft-connect would never be possessed, and newer kernels hand tlshd
+#       nvmeof-connect would never be possessed, and newer kernels hand tlshd
 #       a key serial it is then not allowed to read.  Running tlshd and the
 #       connect step under one `keyctl session` gives them a shared session
 #       keyring to link .nvme into.
-modprobe -q tls 2>/dev/null || echo "nbft: WARNING: tls module not found" >&2
+modprobe -q tls 2>/dev/null || echo "nvmeof: WARNING: tls module not found" >&2
+connect_rc=0
 if [ -x /usr/sbin/tlshd ] && command -v keyctl >/dev/null 2>&1 ; then
 	keyctl session - sh -c '
 		/usr/sbin/tlshd -c /etc/tlshd/config >/dev/null 2>&1 &
 		sleep 1
-		/usr/local/sbin/nbft-connect --connect
-	'
+		/usr/local/sbin/nvmeof-connect --connect
+	' || connect_rc=$?
 elif [ -x /usr/sbin/tlshd ] ; then
-	echo "nbft: WARNING: keyctl not found, kernel-stage TLS handshakes may fail" >&2
-	/usr/local/sbin/nbft-connect --connect
+	echo "nvmeof: WARNING: keyctl not found, kernel-stage TLS handshakes may fail" >&2
+	/usr/local/sbin/nvmeof-connect --connect || connect_rc=$?
 else
-	echo "nbft: WARNING: tlshd not found, TLS sessions will fail" >&2
-	/usr/local/sbin/nbft-connect --connect
+	echo "nvmeof: WARNING: tlshd not found, TLS sessions will fail" >&2
+	/usr/local/sbin/nvmeof-connect --connect || connect_rc=$?
+fi
+if [ "${connect_rc}" -ne 0 ] ; then
+	echo "nvmeof: ERROR: NVMe-oF connect failed (rc=${connect_rc})" >&2
+	exit 1
 fi
 
 udevadm settle

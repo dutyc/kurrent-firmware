@@ -1,5 +1,6 @@
 #! /bin/sh
-# nbft-connect - NBFT (NVMe Boot Firmware Table) consumer core.
+# shellcheck disable=SC3043  # local is supported by dash, busybox ash and bash
+# nvmeof-connect - NBFT/NBCT (NVMe boot tables) consumer core.
 #
 # Framework-independent: detects the ACPI NBFT table, parses it via
 # `nvme nbft show` (nvme-cli, libnvme), and prints per-HFI records that
@@ -22,7 +23,7 @@
 
 set -u
 
-NBFT_SYSFS_PATH="${NBFT_SYSFS_PATH:-/sys/firmware/acpi/tables}"
+NVMEOF_SYSFS_PATH="${NVMEOF_SYSFS_PATH:-/sys/firmware/acpi/tables}"
 JQ="$(command -v jq || echo /usr/bin/jq)"
 NVME="${NVME:-$(command -v nvme || echo /usr/sbin/nvme)}"
 # Kernel host tracking rejects a custom hostnqn under the DMI-derived
@@ -34,18 +35,18 @@ HOSTID="${HOSTID:-11111111-2222-3333-4444-555555555555}"
 # --- helpers ----------------------------------------------------------------
 log() {
     [ "${VERBOSE:-0}" -eq 1 ] || return 0
-    echo "nbft-connect: $*" >&2
+    echo "nvmeof-connect: $*" >&2
 }
 
 warn() {
-    echo "nbft-connect: WARNING: $*" >&2
+    echo "nvmeof-connect: WARNING: $*" >&2
 }
 
 # Detect the NBFT ACPI tables exported by the kernel.
 # Multiple tables (NBFT, NBFT1, ...) are supported like the SUSE module.
 detect_nbft() {
     local f found=0
-    for f in "${NBFT_SYSFS_PATH}"/NBFT*; do
+    for f in "${NVMEOF_SYSFS_PATH}"/NBFT*; do
         [ -e "$f" ] || continue
         found=1
         log "found NBFT table at $f"
@@ -96,7 +97,7 @@ NBCT_TLS_PSK_LEN=128
 # Detect the NBCT credentials table exported by the kernel.
 detect_nbct() {
     local f found=0
-    for f in "${NBFT_SYSFS_PATH}"/NBCT*; do
+    for f in "${NVMEOF_SYSFS_PATH}"/NBCT*; do
         [ -e "$f" ] || continue
         found=1
         log "found NBCT table at $f"
@@ -333,7 +334,7 @@ nbct_connect() {
     local tls_trsvcid tls_psk tls
 
     tbl=
-    for f in "${NBFT_SYSFS_PATH}"/NBCT*; do
+    for f in "${NVMEOF_SYSFS_PATH}"/NBCT*; do
         [ -e "$f" ] || continue
         tbl="$f"
         break
@@ -367,6 +368,24 @@ nbct_connect() {
             continue
         fi
         [ -n "$trsvcid" ] || trsvcid=4420
+        if ! valid_port "$trsvcid"; then
+            warn "NBCT entry $i has invalid trsvcid"
+            rc=1
+            i=$((i + 1))
+            continue
+        fi
+        if [ -n "$tls_trsvcid" ] && ! valid_port "$tls_trsvcid"; then
+            warn "NBCT entry $i has invalid tls_trsvcid"
+            rc=1
+            i=$((i + 1))
+            continue
+        fi
+        if [ -n "$tls_psk" ] && ! valid_hex "$tls_psk"; then
+            warn "NBCT entry $i has invalid tls_psk (expected even-length hex)"
+            rc=1
+            i=$((i + 1))
+            continue
+        fi
 
         # Kernel-segment TLS: a non-empty tls_trsvcid marks the session for
         # TLS and switches the connection to that port; a non-empty tls_psk
@@ -432,7 +451,7 @@ nbct_connect() {
 # (input from sysfs and libnvme is already lowercase colon-separated; this
 # only normalizes exotic upper/dash forms).
 normalize_mac() {
-    local s="$1" out= c
+    local s="$1" out='' c
     while [ -n "$s" ]; do
         c=${s%"${s#?}"}
         s=${s#?}
@@ -444,6 +463,54 @@ normalize_mac() {
         out="${out}${c}"
     done
     echo "$out"
+}
+
+# Strict field validators for values coming from firmware-populated ACPI tables.
+# Output records are consumed by initramfs adapters without eval, but reject
+# control characters, shell metacharacters and malformed values at the source.
+valid_mac() {
+    case "$1" in
+    [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f])
+        return 0 ;;
+    esac
+    return 1
+}
+
+valid_iface() {
+    local name="$1"
+    case "$name" in
+    ''|*[!A-Za-z0-9_.:-]*) return 1 ;;
+    esac
+    [ "${#name}" -le 15 ]
+}
+
+valid_vlan() {
+    case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "${#1}" -le 4 ] && [ "$1" -ge 1 ] 2>/dev/null && [ "$1" -le 4094 ] 2>/dev/null
+}
+
+valid_port() {
+    case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "${#1}" -le 5 ] && [ "$1" -ge 1 ] 2>/dev/null && [ "$1" -le 65535 ] 2>/dev/null
+}
+
+valid_prefix() {
+    local p="$1" max=$2
+    case "$p" in
+    ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "${#p}" -le 3 ] && [ "$p" -ge 0 ] 2>/dev/null && [ "$p" -le "$max" ] 2>/dev/null
+}
+
+valid_hex() {
+    case "$1" in
+    ''|*[!0-9a-fA-F]*) return 1 ;;
+    esac
+    [ $(( ${#1} % 2 )) -eq 0 ]
 }
 
 # Resolve the kernel interface name for a MAC address, if present.
@@ -528,6 +595,18 @@ selftest() {
     got="$(hex_to_raw '4142zz')"
     [ "$got" = "AB" ] || { echo "FAIL hex_to_raw non-hex: $got" >&2; fail=1; }
 
+    valid_mac '52:54:00:aa:bb:cc' || { echo "FAIL valid_mac accepted" >&2; fail=1; }
+    ! valid_mac "52:54:00:aa:bb:cc';echo x;'" || { echo "FAIL invalid mac accepted" >&2; fail=1; }
+    valid_port 4420 || { echo "FAIL valid_port accepted" >&2; fail=1; }
+    ! valid_port '4420;rm' || { echo "FAIL invalid port accepted" >&2; fail=1; }
+    ! valid_port 70000 || { echo "FAIL out-of-range port accepted" >&2; fail=1; }
+    valid_hex 'aabbcc' || { echo "FAIL valid_hex accepted" >&2; fail=1; }
+    ! valid_hex 'aabbc' || { echo "FAIL odd hex accepted" >&2; fail=1; }
+    ! valid_hex 'zz' || { echo "FAIL non-hex accepted" >&2; fail=1; }
+    valid_vlan 100 || { echo "FAIL valid_vlan accepted" >&2; fail=1; }
+    ! valid_vlan 0 || { echo "FAIL vlan 0 accepted" >&2; fail=1; }
+    ! valid_vlan '12;x' || { echo "FAIL invalid vlan accepted" >&2; fail=1; }
+
     # NBCT table parsing against a synthetic table (two entries: one
     # authenticated, one without a secret).
     if selftest_nbct; then
@@ -552,10 +631,10 @@ selftest() {
     fi
 
     if [ "$fail" -eq 0 ]; then
-        echo "nbft-connect selftest: OK"
+        echo "nvmeof-connect selftest: OK"
         return 0
     fi
-    echo "nbft-connect selftest: FAILED" >&2
+    echo "nvmeof-connect selftest: FAILED" >&2
     return 1
 }
 
@@ -586,7 +665,7 @@ selftest_nbct() {
     build_nbct_entry "$tbl" '192.0.2.11' '' 'nqn.2026-08.test:disk1' \
         '' '' '' ''
 
-    NBFT_SYSFS_PATH="$dir"
+    NVMEOF_SYSFS_PATH="$dir"
     detect_nbct || { echo "FAIL detect_nbct" >&2; fail=1; }
 
     got="$(nbct_field "$tbl" 0 $NBCT_TRADDR_OFF $NBCT_TRADDR_LEN)"
@@ -671,7 +750,7 @@ EOF
     [ "$got" = "2001:db8::10" ] || { echo "FAIL IPv6 traddr: $got" >&2; fail=1; }
 
     (
-        export NBFT_SYSFS_PATH="$dir" NVME="$mock" HOSTS_FILE="$hosts"
+        export NVMEOF_SYSFS_PATH="$dir" NVME="$mock" HOSTS_FILE="$hosts"
         nbct_connect
     ) >/dev/null 2>&1 || rc=$?
     [ "$rc" -eq 0 ] || { echo "FAIL IPv6 connect rc: $rc" >&2; fail=1; }
@@ -698,7 +777,7 @@ EOF
 
     saved_nvme=$NVME
     NVME=/bin/false
-    NBFT_SYSFS_PATH="$dir"
+    NVMEOF_SYSFS_PATH="$dir"
     got="$(target_adrfam)"
     NVME=$saved_nvme
     [ "$got" = "ipv6" ] || { echo "FAIL target_adrfam: $got" >&2; fail=1; }
@@ -740,7 +819,7 @@ selftest_target_adrfam() {
     mkdir -p "$dir" || return 1
     saved_nvme=$NVME
     NVME=/bin/false
-    NBFT_SYSFS_PATH="$dir"
+    NVMEOF_SYSFS_PATH="$dir"
 
     printf 'NBCT' > "$dir/NBCT"
     printf '\050\011\000\000' >> "$dir/NBCT"
@@ -818,19 +897,10 @@ build_nbct_entry() {
 
 # --- core actions -----------------------------------------------------------
 
-# Parse the NBFT tables and print eval-able records:
-#   NBFT_ENTRY_COUNT=N
-#   NBFT_IFACE_N=<kernel ifname by MAC, empty if unknown>
-#   NBFT_MAC_N=...
-#   NBFT_PROTO_N=dhcp|dhcp6|static
-#   NBFT_FAMILY_N=ipv4|ipv6
-#   NBFT_VLAN_N=<VID or empty>
-#   NBFT_IP_N=...
-#   NBFT_PREFIX_N=...
-#   NBFT_NETMASK_N=...
-#   NBFT_GATEWAY_N=...
-#   NBFT_DNS0_N=...
-#   NBFT_DNS1_N=...
+# Parse the NBFT tables and print one pipe-delimited record per HFI:
+#   iface|mac|proto|family|vlan|ipaddr|prefix|netmask|gateway|dns0|dns1
+# Fields are validated and sanitized here; adapters parse the records with
+# IFS='|' read and never evaluate them as shell code.
 print_entries() {
     local json
     json="$("${NVME}" nbft show -H -o json)" || {
@@ -840,7 +910,10 @@ print_entries() {
 
     # One record per HFI (host fabric interface) across all tables.
     local count
-    count="$(echo "$json" | "${JQ}" '[ .[] | .hfi[] ] | length')" || {
+    count="$("${JQ}" '[ .[] | .hfi[] ] | length' <<EOF
+$json
+EOF
+)" || {
         warn "jq: cannot parse nvme nbft show output"
         return 1
     }
@@ -849,25 +922,55 @@ print_entries() {
         return 0
     }
 
-    echo "NBFT_ENTRY_COUNT=${count}"
     local i=0 mac iface proto family vlan ipaddr prefix netmask gateway dns1 dns2 dhcp
-    local ip_origin dhcp_override is_dhcp
+    local ip_origin dhcp_override is_dhcp max_prefix
     while [ "$i" -lt "$count" ]; do
-        mac="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .mac_addr")"
-        # NOTE: the select above is a safe way to walk a flat hfi list;
-        # fields below use the same positional approach (jq array index
-        # replaces sed -n, which is not available in the initramfs).
-        ipaddr="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .ipaddr")"
-        prefix="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .subnet_mask_prefix")"
-        gateway="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .gateway_ipaddr")"
-        dns1="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .primary_dns_ipaddr")"
-        dns2="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .secondary_dns_ipaddr")"
-        vlan="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .vlan")"
-        dhcp="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .dhcp_server_ipaddr")"
-        ip_origin="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .ip_origin")"
-        dhcp_override="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .dhcp_override")"
+        local entry
+        entry="$("${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i]" <<EOF
+$json
+EOF
+)" || entry=
+        mac="$("${JQ}" -r '.mac_addr // empty' <<EOF
+$entry
+EOF
+)" 2>/dev/null || mac=
+        ipaddr="$("${JQ}" -r '.ipaddr // empty' <<EOF
+$entry
+EOF
+)" 2>/dev/null || ipaddr=
+        prefix="$("${JQ}" -r '.subnet_mask_prefix // empty' <<EOF
+$entry
+EOF
+)" 2>/dev/null || prefix=
+        gateway="$("${JQ}" -r '.gateway_ipaddr // empty' <<EOF
+$entry
+EOF
+)" 2>/dev/null || gateway=
+        dns1="$("${JQ}" -r '.primary_dns_ipaddr // empty' <<EOF
+$entry
+EOF
+)" 2>/dev/null || dns1=
+        dns2="$("${JQ}" -r '.secondary_dns_ipaddr // empty' <<EOF
+$entry
+EOF
+)" 2>/dev/null || dns2=
+        vlan="$("${JQ}" -r '.vlan // empty' <<EOF
+$entry
+EOF
+)" 2>/dev/null || vlan=
+        dhcp="$("${JQ}" -r '.dhcp_server_ipaddr // empty' <<EOF
+$entry
+EOF
+)" 2>/dev/null || dhcp=
+        ip_origin="$("${JQ}" -r '.ip_origin // empty' <<EOF
+$entry
+EOF
+)" 2>/dev/null || ip_origin=
+        dhcp_override="$("${JQ}" -r '.dhcp_override // empty' <<EOF
+$entry
+EOF
+)" 2>/dev/null || dhcp_override=
 
-        [ "$mac" = "null" ] && mac=
         is_empty_addr "$ipaddr" && ipaddr=
         is_empty_addr "$gateway" && gateway=
         is_empty_addr "$dns1" && dns1=
@@ -880,12 +983,38 @@ print_entries() {
         null | "") dhcp_override= ;;
         esac
         if [ -n "$dhcp" ] && ! valid_ip_literal "$dhcp"; then
-            warn "invalid dhcp_server_ipaddr: $dhcp"
+            warn "invalid dhcp_server_ipaddr on entry $i; ignoring"
             dhcp=
         fi
+        if [ -n "$ipaddr" ] && ! valid_ip_literal "$ipaddr"; then
+            warn "invalid ipaddr on entry $i; ignoring"
+            ipaddr=
+        fi
+        if [ -n "$gateway" ] && ! valid_ip_literal "$gateway"; then
+            warn "invalid gateway_ipaddr on entry $i; ignoring"
+            gateway=
+        fi
+        if [ -n "$dns1" ] && ! valid_ip_literal "$dns1"; then
+            warn "invalid primary_dns_ipaddr on entry $i; ignoring"
+            dns1=
+        fi
+        if [ -n "$dns2" ] && ! valid_ip_literal "$dns2"; then
+            warn "invalid secondary_dns_ipaddr on entry $i; ignoring"
+            dns2=
+        fi
         mac="$(normalize_mac "$mac")"
+        if [ -n "$mac" ] && ! valid_mac "$mac"; then
+            warn "invalid mac_addr on entry $i; skipping interface mapping"
+            mac=
+        fi
         case "$vlan" in
         null | 0 | "") vlan= ;;
+        *)
+            if ! valid_vlan "$vlan"; then
+                warn "invalid vlan on entry $i; skipping entry"
+                vlan=invalid
+            fi
+            ;;
         esac
         # subnet_mask_prefix may be null in DHCP-only records
         case "$prefix" in
@@ -903,6 +1032,13 @@ print_entries() {
         else
             family=ipv4
         fi
+        if [ "$family" = "ipv6" ]; then max_prefix=128; else max_prefix=32; fi
+        if [ -n "$prefix" ]; then
+            if ! valid_prefix "$prefix" "$max_prefix"; then
+                warn "invalid subnet_mask_prefix on entry $i; ignoring"
+                prefix=
+            fi
+        fi
         is_dhcp=0
         if [ -n "$dhcp" ] || [ "$ip_origin" = "3" ]; then
             is_dhcp=1
@@ -919,24 +1055,24 @@ print_entries() {
             proto=static
         fi
 
-        iface="$(ifname_by_mac "$(normalize_mac "$mac")")" || iface=
+        if [ -n "$mac" ]; then
+            iface="$(ifname_by_mac "$mac")" || iface=
+            if [ -n "$iface" ] && ! valid_iface "$iface"; then
+                warn "unexpected interface name on entry $i; ignoring"
+                iface=
+            fi
+        else
+            iface=
+        fi
         netmask=
         if [ -n "$prefix" ] && [ "$proto" = "static" ] &&
            [ "$family" = "ipv4" ]; then
             netmask="$(prefix_to_netmask "$prefix")" || netmask=
         fi
 
-        echo "NBFT_IFACE_${i}='${iface}'"
-        echo "NBFT_MAC_${i}='${mac}'"
-        echo "NBFT_PROTO_${i}='${proto}'"
-        echo "NBFT_FAMILY_${i}='${family}'"
-        echo "NBFT_VLAN_${i}='${vlan}'"
-        echo "NBFT_IP_${i}='${ipaddr}'"
-        echo "NBFT_PREFIX_${i}='${prefix}'"
-        echo "NBFT_NETMASK_${i}='${netmask}'"
-        echo "NBFT_GATEWAY_${i}='${gateway}'"
-        echo "NBFT_DNS0_${i}='${dns1}'"
-        echo "NBFT_DNS1_${i}='${dns2}'"
+        printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+            "$iface" "$mac" "$proto" "$family" "$vlan" "$ipaddr" \
+            "$prefix" "$netmask" "$gateway" "$dns1" "$dns2"
         i=$((i + 1))
     done
 }
@@ -945,8 +1081,8 @@ print_entries() {
 # NBCT traddr and every NBFT HFI record.  Emits one ipv4/ipv6 token per entry
 # so the caller can detect mixed IPv4/IPv6 targets before configuring network.
 nbct_target_families() {
-    local f tbl= i=0 count traddr nqn hostnqn tls_trsvcid found=0
-    for f in "${NBFT_SYSFS_PATH}"/NBCT*; do
+    local f tbl='' i=0 count traddr trsvcid nqn hostnqn tls_trsvcid tls_psk found=0
+    for f in "${NVMEOF_SYSFS_PATH}"/NBCT*; do
         [ -e "$f" ] || continue
         tbl="$f"
         break
@@ -956,14 +1092,20 @@ nbct_target_families() {
     [ "$count" -gt 0 ] 2>/dev/null || return 1
     while [ "$i" -lt "$count" ]; do
         traddr="$(nbct_field "$tbl" "$i" $NBCT_TRADDR_OFF $NBCT_TRADDR_LEN)"
+        trsvcid="$(nbct_field "$tbl" "$i" $NBCT_TRSVCID_OFF $NBCT_TRSVCID_LEN)"
         nqn="$(nbct_field "$tbl" "$i" $NBCT_NQN_OFF $NBCT_NQN_LEN)"
         hostnqn="$(nbct_field "$tbl" "$i" $NBCT_HOSTNQN_OFF $NBCT_HOSTNQN_LEN)"
         tls_trsvcid="$(nbct_field "$tbl" "$i" $NBCT_TLS_TRSVCID_OFF $NBCT_TLS_TRSVCID_LEN)"
+        tls_psk="$(nbct_field "$tbl" "$i" $NBCT_TLS_PSK_OFF $NBCT_TLS_PSK_LEN)"
         traddr="$(normalize_addr "$traddr")"
+        [ -n "$trsvcid" ] || trsvcid=4420
         # Mirror nbct_connect: only entries it would attempt contribute a
-        # target family, so an incomplete TLS entry cannot cause a false
-        # mixed-family refusal.
+        # target family, so an incomplete or malformed TLS entry cannot cause
+        # a false mixed-family refusal.
         if [ -n "$traddr" ] && [ -n "$nqn" ] &&
+           [ -n "$trsvcid" ] && valid_port "$trsvcid" &&
+           ! { [ -n "$tls_trsvcid" ] && ! valid_port "$tls_trsvcid"; } &&
+           ! { [ -n "$tls_psk" ] && ! valid_hex "$tls_psk"; } &&
            ! { [ -n "$tls_trsvcid" ] && [ -z "$hostnqn" ]; } &&
            valid_ip_literal "$traddr"; then
             addr_family "$traddr"
@@ -990,6 +1132,12 @@ nbft_target_families() {
             "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .vlan" 2>/dev/null)"
         is_empty_addr "$ipaddr" && ipaddr=
         is_empty_addr "$dhcp" && dhcp=
+        if [ -n "$ipaddr" ] && ! valid_ip_literal "$ipaddr"; then
+            ipaddr=
+        fi
+        if [ -n "$dhcp" ] && ! valid_ip_literal "$dhcp"; then
+            dhcp=
+        fi
         case "$vlan" in
         0 | null | "") ;;
         *)
@@ -1025,7 +1173,7 @@ target_adrfam() {
         esac
     done
     if [ "$has4" -eq 1 ] && [ "$has6" -eq 1 ]; then
-        echo "nbft-connect: ERROR: mixed IPv4 and IPv6 targets in NBCT/NBFT; a single boot supports only one address family" >&2
+        echo "nvmeof-connect: ERROR: mixed IPv4 and IPv6 targets in NBCT/NBFT; a single boot supports only one address family" >&2
         return 2
     fi
     if [ "$has4" -eq 1 ]; then
@@ -1065,7 +1213,7 @@ do_connect() {
 
 usage() {
     cat <<EOF
-Usage: nbft-connect [options]
+Usage: nvmeof-connect [options]
 
 Framework-independent NBFT (NVMe Boot Firmware Table) consumer core.
 
@@ -1083,7 +1231,7 @@ Options:
   -h, --help         show this help
 
 Environment:
-  NBFT_SYSFS_PATH    path to the kernel ACPI table export (default: /sys/firmware/acpi/tables)
+  NVMEOF_SYSFS_PATH    path to the kernel ACPI table export (default: /sys/firmware/acpi/tables)
   NVME               path to the nvme binary (default: from PATH or /usr/sbin/nvme)
   KEYCTL             path to the keyctl binary used for TLS-PSK injection
                      (default: from PATH or /usr/bin/keyctl)

@@ -6,9 +6,25 @@ directory holds that distribution's `golden-image-setup-*.sh` template, whose
 repository sources and the pinned GRUB image and writes a single-file script
 under `dist/golden/`; the CI `golden` job uploads that directory with
 `SHA256SUMS` as the `golden-image-setup` build artifact. `golden/archlinux/`
-additionally ships `mkinitcpio-nbft/`. Installer inputs and local VM helpers are
+additionally ships `mkinitcpio-nvmeof/`. Installer inputs and local VM helpers are
 not shipped with the repository. `golden/shared/` holds the common library,
 the lock file, the build tooling and the generator.
+
+## Embedded initramfs components
+
+`golden/shared/embed-components.py` fills the template variables from
+`initramfs-nvmeof/` and `golden/shared/`. The components are installed in this
+order during phase B:
+
+1. `nvmeof-connect` (core script, mode 0755).
+2. `nvmeof-runtime` (shared runtime, mode 0644) installed to
+   `/usr/libexec/nvmeof-runtime` and embedded as `EMBED_B64_RUNTIME`.
+3. Initramfs integration: Debian/Ubuntu install `initramfs/hooks/nvmeof` and
+   `initramfs/scripts/local-top/nvmeof`; Arch installs
+   `mkinitcpio-nvmeof/{install,hooks}/nvmeof`; dracut distributions get the
+   `95nvmeof` module generated from `golden/shared/golden-common.sh`.
+4. `golden/shared/golden-common.sh` plus the GRUB EFI and Secure Boot
+   components where the distribution requires them.
 
 The GRUB image is not tracked. `golden/shared/build-grub-efi.sh` downloads
 `BOOTX64-2.14-generic.EFI` from the `grub-efi-2.14` Release and verifies the

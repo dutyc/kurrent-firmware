@@ -6,7 +6,7 @@ assignments (the DH-HMAC-CHAP secret) keyed by client MAC/hostname.
 
 The iPXE boot script does:
     chain --autofree http://<host>:8000/boot-vars?mac=${mac}&hostname=${hostname}
-and the returned body ("set nbft-secret ...") is executed as an iPXE
+and the returned body ("set nvmeof-secret ...") is executed as an iPXE
 script, making the secret available to the subsequent sanboot command.
 
 NOTE: this is a test-only endpoint.  In the real architecture this
@@ -41,7 +41,7 @@ class Handler(BaseHTTPRequestHandler):
         body = (
             "#!ipxe\n"
             f"# credentials for {query}\n"
-            f"set nbft-secret {SECRET}\n"
+            f"set nvmeof-secret {SECRET}\n"
         ).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
