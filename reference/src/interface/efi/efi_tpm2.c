@@ -534,13 +534,14 @@ static const uint8_t efi_tpm2_zeros[256];
 static void efi_tpm2_put_public_ak ( struct efi_tpm2_writer *w, int rsa ) {
 
 	if ( rsa ) {
-		efi_tpm2_put_u16 ( w, 22 );
+		efi_tpm2_put_u16 ( w, 24 );
 		efi_tpm2_put_u16 ( w, EFI_TPM2_ALG_RSA );
 		efi_tpm2_put_u16 ( w, TPM_ALG_SHA256 );
 		efi_tpm2_put_u32 ( w, EFI_TPM2_AK_ATTRIBUTES );
 		efi_tpm2_put_empty ( w );	/* authPolicy */
 		efi_tpm2_put_u16 ( w, TPM_ALG_NULL );	/* symmetric */
-		efi_tpm2_put_u16 ( w, TPM_ALG_NULL );	/* scheme */
+		efi_tpm2_put_u16 ( w, TPM_ALG_RSASSA );	/* scheme */
+		efi_tpm2_put_u16 ( w, TPM_ALG_SHA256 );
 		efi_tpm2_put_u16 ( w, 2048 );	/* keyBits */
 		efi_tpm2_put_u32 ( w, 0 );	/* exponent (default) */
 		efi_tpm2_put_empty ( w );	/* unique */
