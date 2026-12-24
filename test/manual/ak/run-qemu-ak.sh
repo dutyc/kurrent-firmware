@@ -10,6 +10,7 @@
 # Round 1 deletes both first, so it must always run before round 2.
 #
 # Usage: bash test/manual/ak/run-qemu-ak.sh <1|2> [--no-tpm] [--ek-cert]
+#        [--rsa-ak]
 #
 #   --no-tpm       run without a TPM device: akgen/akpub/ekpub/quote must
 #                  fail without crashing and the script must still finish.
@@ -17,6 +18,9 @@
 #                  EK certificate (swtpm_setup --create-ek-cert) so the
 #                  positive ek-cert-fingerprint path is covered; pass the
 #                  same flag to round 2 if it follows such a round 1.
+#   --rsa-ak       use the test firmware built with build-firmware.sh
+#                  --rsa-ak (RSA-2048 AK selection instead of ECC); the
+#                  verifier asserts ak-type=rsa2048 and an RSASSA signature.
 #   --clean-nvram  regenerate the OVMF variable store from OVMF_VARS
 #                  before booting (the swtpm state is kept), so that an
 #                  unchanged AK proves TPM NV persistence.
@@ -26,11 +30,8 @@
 # material and stay outside the repository.
 #
 # Prerequisites:
-#   build the firmware with test/manual/ak/ak-test.ipxe embedded and deploy it:
-#     make -C .cache/ipxe-upstream/src bin-x86_64-efi/ipxe.efi \
-#       EMBED=test/manual/ak/ak-test.ipxe
-#     cp .cache/ipxe-upstream/src/bin-x86_64-efi/ipxe.efi \
-#        diag/tmp/EFI/BOOT/BOOTX64.EFI
+#   build and deploy the firmware with test/manual/ak/ak-test.ipxe:
+#     bash test/manual/ak/build-firmware.sh [--rsa-ak]
 #
 #   swtpm: set SWTPM to the swtpm binary and, if it is a user-level
 #   unpack, SWTPM_LIBDIR to the library directory.
@@ -50,21 +51,26 @@ OVMF_VARS=${OVMF_VARS:-$OVMF_VARS_TEMPLATE}
 SWTPM=${SWTPM:-swtpm}
 SWTPM_LIBDIR=${SWTPM_LIBDIR:-}
 ESP=$D/tmp
-ROUND="" MODE=--tpm CLEAN_NVRAM=0 LOG="" EK_CERT=0
+ROUND="" MODE=--tpm CLEAN_NVRAM=0 LOG="" EK_CERT=0 RSA_AK=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
     1|2|3) ROUND=$1; shift ;;
     --no-tpm) MODE=--no-tpm; shift ;;
     --ek-cert) EK_CERT=1; shift ;;
+    --rsa-ak) RSA_AK=1; shift ;;
     --clean-nvram) CLEAN_NVRAM=1; shift ;;
     --log) LOG=$2; shift 2 ;;
-    *) echo "usage: $0 <1|2|3> [--no-tpm] [--ek-cert] [--clean-nvram] [--log PATH]" >&2; exit 1 ;;
+    *) echo "usage: $0 <1|2|3> [--no-tpm] [--ek-cert] [--rsa-ak] [--clean-nvram] [--log PATH]" >&2; exit 1 ;;
     esac
 done
-[ -n "$ROUND" ] || { echo "usage: $0 <1|2|3> [--no-tpm] [--ek-cert] [--clean-nvram] [--log PATH]" >&2; exit 1; }
+[ -n "$ROUND" ] || { echo "usage: $0 <1|2|3> [--no-tpm] [--ek-cert] [--rsa-ak] [--clean-nvram] [--log PATH]" >&2; exit 1; }
 if [ "$MODE" = --no-tpm ] && [ "$EK_CERT" = 1 ]; then
     echo "ERROR: --ek-cert cannot be combined with --no-tpm" >&2
+    exit 1
+fi
+if [ "$MODE" = --no-tpm ] && [ "$RSA_AK" = 1 ]; then
+    echo "ERROR: --rsa-ak cannot be combined with --no-tpm" >&2
     exit 1
 fi
 
@@ -197,6 +203,11 @@ else
         verify_args+=(--expect-ek-cert)
     else
         verify_args+=(--no-ek-cert)
+    fi
+    if [ "$RSA_AK" = 1 ]; then
+        verify_args+=(--expect-ak-type rsa2048)
+    else
+        verify_args+=(--expect-ak-type ecc_p256)
     fi
     verify_args+=("$LOG" \
         00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff)

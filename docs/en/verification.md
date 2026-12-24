@@ -52,6 +52,8 @@ bash test/manual/ak/run-qemu-ak.sh 1               # first round: akgen/akpub/ek
 bash test/manual/ak/run-qemu-ak.sh 2 --clean-nvram # reuse the AK and EK fingerprints
 bash test/manual/ak/run-qemu-ak.sh 2 --no-tpm      # no TPM: failures, no hang
 bash test/manual/ak/run-qemu-ak.sh 1 --ek-cert     # positive: provisioned fake test EK cert
+bash test/manual/ak/build-firmware.sh --rsa-ak       # temporary build selecting the RSA-2048 AK branch
+bash test/manual/ak/run-qemu-ak.sh 1 --rsa-ak       # RSA-2048 AK: ak-type=rsa2048 and RSASSA quote
 ```
 
 Each round invokes `test/manual/ak/verify-ak-quote.py` on the serial log:
@@ -65,6 +67,12 @@ Each round invokes `test/manual/ak/verify-ak-quote.py` on the serial log:
   (`swtpm_setup --create-ek-cert` with a fake test CA certificate) the
   certificate fingerprint must be present. Stand-alone checks select the
   expected presence with `--expect-ek-cert` / `--no-ek-cert`.
+- With `--rsa-ak`, the verifier requires `ak-type=rsa2048` and an
+  RSASSA-PKCS1-v1_5 signature over the quote (standalone:
+  `--expect-ak-type ecc_p256|rsa2048`). `build-firmware.sh --rsa-ak` builds a
+  temporary copy of the patched tree that selects the existing RSA-2048 AK
+  branch, because swtpm must keep the mandatory NIST P-256 curve enabled and
+  cannot refuse ECC key creation through its profile.
 
 ## Isolated cold-boot acceptance
 
