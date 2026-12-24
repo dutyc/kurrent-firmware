@@ -22,6 +22,7 @@ implementation is the control plane's attestation module.
 Usage:
   python3 test/manual/ak/verify-ak-quote.py LOG NONCE [--baseline HEX]
       [--expect-ek-cert | --no-ek-cert]
+      [--expect-ak-type ecc_p256|rsa2048]
   python3 test/manual/ak/verify-ak-quote.py --no-tpm LOG
 
 Output: one "OK ..." or "FAIL ..." line per check; exit status 1 on the
@@ -146,7 +147,7 @@ def parse_quote(blob):
     return {"signer": signer, "extra": extra, "pcr_digest": digest}
 
 
-def verify(log, nonce, baseline):
+def verify(log, nonce, baseline, expect_type=None):
     ak_public = field(log, "ak-public")
     ak_name = field(log, "ak-name")
     ak_type = field(log, "ak-type")
@@ -155,7 +156,9 @@ def verify(log, nonce, baseline):
 
     if len(ak_name) != 68 or not ak_name.startswith("000b"):
         raise Fail("ak-name is not a 68-hex SHA-256 TPM2B_NAME")
-    print("OK   ak-name %s (%s)" % (ak_name, ak_type))
+    if expect_type is not None and ak_type != expect_type:
+        raise Fail("ak-type is %s, expected %s" % (ak_type, expect_type))
+    print("OK   ak-name %s (ak-type %s)" % (ak_name, ak_type))
 
     parsed = parse_quote(quote)
     print("OK   TPMS_ATTEST: PCR 0/2/4/7 SHA-256, digest %s"
@@ -191,6 +194,7 @@ def main():
     args = sys.argv[1:]
     baseline = None
     expect_cert = None
+    expect_type = None
     no_tpm = False
     if "--baseline" in args:
         i = args.index("--baseline")
@@ -204,6 +208,12 @@ def main():
             sys.exit("--expect-ek-cert and --no-ek-cert are exclusive")
         expect_cert = False
         args.remove("--no-ek-cert")
+    if "--expect-ak-type" in args:
+        i = args.index("--expect-ak-type")
+        expect_type = args[i + 1]
+        if expect_type not in ("ecc_p256", "rsa2048"):
+            sys.exit("--expect-ak-type must be ecc_p256 or rsa2048")
+        del args[i:i + 2]
     if "--no-tpm" in args:
         no_tpm = True
         args.remove("--no-tpm")
@@ -221,7 +231,7 @@ def main():
         sys.exit(__doc__)
     log = open(args[0], "rb").read().decode("utf-8", "replace")
     try:
-        digest = verify(log, args[1], baseline)
+        digest = verify(log, args[1], baseline, expect_type)
         verify_ek(log, expect_cert)
     except Fail as exc:
         print("FAIL %s" % exc)
