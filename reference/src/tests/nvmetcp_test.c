@@ -31,12 +31,14 @@ FILE_LICENCE ( GPL2_ONLY );
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
 #include <ipxe/test.h>
 #include <ipxe/iobuf.h>
 #include <ipxe/nvmetcp.h>
+#include <ipxe/uri.h>
 
 /* Test-only forwarders onto the driver's static receive path */
 struct xfer_metadata;
@@ -46,6 +48,8 @@ extern int nvmetcp_test_socket_deliver ( struct nvmetcp_session *nvmetcp,
 					 struct io_buffer *iobuf,
 					 struct nvmetcp_rx *rx,
 					 struct xfer_metadata *meta );
+extern int nvmetcp_test_parse_root_path ( struct nvmetcp_session *nvmetcp,
+					  struct uri *uri );
 
 /* Forward declaration */
 struct self_test nvmetcp_test __self_test;
@@ -344,6 +348,79 @@ static void nvmetcp_rx_command_header ( struct nvmetcp_rx *rx, uint8_t hlen,
 }
 
 /**
+ * Report a target host parsing test
+ */
+static void nvmetcp_parse_host_test ( void ) {
+	struct nvmetcp_session nvmetcp;
+	struct uri uri;
+	int rc;
+
+	/* Bare IPv4 address is retained as-is */
+	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
+	memset ( &uri, 0, sizeof ( uri ) );
+	uri.host = "192.0.2.1";
+	uri.port = "4421";
+	uri.path = "/nqn.2026-07.com.kurrent:disk0";
+	rc = nvmetcp_test_parse_root_path ( &nvmetcp, &uri );
+	ok ( rc == 0 );
+	ok ( nvmetcp.target_host != NULL );
+	if ( nvmetcp.target_host )
+		ok ( strcmp ( nvmetcp.target_host, "192.0.2.1" ) == 0 );
+	ok ( nvmetcp.target_port == 4421 );
+	free ( nvmetcp.target_host );
+	free ( nvmetcp.subsystem_nqn );
+
+	/* Bracketed IPv6 literal is stored without brackets */
+	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
+	memset ( &uri, 0, sizeof ( uri ) );
+	uri.host = "[2001:db8::1]";
+	uri.port = "4421";
+	uri.path = "/nqn.2026-07.com.kurrent:disk0";
+	rc = nvmetcp_test_parse_root_path ( &nvmetcp, &uri );
+	ok ( rc == 0 );
+	ok ( nvmetcp.target_host != NULL );
+	if ( nvmetcp.target_host )
+		ok ( strcmp ( nvmetcp.target_host, "2001:db8::1" ) == 0 );
+	free ( nvmetcp.target_host );
+	free ( nvmetcp.subsystem_nqn );
+
+	/* Bare IPv6 literal is retained as-is */
+	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
+	memset ( &uri, 0, sizeof ( uri ) );
+	uri.host = "2001:db8::2";
+	uri.path = "/nqn.2026-07.com.kurrent:disk0";
+	rc = nvmetcp_test_parse_root_path ( &nvmetcp, &uri );
+	ok ( rc == 0 );
+	ok ( nvmetcp.target_host != NULL );
+	if ( nvmetcp.target_host )
+		ok ( strcmp ( nvmetcp.target_host, "2001:db8::2" ) == 0 );
+	free ( nvmetcp.target_host );
+	free ( nvmetcp.subsystem_nqn );
+
+	/* Malformed brackets are rejected without allocating a host */
+	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
+	memset ( &uri, 0, sizeof ( uri ) );
+	uri.host = "[2001:db8::3";
+	uri.path = "/nqn.2026-07.com.kurrent:disk0";
+	ok ( nvmetcp_test_parse_root_path ( &nvmetcp, &uri ) != 0 );
+	ok ( nvmetcp.target_host == NULL );
+
+	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
+	memset ( &uri, 0, sizeof ( uri ) );
+	uri.host = "[]";
+	uri.path = "/nqn.2026-07.com.kurrent:disk0";
+	ok ( nvmetcp_test_parse_root_path ( &nvmetcp, &uri ) != 0 );
+	ok ( nvmetcp.target_host == NULL );
+
+	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
+	memset ( &uri, 0, sizeof ( uri ) );
+	uri.host = "[192.0.2.4]";
+	uri.path = "/nqn.2026-07.com.kurrent:disk0";
+	ok ( nvmetcp_test_parse_root_path ( &nvmetcp, &uri ) != 0 );
+	ok ( nvmetcp.target_host == NULL );
+}
+
+/**
  * Report a COMMAND PDU header validation test
  */
 static void nvmetcp_rx_command_hlen_test ( void ) {
@@ -560,6 +637,9 @@ static void nvmetcp_test_exec ( void ) {
 
 	/* Identify Namespace data parsing */
 	nvmetcp_identify_ns_test ();
+
+	/* Target host parsing */
+	nvmetcp_parse_host_test ();
 
 	/* Command PDU header validation and receive bounds */
 	nvmetcp_rx_command_hlen_test ();

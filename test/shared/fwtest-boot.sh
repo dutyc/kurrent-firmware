@@ -4,6 +4,8 @@
 # 用法:
 #   bash test/shared/fwtest-boot.sh --nqn <subnqn> --secret <DHHC-1:..> --psk <hex> \
 #       [--serial FILE] [--pcap FILE] [--timeout 600] [--tap tap0fw]
+#   环境变量 TRADDR 可指定与 next-server 不同的存储目标地址（IPv6 自动加方括号），
+#   默认与 HOSTIP 相同。
 #
 # 前置:
 #   sudo bash test/shared/fwtest-net.sh setup        （隔离桥 br-fwtest + tap0fw）
@@ -20,6 +22,7 @@ TIMEOUT=${TIMEOUT:-600}
 TAP=${TAP:-tap0fw}
 BR=${BR:-br-fwtest}
 HOSTIP=${HOSTIP:-192.168.81.1}
+TRADDR=${TRADDR:-$HOSTIP}
 TRSVCID=${TRSVCID:-4421}
 MAC=${MAC:-52:54:00:81:00:01}
 HOSTNQN=${HOSTNQN:-nqn.2014-08.org.ipxe:ipxe}
@@ -47,10 +50,17 @@ done
 mkdir -p "$CACHE/fwtest/tftp" "$(dirname "$SERIAL")" "$(dirname "$PCAP")"
 cp -f "$ROOT/dist/pxe-uefi/snponly.efi" "$CACHE/fwtest/tftp/snponly.efi"
 
+TRADDR=${TRADDR#[}
+TRADDR=${TRADDR%]}
+case "$TRADDR" in
+*:*) URI_HOST="[${TRADDR}]" ;;
+*) URI_HOST=$TRADDR ;;
+esac
+
 cat > "$CACHE/fwtest/tftp/boot.ipxe" <<EOF
 #!ipxe
 set hostnqn ${HOSTNQN}
-set root-path nvme://${HOSTIP}:${TRSVCID}/${NQN}?secret=${SECRET}&tls_psk=${PSK}&tls_trsvcid=${TRSVCID}
+set root-path nvme://${URI_HOST}:${TRSVCID}/${NQN}?secret=${SECRET}&tls_psk=${PSK}&tls_trsvcid=${TRSVCID}
 echo Booting \${root-path}
 sanboot \${root-path} || goto failed
 :failed

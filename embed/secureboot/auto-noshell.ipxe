@@ -7,12 +7,17 @@
 # Only device-specific data (/devices/report, /devices/challenge, /boot-vars)
 # is fetched at runtime, over HTTPS pinned to the boot CA.
 #
-# DHCP still supplies next-server (the controller address).  An attacker on
-# the same L2 may change it, but cannot present a certificate that chains to
-# the embedded boot CA, so the chain fails closed and the machine reboots
-# instead of dropping to a shell.
+# Bounded family initialization configures IPv6 and DHCPv4 without waiting for
+# a missing family. A fixed controller address baked into sb-boot.ipxe.cfg does
+# not depend on next-server; if no fixed controller is present, sb-boot fails
+# clearly when DHCP did not provide next-server (for example IPv6-only).
 
-dhcp || goto failed
+# ifconf --timeout is in milliseconds; trailing || keeps a failed family from
+# aborting the script. The failed call closes the netdev, so reopen it before
+# the HTTPS requests in sb-boot.
+ifconf -c ipv6 --timeout 2000 ||
+ifconf -c dhcp --timeout 3500 ||
+ifopen ||
 chain sb-boot.ipxe.cfg || goto failed
 chain sb-menu-noshell.ipxe || goto failed
 exit

@@ -12,10 +12,12 @@
 # its fixes (transient -EAGAIN handling, idempotent AuthReceive with
 # unified step advancement, completion gating via completed/rx_complete
 # plus rx_cid command-id matching, Identify Namespace LBAF offset fix)
-# and the hostnqn setting override.  See ../docs/nvmeof-auth-debug-log.md.
+# and the hostnqn setting override.  Bracketed IPv6 URI hosts are
+# normalized to a bare address for socket/TLS use and for the NBCT
+# traddr field.  See ../docs/nvmeof-auth-debug-log.md.
 
 diff --git a/src/config/config.c b/src/config/config.c
-index 1995b8cd4..568508d89 100644
+index 1995b8c..568508d 100644
 --- a/src/config/config.c
 +++ b/src/config/config.c
 @@ -141,6 +141,9 @@ REQUIRE_OBJECT ( datauri );
@@ -29,7 +31,7 @@ index 1995b8cd4..568508d89 100644
  REQUIRE_OBJECT ( httpblock );
  #endif
 diff --git a/src/config/general.h b/src/config/general.h
-index 45c5c9c30..d6be19920 100644
+index 45c5c9c..d6be199 100644
 --- a/src/config/general.h
 +++ b/src/config/general.h
 @@ -78,6 +78,7 @@ FILE_SECBOOT ( PERMITTED );
@@ -41,7 +43,7 @@ index 45c5c9c30..d6be19920 100644
  
  /*****************************************************************************
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index 6faf79d32..e177ca2b8 100644
+index 6faf79d..e177ca2 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
 @@ -327,6 +327,9 @@ FILE_SECBOOT ( PERMITTED );
@@ -56,7 +58,7 @@ index 6faf79d32..e177ca2b8 100644
  #define ERRFILE_elf		      ( ERRFILE_IMAGE | 0x00010000 )
 diff --git a/src/include/ipxe/nvmetcp.h b/src/include/ipxe/nvmetcp.h
 new file mode 100644
-index 000000000..8b568d416
+index 0000000..8b568d4
 --- /dev/null
 +++ b/src/include/ipxe/nvmetcp.h
 @@ -0,0 +1,920 @@
@@ -982,10 +984,10 @@ index 000000000..8b568d416
 +#endif /* _IPXE_NVMETCP_H */
 diff --git a/src/net/tcp/nvmetcp.c b/src/net/tcp/nvmetcp.c
 new file mode 100644
-index 000000000..4d2ee8de0
+index 0000000..ea4740e
 --- /dev/null
 +++ b/src/net/tcp/nvmetcp.c
-@@ -0,0 +1,1542 @@
+@@ -0,0 +1,1587 @@
 +/*
 + * Copyright (C) 2026 kurrent-firmware contributors.
 + *
@@ -2322,6 +2324,45 @@ index 000000000..4d2ee8de0
 +}
 +
 +/**
++ * Parse target host from URI authority
++ *
++ * @v nvmetcp		NVMe/TCP session
++ * @v host		URI host field
++ * @v bare_host		Bare host (brackets stripped from IPv6 literals)
++ * @ret rc		Return status code
++ *
++ * IPv6 literals are enclosed in brackets inside a URI so that the port
++ * separator is unambiguous.  Strip them once here so that socket
++ * resolution, TLS, and the NBCT traddr field all use the bare address.
++ */
++static int nvmetcp_parse_host ( struct nvmetcp_session *nvmetcp,
++				const char *host, char **bare_host ) {
++	const char *start = host;
++	size_t len = strlen ( host );
++	char *copy;
++
++	if ( ( len > 0 ) && ( host[0] == '[' ) ) {
++		if ( ( len < 3 ) || ( host[ len - 1 ] != ']' ) ||
++		     ( ! memchr ( host + 1, ':', ( len - 2 ) ) ) ) {
++			DBGC ( nvmetcp, "invalid IPv6 host \"%s\"\n", host );
++			return -EINVAL_NO_TARGET;
++		}
++		start = ( host + 1 );
++		len -= 2;
++	}
++	if ( memchr ( start, '[', len ) || memchr ( start, ']', len ) ) {
++		DBGC ( nvmetcp, "invalid target host \"%s\"\n", host );
++		return -EINVAL_NO_TARGET;
++	}
++	copy = zalloc ( len + 1 );
++	if ( ! copy )
++		return -ENOMEM;
++	memcpy ( copy, start, len );
++	*bare_host = copy;
++	return 0;
++}
++
++/**
 + * Parse root path
 + *
 + * @v nvmetcp		NVMe/TCP session
@@ -2340,9 +2381,9 @@ index 000000000..4d2ee8de0
 +		       uri->opaque ? uri->opaque : "" );
 +		return -EINVAL_NO_TARGET;
 +	}
-+	nvmetcp->target_host = strdup ( uri->host );
-+	if ( ! nvmetcp->target_host )
-+		return -ENOMEM;
++	if ( ( rc = nvmetcp_parse_host ( nvmetcp, uri->host,
++					 &nvmetcp->target_host ) ) != 0 )
++		return rc;
 +
 +	/* Target port */
 +	nvmetcp->target_port = uri_port ( uri, NVMETCP_DEFAULT_PORT );
@@ -2369,6 +2410,12 @@ index 000000000..4d2ee8de0
 +
 +	/* TLS handoff parameters (kernel segment; carried via NBCT) */
 +	return nvmetcp_parse_tls ( nvmetcp, uri );
++}
++
++/* Test-only forwarder for the root-path parser */
++int nvmetcp_test_parse_root_path ( struct nvmetcp_session *nvmetcp,
++				   struct uri *uri ) {
++	return nvmetcp_parse_root_path ( nvmetcp, uri );
 +}
 +
 +/** NVMe host NQN setting (overrides the UUID-derived default) */
@@ -2530,7 +2577,7 @@ index 000000000..4d2ee8de0
 +};
 diff --git a/src/net/tcp/nvmetcp_auth.c b/src/net/tcp/nvmetcp_auth.c
 new file mode 100644
-index 000000000..a9765494f
+index 0000000..a976549
 --- /dev/null
 +++ b/src/net/tcp/nvmetcp_auth.c
 @@ -0,0 +1,809 @@
@@ -3345,10 +3392,10 @@ index 000000000..a9765494f
 +}
 diff --git a/src/tests/nvmetcp_test.c b/src/tests/nvmetcp_test.c
 new file mode 100644
-index 000000000..389ed2fad
+index 0000000..f884043
 --- /dev/null
 +++ b/src/tests/nvmetcp_test.c
-@@ -0,0 +1,581 @@
+@@ -0,0 +1,661 @@
 +/*
 + * Copyright (C) 2026 kurrent-firmware contributors.
 + *
@@ -3382,12 +3429,14 @@ index 000000000..389ed2fad
 +
 +#include <stddef.h>
 +#include <stdint.h>
++#include <stdlib.h>
 +#include <string.h>
 +#include <assert.h>
 +#include <errno.h>
 +#include <ipxe/test.h>
 +#include <ipxe/iobuf.h>
 +#include <ipxe/nvmetcp.h>
++#include <ipxe/uri.h>
 +
 +/* Test-only forwarders onto the driver's static receive path */
 +struct xfer_metadata;
@@ -3397,6 +3446,8 @@ index 000000000..389ed2fad
 +					 struct io_buffer *iobuf,
 +					 struct nvmetcp_rx *rx,
 +					 struct xfer_metadata *meta );
++extern int nvmetcp_test_parse_root_path ( struct nvmetcp_session *nvmetcp,
++					  struct uri *uri );
 +
 +/* Forward declaration */
 +struct self_test nvmetcp_test __self_test;
@@ -3695,6 +3746,79 @@ index 000000000..389ed2fad
 +}
 +
 +/**
++ * Report a target host parsing test
++ */
++static void nvmetcp_parse_host_test ( void ) {
++	struct nvmetcp_session nvmetcp;
++	struct uri uri;
++	int rc;
++
++	/* Bare IPv4 address is retained as-is */
++	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
++	memset ( &uri, 0, sizeof ( uri ) );
++	uri.host = "192.0.2.1";
++	uri.port = "4421";
++	uri.path = "/nqn.2026-07.com.kurrent:disk0";
++	rc = nvmetcp_test_parse_root_path ( &nvmetcp, &uri );
++	ok ( rc == 0 );
++	ok ( nvmetcp.target_host != NULL );
++	if ( nvmetcp.target_host )
++		ok ( strcmp ( nvmetcp.target_host, "192.0.2.1" ) == 0 );
++	ok ( nvmetcp.target_port == 4421 );
++	free ( nvmetcp.target_host );
++	free ( nvmetcp.subsystem_nqn );
++
++	/* Bracketed IPv6 literal is stored without brackets */
++	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
++	memset ( &uri, 0, sizeof ( uri ) );
++	uri.host = "[2001:db8::1]";
++	uri.port = "4421";
++	uri.path = "/nqn.2026-07.com.kurrent:disk0";
++	rc = nvmetcp_test_parse_root_path ( &nvmetcp, &uri );
++	ok ( rc == 0 );
++	ok ( nvmetcp.target_host != NULL );
++	if ( nvmetcp.target_host )
++		ok ( strcmp ( nvmetcp.target_host, "2001:db8::1" ) == 0 );
++	free ( nvmetcp.target_host );
++	free ( nvmetcp.subsystem_nqn );
++
++	/* Bare IPv6 literal is retained as-is */
++	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
++	memset ( &uri, 0, sizeof ( uri ) );
++	uri.host = "2001:db8::2";
++	uri.path = "/nqn.2026-07.com.kurrent:disk0";
++	rc = nvmetcp_test_parse_root_path ( &nvmetcp, &uri );
++	ok ( rc == 0 );
++	ok ( nvmetcp.target_host != NULL );
++	if ( nvmetcp.target_host )
++		ok ( strcmp ( nvmetcp.target_host, "2001:db8::2" ) == 0 );
++	free ( nvmetcp.target_host );
++	free ( nvmetcp.subsystem_nqn );
++
++	/* Malformed brackets are rejected without allocating a host */
++	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
++	memset ( &uri, 0, sizeof ( uri ) );
++	uri.host = "[2001:db8::3";
++	uri.path = "/nqn.2026-07.com.kurrent:disk0";
++	ok ( nvmetcp_test_parse_root_path ( &nvmetcp, &uri ) != 0 );
++	ok ( nvmetcp.target_host == NULL );
++
++	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
++	memset ( &uri, 0, sizeof ( uri ) );
++	uri.host = "[]";
++	uri.path = "/nqn.2026-07.com.kurrent:disk0";
++	ok ( nvmetcp_test_parse_root_path ( &nvmetcp, &uri ) != 0 );
++	ok ( nvmetcp.target_host == NULL );
++
++	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
++	memset ( &uri, 0, sizeof ( uri ) );
++	uri.host = "[192.0.2.4]";
++	uri.path = "/nqn.2026-07.com.kurrent:disk0";
++	ok ( nvmetcp_test_parse_root_path ( &nvmetcp, &uri ) != 0 );
++	ok ( nvmetcp.target_host == NULL );
++}
++
++/**
 + * Report a COMMAND PDU header validation test
 + */
 +static void nvmetcp_rx_command_hlen_test ( void ) {
@@ -3912,6 +4036,9 @@ index 000000000..389ed2fad
 +	/* Identify Namespace data parsing */
 +	nvmetcp_identify_ns_test ();
 +
++	/* Target host parsing */
++	nvmetcp_parse_host_test ();
++
 +	/* Command PDU header validation and receive bounds */
 +	nvmetcp_rx_command_hlen_test ();
 +	nvmetcp_rx_command_deliver_test ();
@@ -3931,7 +4058,7 @@ index 000000000..389ed2fad
 +	.exec = nvmetcp_test_exec,
 +};
 diff --git a/src/tests/tests.c b/src/tests/tests.c
-index f183cba15..c952cf08a 100644
+index f183cba..c952cf0 100644
 --- a/src/tests/tests.c
 +++ b/src/tests/tests.c
 @@ -73,6 +73,7 @@ REQUIRE_OBJECT ( bitops_test );

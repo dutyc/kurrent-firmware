@@ -1350,6 +1350,45 @@ static int nvmetcp_parse_tls ( struct nvmetcp_session *nvmetcp,
 }
 
 /**
+ * Parse target host from URI authority
+ *
+ * @v nvmetcp		NVMe/TCP session
+ * @v host		URI host field
+ * @v bare_host		Bare host (brackets stripped from IPv6 literals)
+ * @ret rc		Return status code
+ *
+ * IPv6 literals are enclosed in brackets inside a URI so that the port
+ * separator is unambiguous.  Strip them once here so that socket
+ * resolution, TLS, and the NBCT traddr field all use the bare address.
+ */
+static int nvmetcp_parse_host ( struct nvmetcp_session *nvmetcp,
+				const char *host, char **bare_host ) {
+	const char *start = host;
+	size_t len = strlen ( host );
+	char *copy;
+
+	if ( ( len > 0 ) && ( host[0] == '[' ) ) {
+		if ( ( len < 3 ) || ( host[ len - 1 ] != ']' ) ||
+		     ( ! memchr ( host + 1, ':', ( len - 2 ) ) ) ) {
+			DBGC ( nvmetcp, "invalid IPv6 host \"%s\"\n", host );
+			return -EINVAL_NO_TARGET;
+		}
+		start = ( host + 1 );
+		len -= 2;
+	}
+	if ( memchr ( start, '[', len ) || memchr ( start, ']', len ) ) {
+		DBGC ( nvmetcp, "invalid target host \"%s\"\n", host );
+		return -EINVAL_NO_TARGET;
+	}
+	copy = zalloc ( len + 1 );
+	if ( ! copy )
+		return -ENOMEM;
+	memcpy ( copy, start, len );
+	*bare_host = copy;
+	return 0;
+}
+
+/**
  * Parse root path
  *
  * @v nvmetcp		NVMe/TCP session
@@ -1368,9 +1407,9 @@ static int nvmetcp_parse_root_path ( struct nvmetcp_session *nvmetcp,
 		       uri->opaque ? uri->opaque : "" );
 		return -EINVAL_NO_TARGET;
 	}
-	nvmetcp->target_host = strdup ( uri->host );
-	if ( ! nvmetcp->target_host )
-		return -ENOMEM;
+	if ( ( rc = nvmetcp_parse_host ( nvmetcp, uri->host,
+					 &nvmetcp->target_host ) ) != 0 )
+		return rc;
 
 	/* Target port */
 	nvmetcp->target_port = uri_port ( uri, NVMETCP_DEFAULT_PORT );
@@ -1397,6 +1436,12 @@ static int nvmetcp_parse_root_path ( struct nvmetcp_session *nvmetcp,
 
 	/* TLS handoff parameters (kernel segment; carried via NBCT) */
 	return nvmetcp_parse_tls ( nvmetcp, uri );
+}
+
+/* Test-only forwarder for the root-path parser */
+int nvmetcp_test_parse_root_path ( struct nvmetcp_session *nvmetcp,
+				   struct uri *uri ) {
+	return nvmetcp_parse_root_path ( nvmetcp, uri );
 }
 
 /** NVMe host NQN setting (overrides the UUID-derived default) */

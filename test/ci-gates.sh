@@ -125,6 +125,7 @@ gate_embed() {
 
 gate_regress() {
     bash test/shared/test-golden-script-regressions.sh
+    bash test/shared/test-secureboot-build.sh
     echo "golden script regressions: OK"
 }
 

@@ -99,7 +99,9 @@ script installs each distribution's official chain in stage E:
   rd.neednet=1 nbft_auto systemd.mask=NetworkManager.service
   console=ttyS0,115200`, plus `rd.lvm.lv=<vg>/<lv>` for an LVM root) into the
   distribution GRUB configuration. Distributions using BLS mirror them into
-  `/boot/loader/entries/*.conf` through `grubby --update-kernel=ALL`.
+  `/boot/loader/entries/*.conf` through `grubby --update-kernel=ALL`. The
+  initramfs configures only the IPv4 or IPv6 family of the NBCT/NBFT target, so
+  a single-stack boot does not wait for the other family.
 - Debian 12 requires a matching shim and GRUB pair; the lock pins shim 15.8
   with GRUB 2.06. Its initramfs must contain `tlshd` and an nvme-cli that
   supports `--tls`.

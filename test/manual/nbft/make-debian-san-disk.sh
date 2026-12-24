@@ -218,7 +218,7 @@ terminal_output serial
 menuentry "Debian 13 (trixie) NVMe/TCP SAN" {
 	search --no-floppy --fs-uuid $ROOTFS_UUID --set=root
 	linux /boot/vmlinuz-$KVER root=PARTUUID=$ROOTFS_PARTUUID \
-		ip=dhcp ipv6.disable=1 nbft_auto rootwait console=ttyS0,115200
+		ip=dhcp nbft_auto rootwait console=ttyS0,115200
 	initrd /boot/initrd.img-$KVER
 }
 EOF

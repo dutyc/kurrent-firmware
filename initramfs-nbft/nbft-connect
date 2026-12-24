@@ -113,6 +113,137 @@ nbct_field() {
        count="$4" 2>/dev/null | tr -d '\000'
 }
 
+# Strip URI-style brackets from an IPv6 literal; leave IPv4 unchanged.
+normalize_addr() {
+    local a="$1"
+    case "$a" in
+    \[*\])
+        a="${a#\[}"
+        a="${a%\]}"
+        ;;
+    esac
+    printf '%s\n' "$a"
+}
+
+# Return success for an unset NBFT address field.  libnvme renders an
+# all-zero 16-byte address as "::" (even for IPv4-mapped fields); JSON
+# producers may also use null or 0.0.0.0.
+is_empty_addr() {
+    case "$1" in
+    ''|null|::|0.0.0.0) return 0 ;;
+    esac
+    return 1
+}
+
+# Print the address family of a literal address.
+addr_family() {
+    case "$1" in
+    *:*) printf '%s\n' ipv6 ;;
+    *) printf '%s\n' ipv4 ;;
+    esac
+}
+
+# Strict numeric IP literal validation.  Rejects hostnames, brackets, zone
+# ids, whitespace, control characters and malformed/out-of-range addresses so
+# an untrusted NBCT/NBFT field never reaches argv, grep patterns or /etc/hosts.
+valid_ipv4() {
+    local ip="$1" o1 o2 o3 o4 rest o
+    case "$ip" in
+    ''|*[!0-9.]*|.*|*.|*..*) return 1 ;;
+    esac
+    IFS=. read -r o1 o2 o3 o4 rest <<EOF
+$ip
+EOF
+    [ -n "$o4" ] && [ -z "$rest" ] || return 1
+    for o in "$o1" "$o2" "$o3" "$o4"; do
+        case "$o" in
+        ''|*[!0-9]*|0?*) return 1 ;;
+        esac
+        [ "${#o}" -le 3 ] || return 1
+        [ "$o" -le 255 ] 2>/dev/null || return 1
+    done
+    return 0
+}
+
+ipv6_group_count() {
+    local side="$1" part groups=0
+    [ -n "$side" ] || { printf '0\n'; return 0; }
+    case "$side" in *::*|:*|*:) return 1 ;; esac
+    while :; do
+        part="${side%%:*}"
+        case "$part" in
+        ''|*[!0-9A-Fa-f]*) return 1 ;;
+        esac
+        [ "${#part}" -le 4 ] || return 1
+        groups=$((groups + 1))
+        case "$side" in
+        *:*) side="${side#*:}" ;;
+        *) break ;;
+        esac
+    done
+    printf '%s\n' "$groups"
+}
+
+valid_ipv6() {
+    local ip="$1" tail left right left_count right_count total
+    case "$ip" in
+    ''|*[!0-9A-Fa-f:.]*) return 1 ;;
+    esac
+    case "$ip" in
+    *.*)
+        case "$ip" in
+        *:*) ;;
+        *) return 1 ;;
+        esac
+        tail="${ip##*:}"
+        valid_ipv4 "$tail" || return 1
+        ip="${ip%:*}:0:0"
+        ;;
+    esac
+    case "$ip" in
+    *:::*|*::*::*) return 1 ;;
+    esac
+    case "$ip" in
+    *::*)
+        left="${ip%%::*}"
+        right="${ip#*::}"
+        left_count="$(ipv6_group_count "$left")" || return 1
+        right_count="$(ipv6_group_count "$right")" || return 1
+        total=$((left_count + right_count))
+        [ "$total" -le 7 ] || return 1
+        ;;
+    *)
+        total="$(ipv6_group_count "$ip")" || return 1
+        [ "$total" -eq 8 ] || return 1
+        ;;
+    esac
+    return 0
+}
+
+valid_ip_literal() {
+    local a="$1"
+    case "$a" in
+    ''|*[!0-9A-Fa-f:.]*) return 1 ;;
+    esac
+    case "$a" in
+    *:*) valid_ipv6 "$a" ;;
+    *) valid_ipv4 "$a" ;;
+    esac
+}
+
+# Number of entries in an NBCT table, from nbct_header.count.
+nbct_count() {
+    local count
+    # Klibc-only initramfs images ship no wc/od/stat.  Append a sentinel so a
+    # trailing newline (count 10) survives command substitution; strip NUL
+    # explicitly so bash 4.4+ does not warn before returning empty for zero.
+    count=$( { dd if="$1" bs=1 skip=$NBCT_HDR_OFF count=1 2>/dev/null
+               printf x; } | tr -d '\000' 2>/dev/null )
+    count=${count%x}
+    [ -n "$count" ] || { printf '%s\n' 0; return 0; }
+    printf '%d\n' "'$count" 2>/dev/null || printf '%s\n' 0
+}
+
 # --- TLS-PSK injection (kernel global .nvme keyring) ------------------------
 #
 # The kernel resolves the TLS pre-shared key from a `psk` key whose
@@ -130,6 +261,20 @@ KEYS_FILE="${KEYS_FILE:-/proc/keys}"
 # Host table used to pin TLS target addresses for tlshd's reverse lookup;
 # overridable for the same reason.
 HOSTS_FILE="${HOSTS_FILE:-/etc/hosts}"
+
+# Pin a target address for tlshd's reverse lookup.  IPv6 addresses are
+# stored in /etc/hosts in bare form (no brackets); the address is validated
+# and matched as a fixed line, never interpolated into a regex.
+pin_hosts_entry() {
+    local addr="$1"
+    if ! valid_ip_literal "$addr"; then
+        warn "refusing to pin invalid target address"
+        return 1
+    fi
+    if ! grep -Fxq -- "$addr nvmeof-target" "$HOSTS_FILE" 2>/dev/null; then
+        printf "%s %s\n" "$addr" "nvmeof-target" >> "$HOSTS_FILE"
+    fi
+}
 
 # Find the serial of the kernel ".nvme" keyring.  keyctl needs it in 0x form:
 # a bare number is parsed as decimal, so a hex serial containing letters would
@@ -195,18 +340,8 @@ nbct_connect() {
     done
     [ -n "$tbl" ] || return 1
 
-    # Entry count comes from the nbct_header byte, which the firmware
-    # always writes.  Klibc-only initramfs images (Debian 13) ship no
-    # wc/od/stat, so the size-derived formula is unavailable; the single
-    # header byte round-trips through command substitution and ord().
-    # Append a sentinel so a trailing newline (count 10) survives the
-    # command substitution; a NUL (count 0) still reads back empty.
-    count=$( { dd if="$tbl" bs=1 skip=$NBCT_HDR_OFF count=1 2>/dev/null
-               printf x; } )
-    count=${count%x}
-    [ -n "$count" ] || return 0
-    count=$(printf '%d' "'$count") || return 0
-    [ "$count" -gt 0 ] || return 0
+    count="$(nbct_count "$tbl")"
+    [ "$count" -gt 0 ] 2>/dev/null || return 0
 
     i=0
     while [ "$i" -lt "$count" ]; do
@@ -217,9 +352,16 @@ nbct_connect() {
         secret="$(nbct_field "$tbl" "$i" $NBCT_SECRET_OFF $NBCT_SECRET_LEN)"
         tls_trsvcid="$(nbct_field "$tbl" "$i" $NBCT_TLS_TRSVCID_OFF $NBCT_TLS_TRSVCID_LEN)"
         tls_psk="$(nbct_field "$tbl" "$i" $NBCT_TLS_PSK_OFF $NBCT_TLS_PSK_LEN)"
+        traddr="$(normalize_addr "$traddr")"
 
         if [ -z "$traddr" ] || [ -z "$nqn" ]; then
             warn "NBCT entry $i incomplete (traddr='${traddr}' nqn='${nqn}')"
+            rc=1
+            i=$((i + 1))
+            continue
+        fi
+        if ! valid_ip_literal "$traddr"; then
+            warn "NBCT entry $i has invalid traddr (expected IPv4/IPv6 literal)"
             rc=1
             i=$((i + 1))
             continue
@@ -236,10 +378,12 @@ nbct_connect() {
             # getnameinfo(NI_NAMEREQD) before starting the handshake.  An
             # initramfs has no NSS data or PTR records, so the lookup would
             # fail and tlshd would abort the upcall (the kernel then reports
-            # a handshake timeout).  Pin the address locally instead.
-            if ! grep -qE "^[^#]*[[:space:]]${traddr}([[:space:]]|$)" \
-                    "$HOSTS_FILE" 2>/dev/null; then
-                printf "%s %s\n" "$traddr" "nvmeof-target" >> "$HOSTS_FILE"
+            # a handshake timeout).  Pin the bare address locally instead.
+            if ! pin_hosts_entry "$traddr"; then
+                warn "NBCT entry $i could not pin its target address"
+                rc=1
+                i=$((i + 1))
+                continue
             fi
             if [ -z "$hostnqn" ]; then
                 warn "NBCT entry $i requests TLS but carries no hostnqn"
@@ -391,6 +535,21 @@ selftest() {
     else
         fail=1
     fi
+    if selftest_nbct_ipv6; then
+        echo "NBCT IPv6 parsing and hosts pin: OK"
+    else
+        fail=1
+    fi
+    if selftest_ip_literals; then
+        echo "IP literal validation: OK"
+    else
+        fail=1
+    fi
+    if selftest_target_adrfam; then
+        echo "NBCT target address family: OK"
+    else
+        fail=1
+    fi
 
     if [ "$fail" -eq 0 ]; then
         echo "nbft-connect selftest: OK"
@@ -475,6 +634,157 @@ selftest_nbct() {
     return "$fail"
 }
 
+# Verify IPv6 NBCT parsing, bare-address normalization, connect argv and
+# the /etc/hosts pin used by tlshd.
+selftest_nbct_ipv6() {
+    local dir fail=0 got log mock hosts rc=0 saved_nvme
+    dir="${TMPDIR:-/tmp}/nbct-selftest-ipv6.$$"
+    rm -rf "$dir"
+    mkdir -p "$dir" || return 1
+    log="$dir/connect.log"
+    hosts="$dir/hosts"
+    mock="$dir/nvme"
+    : > "$log"
+    : > "$hosts"
+    cat > "$mock" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$log"
+EOF
+    chmod +x "$mock"
+
+    # Standard ACPI header (36 bytes) + nbct_header count 2.
+    printf 'NBCT' > "$dir/NBCT"
+    printf '\050\011\000\000' >> "$dir/NBCT"   # length 2344 (le32)
+    printf '\001\000' >> "$dir/NBCT"
+    printf 'IPXE00' >> "$dir/NBCT"
+    printf 'NBCTTEST' >> "$dir/NBCT"
+    printf '\001\000\000\000' >> "$dir/NBCT"
+    printf 'IPXE' >> "$dir/NBCT"
+    printf '\001\000\000\000' >> "$dir/NBCT"
+    printf '\002\000\000\000' >> "$dir/NBCT"
+    build_nbct_entry "$dir/NBCT" '2001:db8::10' '4420' 'nqn.2026-08.test:disk6' \
+        'nqn.2026-08.test:host6' '' '4421' ''
+    build_nbct_entry "$dir/NBCT" '[2001:db8::11]' '4420' 'nqn.2026-08.test:disk7' \
+        'nqn.2026-08.test:host7' '' '4421' ''
+
+    got="$(nbct_field "$dir/NBCT" 0 $NBCT_TRADDR_OFF $NBCT_TRADDR_LEN)"
+    [ "$got" = "2001:db8::10" ] || { echo "FAIL IPv6 traddr: $got" >&2; fail=1; }
+
+    (
+        export NBFT_SYSFS_PATH="$dir" NVME="$mock" HOSTS_FILE="$hosts"
+        nbct_connect
+    ) >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 0 ] || { echo "FAIL IPv6 connect rc: $rc" >&2; fail=1; }
+
+    got="$(grep -F 'connect -t tcp -a 2001:db8::10 -s 4421 -n nqn.2026-08.test:disk6 -q nqn.2026-08.test:host6 --hostid 11111111-2222-3333-4444-555555555555 --tls' "$log" || true)"
+    [ -n "$got" ] || { echo "FAIL IPv6 connect argv (bare): $log" >&2; fail=1; }
+    got="$(grep -F 'connect -t tcp -a 2001:db8::11 -s 4421 -n nqn.2026-08.test:disk7 -q nqn.2026-08.test:host7 --hostid 11111111-2222-3333-4444-555555555555 --tls' "$log" || true)"
+    [ -n "$got" ] || { echo "FAIL bracketed IPv6 normalization: $log" >&2; fail=1; }
+    if grep -Fq '[' "$log"; then
+        echo "FAIL bracketed address passed to nvme" >&2
+        fail=1
+    fi
+    if grep -Fq '2001:db8::10 nvmeof-target' "$hosts" &&
+       grep -Fq '2001:db8::11 nvmeof-target' "$hosts"; then
+        :
+    else
+        echo "FAIL IPv6 hosts pin: $(cat "$hosts")" >&2
+        fail=1
+    fi
+    if grep -Fq '[' "$hosts"; then
+        echo "FAIL bracketed address pinned in hosts" >&2
+        fail=1
+    fi
+
+    saved_nvme=$NVME
+    NVME=/bin/false
+    NBFT_SYSFS_PATH="$dir"
+    got="$(target_adrfam)"
+    NVME=$saved_nvme
+    [ "$got" = "ipv6" ] || { echo "FAIL target_adrfam: $got" >&2; fail=1; }
+
+    rm -rf "$dir"
+    return "$fail"
+}
+
+# Strict numeric IP literal validation: accept standard IPv4/IPv6 forms,
+# reject malformed values, whitespace/control characters, zone ids and
+# bracketed URI forms (normalization strips brackets first).
+selftest_ip_literals() {
+    local fail=0 addr
+    for addr in 192.0.2.1 0.0.0.0 255.255.255.255 \
+        2001:db8::1 :: ::1 1:2:3:4:5:6:7:8 '::ffff:192.0.2.1'; do
+        if ! valid_ip_literal "$addr"; then
+            echo "FAIL valid IP rejected: $addr" >&2
+            fail=1
+        fi
+    done
+    for addr in '' 192.0.2 192.0.2.256 01.2.3.4 '192.0.2.1 ' \
+        'fe80::1%eth0' '2001:db8:::1' '::1::2' '1:2:3:4:5:6:7:8:9' \
+        '2001:db8::g' '[2001:db8::1]'; do
+        if valid_ip_literal "$addr"; then
+            echo "FAIL invalid IP accepted: <$addr>" >&2
+            fail=1
+        fi
+    done
+    return "$fail"
+}
+
+# Multi-entry NBCT target address family: mixed IPv4/IPv6 must fail closed
+# with an error explaining that one boot supports a single family, while an
+# all-same-family table still reports that family.
+selftest_target_adrfam() {
+    local dir fail=0 got rc saved_nvme
+    dir="${TMPDIR:-/tmp}/nbct-selftest-adrfam.$$"
+    rm -rf "$dir"
+    mkdir -p "$dir" || return 1
+    saved_nvme=$NVME
+    NVME=/bin/false
+    NBFT_SYSFS_PATH="$dir"
+
+    printf 'NBCT' > "$dir/NBCT"
+    printf '\050\011\000\000' >> "$dir/NBCT"
+    printf '\001\000' >> "$dir/NBCT"
+    printf 'IPXE00' >> "$dir/NBCT"
+    printf 'NBCTTEST' >> "$dir/NBCT"
+    printf '\001\000\000\000' >> "$dir/NBCT"
+    printf 'IPXE' >> "$dir/NBCT"
+    printf '\001\000\000\000' >> "$dir/NBCT"
+    printf '\002\000\000\000' >> "$dir/NBCT"
+    build_nbct_entry "$dir/NBCT" '192.0.2.60' '4420' 'nqn.2026-08.test:disk0' \
+        '' '' '' ''
+    build_nbct_entry "$dir/NBCT" '2001:db8::60' '4420' 'nqn.2026-08.test:disk1' \
+        '' '' '' ''
+    rc=0
+    got="$(target_adrfam 2>"$dir/err")" || rc=$?
+    [ "$rc" -eq 2 ] || { echo "FAIL mixed target_adrfam rc: $rc" >&2; fail=1; }
+    [ -z "$got" ] || { echo "FAIL mixed target_adrfam output: $got" >&2; fail=1; }
+    grep -Fq 'single boot supports only one address family' "$dir/err" ||
+        { echo "FAIL mixed target_adrfam error: $(cat "$dir/err")" >&2; fail=1; }
+
+    printf 'NBCT' > "$dir/NBCT"
+    printf '\050\011\000\000' >> "$dir/NBCT"
+    printf '\001\000' >> "$dir/NBCT"
+    printf 'IPXE00' >> "$dir/NBCT"
+    printf 'NBCTTEST' >> "$dir/NBCT"
+    printf '\001\000\000\000' >> "$dir/NBCT"
+    printf 'IPXE' >> "$dir/NBCT"
+    printf '\001\000\000\000' >> "$dir/NBCT"
+    printf '\002\000\000\000' >> "$dir/NBCT"
+    build_nbct_entry "$dir/NBCT" '192.0.2.61' '4420' 'nqn.2026-08.test:disk2' \
+        '' '' '' ''
+    build_nbct_entry "$dir/NBCT" '192.0.2.62' '4420' 'nqn.2026-08.test:disk3' \
+        '' '' '' ''
+    rc=0
+    got="$(target_adrfam 2>"$dir/err")" || rc=$?
+    [ "$rc" -eq 0 ] || { echo "FAIL same-family target_adrfam rc: $rc" >&2; fail=1; }
+    [ "$got" = "ipv4" ] || { echo "FAIL same-family target_adrfam: $got" >&2; fail=1; }
+
+    NVME=$saved_nvme
+    rm -rf "$dir"
+    return "$fail"
+}
+
 # Append one fixed-size NBCT entry (NBCT_ENTRY_LEN bytes) to $1.
 build_nbct_entry() {
     local i
@@ -513,6 +823,7 @@ build_nbct_entry() {
 #   NBFT_IFACE_N=<kernel ifname by MAC, empty if unknown>
 #   NBFT_MAC_N=...
 #   NBFT_PROTO_N=dhcp|dhcp6|static
+#   NBFT_FAMILY_N=ipv4|ipv6
 #   NBFT_VLAN_N=<VID or empty>
 #   NBFT_IP_N=...
 #   NBFT_PREFIX_N=...
@@ -539,7 +850,8 @@ print_entries() {
     }
 
     echo "NBFT_ENTRY_COUNT=${count}"
-    local i=0 mac iface proto vlan ipaddr prefix netmask gateway dns1 dns2 dhcp
+    local i=0 mac iface proto family vlan ipaddr prefix netmask gateway dns1 dns2 dhcp
+    local ip_origin dhcp_override is_dhcp
     while [ "$i" -lt "$count" ]; do
         mac="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .mac_addr")"
         # NOTE: the select above is a safe way to walk a flat hfi list;
@@ -552,13 +864,25 @@ print_entries() {
         dns2="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .secondary_dns_ipaddr")"
         vlan="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .vlan")"
         dhcp="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .dhcp_server_ipaddr")"
+        ip_origin="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .ip_origin")"
+        dhcp_override="$(echo "$json" | "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .dhcp_override")"
 
         [ "$mac" = "null" ] && mac=
-        [ "$ipaddr" = "null" ] && ipaddr=
-        [ "$gateway" = "null" ] && gateway=
-        [ "$dns1" = "null" ] && dns1=
-        [ "$dns2" = "null" ] && dns2=
-        [ "$dhcp" = "null" ] && dhcp=
+        is_empty_addr "$ipaddr" && ipaddr=
+        is_empty_addr "$gateway" && gateway=
+        is_empty_addr "$dns1" && dns1=
+        is_empty_addr "$dns2" && dns2=
+        is_empty_addr "$dhcp" && dhcp=
+        case "$ip_origin" in
+        null | "") ip_origin= ;;
+        esac
+        case "$dhcp_override" in
+        null | "") dhcp_override= ;;
+        esac
+        if [ -n "$dhcp" ] && ! valid_ip_literal "$dhcp"; then
+            warn "invalid dhcp_server_ipaddr: $dhcp"
+            dhcp=
+        fi
         mac="$(normalize_mac "$mac")"
         case "$vlan" in
         null | 0 | "") vlan= ;;
@@ -568,20 +892,28 @@ print_entries() {
         null | "") prefix= ;;
         esac
 
-        # Determine protocol: dhcp_server_ipaddr set means DHCP;
-        # an IPv6-looking address means dhcp6.
-        if [ -n "$dhcp" ]; then
-            case "$dhcp" in
-            *:*)
-                proto=dhcp6
-                ;;
-            *.*.*.*)
-                proto=dhcp
-                ;;
-            *)
-                warn "invalid dhcp_server_ipaddr: $dhcp"
-                proto=dhcp
-                ;;
+        # Determine address family first, then protocol.  DHCP_OVERRIDE is
+        # the NBFT flag for addresses populated by DHCP; ip_origin 3 is the
+        # NL_PREFIX_ORIGIN DHCP value.  dhcp_server_ipaddr is accepted as a
+        # fallback when those fields are absent from older JSON output.
+        if [ -n "$ipaddr" ]; then
+            family="$(addr_family "$ipaddr")"
+        elif [ -n "$dhcp" ]; then
+            family="$(addr_family "$dhcp")"
+        else
+            family=ipv4
+        fi
+        is_dhcp=0
+        if [ -n "$dhcp" ] || [ "$ip_origin" = "3" ]; then
+            is_dhcp=1
+        fi
+        case "$dhcp_override" in
+        1 | true) is_dhcp=1 ;;
+        esac
+        if [ "$is_dhcp" -eq 1 ]; then
+            case "$family" in
+            ipv6) proto=dhcp6 ;;
+            *) proto=dhcp ;;
             esac
         else
             proto=static
@@ -589,13 +921,15 @@ print_entries() {
 
         iface="$(ifname_by_mac "$(normalize_mac "$mac")")" || iface=
         netmask=
-        if [ -n "$prefix" ] && [ "$proto" = "static" ]; then
+        if [ -n "$prefix" ] && [ "$proto" = "static" ] &&
+           [ "$family" = "ipv4" ]; then
             netmask="$(prefix_to_netmask "$prefix")" || netmask=
         fi
 
         echo "NBFT_IFACE_${i}='${iface}'"
         echo "NBFT_MAC_${i}='${mac}'"
         echo "NBFT_PROTO_${i}='${proto}'"
+        echo "NBFT_FAMILY_${i}='${family}'"
         echo "NBFT_VLAN_${i}='${vlan}'"
         echo "NBFT_IP_${i}='${ipaddr}'"
         echo "NBFT_PREFIX_${i}='${prefix}'"
@@ -605,6 +939,104 @@ print_entries() {
         echo "NBFT_DNS1_${i}='${dns2}'"
         i=$((i + 1))
     done
+}
+
+# Print the address families of all usable boot targets: every non-empty
+# NBCT traddr and every NBFT HFI record.  Emits one ipv4/ipv6 token per entry
+# so the caller can detect mixed IPv4/IPv6 targets before configuring network.
+nbct_target_families() {
+    local f tbl= i=0 count traddr nqn hostnqn tls_trsvcid found=0
+    for f in "${NBFT_SYSFS_PATH}"/NBCT*; do
+        [ -e "$f" ] || continue
+        tbl="$f"
+        break
+    done
+    [ -n "$tbl" ] || return 1
+    count="$(nbct_count "$tbl")"
+    [ "$count" -gt 0 ] 2>/dev/null || return 1
+    while [ "$i" -lt "$count" ]; do
+        traddr="$(nbct_field "$tbl" "$i" $NBCT_TRADDR_OFF $NBCT_TRADDR_LEN)"
+        nqn="$(nbct_field "$tbl" "$i" $NBCT_NQN_OFF $NBCT_NQN_LEN)"
+        hostnqn="$(nbct_field "$tbl" "$i" $NBCT_HOSTNQN_OFF $NBCT_HOSTNQN_LEN)"
+        tls_trsvcid="$(nbct_field "$tbl" "$i" $NBCT_TLS_TRSVCID_OFF $NBCT_TLS_TRSVCID_LEN)"
+        traddr="$(normalize_addr "$traddr")"
+        # Mirror nbct_connect: only entries it would attempt contribute a
+        # target family, so an incomplete TLS entry cannot cause a false
+        # mixed-family refusal.
+        if [ -n "$traddr" ] && [ -n "$nqn" ] &&
+           ! { [ -n "$tls_trsvcid" ] && [ -z "$hostnqn" ]; } &&
+           valid_ip_literal "$traddr"; then
+            addr_family "$traddr"
+            found=1
+        fi
+        i=$((i + 1))
+    done
+    [ "$found" -eq 1 ]
+}
+
+nbft_target_families() {
+    local json count i ipaddr dhcp vlan found=0
+    json="$("${NVME}" nbft show -H -o json 2>/dev/null)" || return 1
+    count="$(printf '%s\n' "$json" |
+        "${JQ}" '[ .[] | .hfi[] | select(. != null) ] | length' 2>/dev/null)" || return 1
+    [ "$count" -gt 0 ] 2>/dev/null || return 1
+    i=0
+    while [ "$i" -lt "$count" ]; do
+        ipaddr="$(printf '%s\n' "$json" |
+            "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .ipaddr" 2>/dev/null)"
+        dhcp="$(printf '%s\n' "$json" |
+            "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .dhcp_server_ipaddr" 2>/dev/null)"
+        vlan="$(printf '%s\n' "$json" |
+            "${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i] | .vlan" 2>/dev/null)"
+        is_empty_addr "$ipaddr" && ipaddr=
+        is_empty_addr "$dhcp" && dhcp=
+        case "$vlan" in
+        0 | null | "") ;;
+        *)
+            i=$((i + 1))
+            continue
+            ;;
+        esac
+        if [ -n "$ipaddr" ]; then
+            addr_family "$ipaddr"
+            found=1
+        elif [ -n "$dhcp" ]; then
+            addr_family "$dhcp"
+            found=1
+        fi
+        i=$((i + 1))
+    done
+    [ "$found" -eq 1 ]
+}
+
+# Print the single target address family.  Returns 2 with an error on stderr
+# when both IPv4 and IPv6 targets are present; callers must not silently pick
+# one family because the other target cannot be reached on a single-stack boot.
+target_adrfam() {
+    local families f has4=0 has6=0
+    families="$(
+        nbct_target_families 2>/dev/null || true
+        nbft_target_families 2>/dev/null || true
+    )"
+    for f in $families; do
+        case "$f" in
+        ipv4) has4=1 ;;
+        ipv6) has6=1 ;;
+        esac
+    done
+    if [ "$has4" -eq 1 ] && [ "$has6" -eq 1 ]; then
+        echo "nbft-connect: ERROR: mixed IPv4 and IPv6 targets in NBCT/NBFT; a single boot supports only one address family" >&2
+        return 2
+    fi
+    if [ "$has4" -eq 1 ]; then
+        printf '%s\n' ipv4
+        return 0
+    fi
+    if [ "$has6" -eq 1 ]; then
+        printf '%s\n' ipv6
+        return 0
+    fi
+    return 1
 }
 
 # Connect the boot NVMe-oF subsystems.  Sessions recorded in the NBCT
@@ -644,6 +1076,7 @@ Options:
                      table
   --entries          print parsed NBFT records (default)
   --json             print raw \`nvme nbft show -H -o json\` output
+  --target-adrfam    print the NBCT/NBFT target address family (ipv4|ipv6)
   --selftest         run the helper-function self-test and exit
   --quiet            suppress warnings
   --verbose          log progress to stderr
@@ -660,8 +1093,9 @@ Environment:
                      11111111-2222-3333-4444-555555555555; pinned to avoid
                      kernel "same hostid but different hostnqn" rejection)
 
-Note: run under dash/ash; the NBCT field extractor relies on command
-substitution truncating at the first NUL byte (bash 4.4+ keeps NULs).
+Note: POSIX sh; runs under dash, busybox ash and bash. NBCT fixed-width
+fields are stripped explicitly with tr -d '\000' instead of relying on
+command-substitution NUL truncation.
 EOF
 }
 
@@ -673,6 +1107,7 @@ while [ $# -gt 0 ]; do
     --connect) ACTION=connect ;;
     --entries) ACTION=entries ;;
     --json) ACTION=json ;;
+    --target-adrfam) ACTION=target_adrfam ;;
     --selftest) ACTION=selftest ;;
     --verbose) VERBOSE=1 ;;
     --quiet) QUIET=1 ;;
@@ -694,6 +1129,17 @@ entries)
 json)
     detect_nbft || exit 0
     "${NVME}" nbft show -H -o json
+    ;;
+target_adrfam)
+    rc=0
+    family="$(target_adrfam)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        printf '%s\n' "$family"
+    elif [ "$rc" -eq 1 ]; then
+        printf '%s\n' ipv4
+    else
+        exit "$rc"
+    fi
     ;;
 connect)
     do_connect

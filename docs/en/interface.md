@@ -8,19 +8,30 @@ lives in the patch chain and the archive.
 
 ## Boot chain
 
-Default firmware (`embed/auto.ipxe`):
+Default firmware (`embed/auto.ipxe`) performs bounded family initialization,
+then selects the boot source in priority order:
 
 ```
-dhcp → chain tftp://${next-server}/boot.ipxe
+ifconf -c ipv6 --timeout 2000 → ifconf -c dhcp --timeout 3500 → ifopen
+next-server → chain tftp://${next-server}/boot.ipxe
+DHCPv6 option 59 → chain ${netX.dhcpv6/filename}
 ```
 
-`next-server` is provided by DHCP and, in a co-located deployment, is the
-control plane address. Everything after `boot.ipxe` is served by the control
-plane, so the firmware embeds no business scripts.
+`--timeout` is in milliseconds; a missing family times out while the other
+family is still configured on dual-stack networks. `next-server` is provided
+by DHCP and, in a co-located deployment, is the control plane address. When
+`next-server` is absent, the firmware chains the absolute URL delivered by
+DHCPv6 option 59. When neither is present it prints the IPv4 address, IPv6
+address and option 59 state, then fails without silent fallback. Everything
+after `boot.ipxe` is served by the control plane, so the firmware embeds no
+business scripts.
 
-Secure Boot firmware (`embed/secureboot/`): `auto.ipxe` chains the embedded
-`sb-boot.ipxe.cfg` (key-enrollment gate + TPM attestation flow) and
-`sb-menu.ipxe` (NVMe-oF system boot, shell, reboot, exit).
+Secure Boot firmware (`embed/secureboot/`): `auto.ipxe` uses the same bounded
+initialization, then chains the embedded `sb-boot.ipxe.cfg` (key-enrollment
+gate + TPM attestation flow) and `sb-menu.ipxe` (NVMe-oF system boot, shell,
+reboot, exit). A fixed `CONTROLLER_IP` does not depend on `next-server`; with
+no fixed controller and no `next-server` (for example IPv6-only), boot fails
+clearly with diagnostics.
 
 ## Control plane endpoints
 
@@ -82,7 +93,9 @@ Variables set by the response body:
 |---|---|
 | `disk-nqn` | full NVMe subsystem NQN of the default disk |
 | `base-iqn` | iSCSI base prefix derived from the disk IQN (for `initiator-iqn`) |
-| `storager-ip` | storage node data-plane address |
+| `storager-ip` | storage node data-plane address (bare IPv4/IPv6) |
+| `data-plane-adrfam` | data-plane address family (`ipv4` / `ipv6`; defaults to `ipv4`) |
+| `storager-uri-host` | URI host: IPv4 as-is, IPv6 in brackets |
 | `iscsi-sep` | iSCSI root connector (`:::1:` for stgt, `::::` for LIO); nvmet only |
 | `hostnqn` | host NQN override for the firmware connection |
 | `nbft-secret` | DH-HMAC-CHAP key (`DHHC-1:…`) |
@@ -130,8 +143,16 @@ continues booting if it fails.
 URI form:
 
 ```
-nvme://<traddr>:<trsvcid>/<nqn>[?secret=<DHHC-1 key>][&tls_psk=<hex>][&tls_trsvcid=<port>]
+nvme://<storager-uri-host>:<trsvcid>/<nqn>[?secret=<DHHC-1 key>][&tls_psk=<hex>][&tls_trsvcid=<port>]
 ```
+
+When `data-plane-adrfam` is `ipv6`, the control plane sets `storager-uri-host`
+to the bracketed IPv6 address. The firmware removes the brackets before using
+the address for the socket/TLS connection and for the NBCT `traddr` field, so
+the kernel `nvme connect -a` and the initramfs `/etc/hosts` entry use the bare
+IPv6 address. The menu script defaults to `data-plane-adrfam=ipv4` and
+`storager-uri-host=${storager-ip}`; only IPv4 targets set
+`netX/gateway ${storager-ip}`, while IPv6 targets use RA/DHCPv6 routes.
 
 When the URI port equals `tls_trsvcid`, the firmware performs a TLS 1.3 PSK
 handshake on that connection (identity `NVMe0R01 <hostnqn> <subsysnqn>`);
@@ -144,7 +165,9 @@ fallback.
 
 For authenticated boot, the firmware installs an in-memory ACPI table signed
 `NBCT` carrying, per session, `traddr` / `trsvcid` / `nqn` / `hostnqn` /
-`secret` / `tls_trsvcid` / `tls_psk`. The initramfs seed module
-(`initramfs-nbft/nbft-connect`) reads it and reconnects with
-`nvme connect --dhchap-secret` or `--tls`, so the kernel stage never fetches
-credentials over the network a second time.
+`secret` / `tls_trsvcid` / `tls_psk`; `traddr` is stored as a bare IPv4/IPv6
+address. The initramfs seed module (`initramfs-nbft/nbft-connect`) reads it and
+reconnects with `nvme connect --dhchap-secret` or `--tls`, configuring only
+the target address family (a static IPv6 record uses its prefix length and no
+IPv4 netmask), so the kernel stage never fetches credentials over the network
+a second time.

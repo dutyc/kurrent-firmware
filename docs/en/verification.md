@@ -25,8 +25,8 @@ Unit tests are compiled into the firmware test image and run under QEMU/OVMF:
 make -C .cache/ipxe-upstream/src bin-x86_64-efi/tests.efi
 ```
 
-The full suite reports `all 11762 tests passed` on the serial console
-(`tls13` 110, `tls13conn` 27, `nvmetcp` 101, plus the baseline suites).
+The full suite reports `all 11834 tests passed` on the serial console
+(`tls13` 110, `tls13conn` 38, `nvmetcp` 162, plus the baseline suites).
 
 ## Manual TPM attestation and EK fingerprint tests
 

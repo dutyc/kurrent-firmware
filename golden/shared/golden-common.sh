@@ -5,7 +5,7 @@
 # The distributions keep their own A/B stages (package manager, kernel/initrd,
 # dracut modules, network stack); this library owns the A-F stages that must
 # behave identically: argument parsing, C/D/F, the whole E disk layout, and the
-# in-initrd 95nbft runtime hook (including wait_ipv4/start_tlshd).
+# in-initrd 95nbft runtime hook (including family-aware wait/start_tlshd).
 #
 # Callers must set before golden_init:
 #   SCRIPT_DIR, KVER, MIRROR, GRUB_ARGS, MENU_LABEL,
@@ -269,6 +269,11 @@ EOF
     # hostname 去标识：真实 hostname 由控制面在引导链中下发，母盘不留克隆身份。
     printf 'localhost\n' > /etc/hostname
     echo "    hostname placeholder: localhost (the control plane sets the production name)"
+
+    # nvme-cli 安装或首次使用会生成实例 host NQN/host ID 与默认 discovery 示例；
+    # 母盘不得携带实例身份或连接配置，二者都应在引导时由 NBCT 提供。
+    rm -f /etc/nvme/hostnqn /etc/nvme/hostid /etc/nvme/discovery.conf
+    echo "    nvme identity files removed (hostnqn/hostid/discovery.conf)"
 }
 
 # ---------------------------------------------------------------- D ----------
@@ -294,41 +299,52 @@ phase_d() {
         GRUB_ARGS="$GRUB_ARGS $CONSOLE"
     fi
     python3 - "$GRUB_ARGS" "$GRUB_DEFAULT_ONLY" "$GRUB_DROP_WORDS" <<'PYEOF'
-import shutil, sys, time
-path = '/etc/default/grub'
+import glob, os, shutil, sys, time
 extra = sys.argv[1]
 default_only = sys.argv[2] == '1'
 drop = set(sys.argv[3].split())
 keys = ('GRUB_CMDLINE_LINUX_DEFAULT',) if default_only else (
     'GRUB_CMDLINE_LINUX', 'GRUB_CMDLINE_LINUX_DEFAULT')
-lines, out, changed, found = open(path).readlines(), [], False, False
-for ln in lines:
-    key = next((k for k in keys if ln.startswith(k + '=')), None)
-    if key is None:
-        out.append(ln)
+# Ubuntu cloud images carry a drop-in that reassigns
+# GRUB_CMDLINE_LINUX_DEFAULT, so update it alongside /etc/default/grub.
+paths = ['/etc/default/grub'] + sorted(glob.glob('/etc/default/grub.d/*.cfg'))
+changed = False
+compliant = True
+for path in paths:
+    if not os.path.isfile(path):
         continue
-    found = True
-    val = ln[len(key) + 1:].strip()
-    quoted = val.startswith('"') and val.endswith('"') and len(val) >= 2
-    inner = val[1:-1] if quoted else val
-    toks = [t for t in inner.split() if t not in drop]
-    for t in extra.split():
-        if t not in toks:
-            toks.append(t)
-    new = ' '.join(toks)
-    if new == inner:
-        out.append(ln)  # 无变化：保持原文（幂等）
-    else:
-        out.append(f'{key}="{new}"\n')
+    lines = open(path).readlines()
+    out, changed_here, found = [], False, False
+    for ln in lines:
+        key = next((k for k in keys if ln.startswith(k + '=')), None)
+        if key is None:
+            out.append(ln)
+            continue
+        found = True
+        val = ln[len(key) + 1:].strip()
+        quoted = val.startswith('"') and val.endswith('"') and len(val) >= 2
+        inner = val[1:-1] if quoted else val
+        toks = [t for t in inner.split() if t not in drop]
+        for t in extra.split():
+            if t not in toks:
+                toks.append(t)
+        new = ' '.join(toks)
+        if new == inner:
+            out.append(ln)  # 无变化：保持原文（幂等）
+        else:
+            out.append(f'{key}="{new}"\n')
+            changed_here = True
+    if not found and path == '/etc/default/grub':
+        out.append(f'GRUB_CMDLINE_LINUX_DEFAULT="{extra}"\n')
+        changed_here = True
+    if changed_here:
+        shutil.copy(path, f"{path}.golden-{time.strftime('%Y%m%d%H%M%S')}.bak")
+        open(path, 'w').writelines(out)
         changed = True
-if not found:
-    out.append(f'GRUB_CMDLINE_LINUX_DEFAULT="{extra}"\n')
-    changed = True
+        compliant = False
 if changed:
-    shutil.copy(path, f"{path}.golden-{time.strftime('%Y%m%d%H%M%S')}.bak")
-    open(path, 'w').writelines(out)
     print('    GRUB cmdline updated (SAN parameters added, quiet/rhgb removed, backup .golden-*.bak)')
-else:
+elif compliant:
     print('    cmdline already compliant (SAN parameters present, no quiet/rhgb)')
 PYEOF
     if [ "$GRUB_REGEN" = update-grub ]; then
@@ -786,28 +802,148 @@ EOF
 #   $2 = unit that owns initrd DHCP (NetworkManager.service / systemd-networkd.service)
 #   $3 = shell used to run nbft-connect (bash on RHEL/SUSE, dash on Fedora)
 golden_write_nbft_hook() {
-    local mod=$1 nm_unit=$2 nbft_sh=$3
+    local mod=$1 nm_unit=$2 nbft_sh=$3 net_mode=nm
+    case "$nm_unit" in
+    *networkd*) net_mode=networkd ;;
+    esac
     cat > "$mod/nbft.sh" <<EOF
 #!/bin/bash
 # 95nbft runtime hook (pre-mount): NBFT/NBCT -> NVMe-oF sessions.
-# Networking is owned by ${nm_unit}; this hook only waits for IPv4, starts
+# Networking is owned by ${nm_unit}; this hook waits for the address
+# family of the NBCT/NBFT target, configures that family only, starts
 # tlshd, applies NBFT static entries and connects the NBCT credentials.
-# nbft-connect runs under ${nbft_sh}: RHEL/SUSE base repositories ship no dash
-# and the component strips NBFT NUL padding explicitly; Fedora requires dash.
+# nbft-connect runs under ${nbft_sh}; it is POSIX sh (dash/busybox ash/bash)
+# and strips NBCT NUL padding explicitly.
 # Log messages go to /dev/kmsg so they reach the serial console.
 log() { echo "95nbft: \$*" > /dev/kmsg 2>/dev/null || echo "95nbft: \$*"; }
 
 BOOT_IFACE=
+NET_MODE=${net_mode}
+TARGET_FAMILY=ipv4
 
-wait_ipv4() {
+configure_networkd() {
+    local dir=/run/systemd/network
+    mkdir -p "\$dir"
+    if [ "\$TARGET_FAMILY" = "ipv6" ]; then
+        printf '%s\n' \
+            '[Match]' \
+            'Type=ether' \
+            '' \
+            '[Network]' \
+            'DHCP=ipv6' \
+            'KeepConfiguration=yes' \
+            'IPv6AcceptRA=yes' > "\$dir/09-nbft.network"
+    else
+        printf '%s\n' \
+            '[Match]' \
+            'Type=ether' \
+            '' \
+            '[Network]' \
+            'DHCP=ipv4' \
+            'KeepConfiguration=yes' \
+            '' \
+            '[DHCPv4]' \
+            'SendRelease=no' > "\$dir/09-nbft.network"
+    fi
+}
+
+configure_nm() {
+    local dir=/etc/NetworkManager/system-connections
+    local method4=disabled method6=auto
+    [ "\$TARGET_FAMILY" = "ipv4" ] && { method4=auto; method6=disabled; }
+    mkdir -p "\$dir"
+    printf '%s\n' \
+        '[connection]' \
+        'id=kurrent-nbft' \
+        'type=ethernet' \
+        'autoconnect=true' \
+        'autoconnect-priority=100' \
+        '[ethernet]' \
+        '[ipv4]' \
+        "method=\$method4" \
+        '[ipv6]' \
+        "method=\$method6" > "\$dir/95nbft.nmconnection"
+    chmod 600 "\$dir/95nbft.nmconnection"
+}
+
+apply_static_nbft() {
+    local i=0 iface mac proto family vlan ipaddr prefix netmask gateway
+    while [ "\$i" -lt "\${NBFT_ENTRY_COUNT:-0}" ]; do
+        eval "iface=\\\$NBFT_IFACE_\${i}"
+        eval "mac=\\\$NBFT_MAC_\${i}"
+        eval "proto=\\\$NBFT_PROTO_\${i}"
+        eval "family=\\\$NBFT_FAMILY_\${i}"
+        eval "vlan=\\\$NBFT_VLAN_\${i}"
+        eval "ipaddr=\\\$NBFT_IP_\${i}"
+        eval "prefix=\\\$NBFT_PREFIX_\${i}"
+        eval "netmask=\\\$NBFT_NETMASK_\${i}"
+        eval "gateway=\\\$NBFT_GATEWAY_\${i}"
+        case "\$family" in
+        ipv6|ipv4) ;;
+        *)
+            case "\$ipaddr" in
+            *:*) family=ipv6 ;;
+            *) family=ipv4 ;;
+            esac
+            ;;
+        esac
+        if [ -n "\$vlan" ]; then
+            log "WARNING: VLAN \${iface}.\${vlan} unsupported, skipping"
+        elif [ -z "\$iface" ]; then
+            log "WARNING: no interface for MAC \${mac}, skipping"
+        elif [ "\$proto" = "static" ] && [ -n "\$ipaddr" ]; then
+            ip link set dev "\$iface" up
+            if [ "\$family" = "ipv6" ]; then
+                ip -6 addr replace "\$ipaddr/\${prefix:-128}" dev "\$iface" nodad 2>/dev/null || \\
+                    ip -6 addr add "\$ipaddr/\${prefix:-128}" dev "\$iface" nodad 2>/dev/null || \\
+                    log "WARNING: cannot configure \$ipaddr on \$iface"
+                [ -n "\$gateway" ] && [ "\$gateway" != "::" ] && \\
+                    [ "\$gateway" != "0.0.0.0" ] && \\
+                    ip -6 route replace default via "\$gateway" dev "\$iface" 2>/dev/null || true
+            else
+                ip addr replace "\$ipaddr/\$prefix" dev "\$iface" 2>/dev/null || \\
+                    ip addr add "\$ipaddr" netmask "\$netmask" dev "\$iface" 2>/dev/null || \\
+                    log "WARNING: cannot configure \$ipaddr on \$iface"
+                [ -n "\$gateway" ] && [ "\$gateway" != "0.0.0.0" ] && \\
+                    ip route replace default via "\$gateway" 2>/dev/null || true
+            fi
+        fi
+        i=\$((i + 1))
+    done
+}
+
+# Only a purely static NBFT configuration skips DHCP; NBCT-only boots have
+# no NBFT entries and still obtain an address.
+nbft_needs_dhcp() {
+    local i=0 proto found=0
+    [ "\${NBFT_ENTRY_COUNT:-0}" -gt 0 ] || return 0
+    while [ "\$i" -lt "\$NBFT_ENTRY_COUNT" ]; do
+        eval "proto=\\\$NBFT_PROTO_\${i}"
+        case "\$proto" in
+        dhcp|dhcp6) found=1 ;;
+        esac
+        i=\$((i + 1))
+    done
+    [ "\$found" = 1 ]
+}
+
+wait_net() {
     local t=0 d dev
     while [ "\$t" -lt 120 ]; do
         for d in /sys/class/net/*; do
             dev=\${d##*/}
             [ "\$dev" = "lo" ] && continue
-            if ip -4 addr show dev "\$dev" 2>/dev/null | grep -q 'inet '; then
-                BOOT_IFACE=\$dev
-                return 0
+            if [ "\$TARGET_FAMILY" = "ipv6" ]; then
+                if ip -6 addr show dev "\$dev" 2>/dev/null | \
+                   grep 'inet6 .*scope global' | grep -vq tentative; then
+                    BOOT_IFACE=\$dev
+                    return 0
+                fi
+            else
+                if ip -4 addr show dev "\$dev" 2>/dev/null | grep -q 'inet '; then
+                    BOOT_IFACE=\$dev
+                    return 0
+                fi
             fi
         done
         # One late start of the DHCP owner (covers an abnormal dracut net stage).
@@ -835,7 +971,7 @@ start_tlshd() {
 }
 
 main() {
-    local nbft_auto= x out rc TBL iface mac proto vlan ipaddr prefix netmask gateway i
+    local nbft_auto= x out rc TBL
     [ -e /run/nbft-done ] && return 0
     for x in \$(cat /proc/cmdline); do
         [ "\$x" = "nbft_auto" ] && nbft_auto=1
@@ -849,43 +985,42 @@ main() {
         : > /run/nbft-done
         return 0
     fi
-    log "NBFT/NBCT present, waiting for network"
+    if ! TARGET_FAMILY="\$(${nbft_sh} /usr/libexec/nbft-connect --target-adrfam 2>/dev/null)"; then
+        log "ERROR: cannot determine a single target address family (mixed IPv4/IPv6 targets unsupported)"
+        return 1
+    fi
+    case "\$TARGET_FAMILY" in
+    ipv4|ipv6) ;;
+    *)
+        log "ERROR: unexpected target address family '\$TARGET_FAMILY'"
+        return 1
+        ;;
+    esac
+    log "NBFT/NBCT present, target \$TARGET_FAMILY"
     udevadm settle
-    systemctl start ${nm_unit} >/dev/null 2>&1 || true
-    wait_ipv4 || log "WARNING: no IPv4 after 120s, connecting anyway"
+    eval "\$(${nbft_sh} /usr/libexec/nbft-connect)" || log "WARNING: NBFT parse failed"
+
+    if nbft_needs_dhcp; then
+        if [ "\$NET_MODE" = "networkd" ]; then
+            configure_networkd
+            systemctl restart systemd-networkd.service >/dev/null 2>&1 || true
+        elif [ "\$TARGET_FAMILY" = "ipv6" ]; then
+            configure_nm
+            systemctl restart NetworkManager.service >/dev/null 2>&1 || true
+        else
+            systemctl start ${nm_unit} >/dev/null 2>&1 || true
+        fi
+    else
+        log "static NBFT configuration; skip DHCP setup"
+    fi
+    apply_static_nbft
+    wait_net || log "WARNING: no \$TARGET_FAMILY address after 120s, connecting anyway"
 
     modprobe -q nvme_tcp 2>/dev/null || modprobe -q nvme-tcp 2>/dev/null || \\
         log "WARNING: nvme_tcp module not found"
     modprobe -q tls 2>/dev/null || true
     modprobe -q nvme-keyring 2>/dev/null || modprobe -q nvme_keyring 2>/dev/null || true
     start_tlshd
-
-    eval "\$(${nbft_sh} /usr/libexec/nbft-connect)" || log "WARNING: NBFT parse failed"
-
-    i=0
-    while [ "\$i" -lt "\${NBFT_ENTRY_COUNT:-0}" ]; do
-        eval "iface=\\\$NBFT_IFACE_\${i}"
-        eval "mac=\\\$NBFT_MAC_\${i}"
-        eval "proto=\\\$NBFT_PROTO_\${i}"
-        eval "vlan=\\\$NBFT_VLAN_\${i}"
-        eval "ipaddr=\\\$NBFT_IP_\${i}"
-        eval "prefix=\\\$NBFT_PREFIX_\${i}"
-        eval "netmask=\\\$NBFT_NETMASK_\${i}"
-        eval "gateway=\\\$NBFT_GATEWAY_\${i}"
-        if [ -n "\$vlan" ]; then
-            log "WARNING: VLAN \${iface}.\${vlan} unsupported, skipping"
-        elif [ -z "\$iface" ]; then
-            log "WARNING: no interface for MAC \${mac}, skipping"
-        elif [ "\$proto" = "static" ] && [ -n "\$ipaddr" ]; then
-            ip link set dev "\$iface" up
-            ip addr replace "\$ipaddr/\$prefix" dev "\$iface" 2>/dev/null || \\
-                ip addr add "\$ipaddr" netmask "\$netmask" dev "\$iface" 2>/dev/null || \\
-                log "WARNING: cannot configure \$ipaddr on \$iface"
-            [ -n "\$gateway" ] && [ "\$gateway" != "0.0.0.0" ] && \\
-                ip route replace default via "\$gateway" 2>/dev/null || true
-        fi
-        i=\$((i + 1))
-    done
 
     out=\$(${nbft_sh} /usr/libexec/nbft-connect --connect --verbose 2>&1)
     rc=\$?
@@ -964,7 +1099,7 @@ GOLDEN_WIRED_NICS="virtio_net vmxnet3 hv_netvsc \
     8139too via_rhine sis900"
 
 # Storage, filesystem and kTLS modules that every boot path needs.
-GOLDEN_CORE_MODULES="nvme nvme_tcp nvme_auth nvme_keyring tls gcm ccm \
+GOLDEN_CORE_MODULES="ipv6 nvme nvme_tcp nvme_auth nvme_keyring tls gcm ccm \
     chacha20poly1305 aesni_intel ghash_clmulni_intel virtio_pci virtio_blk \
     virtio_scsi sd_mod scsi_mod dm_mod ext4 xfs"
 
@@ -991,8 +1126,9 @@ golden_verify_initramfs() {
     [ -f "$listing" ] || { echo "ERROR: $label: initramfs listing $listing is missing"; exit 1; }
     for pat in '(^|/)nbft-connect$' '(^|/)tlshd$' '(^|/)keyctl$' \
         '(^|/)nvme$' '/nvme\.ko' '/nvme[-_]tcp\.ko' 'net/tls/tls' \
-        '/virtio_net\.ko' '/gcm\.ko' '/ccm\.ko' '/chacha20poly1305\.ko' \
-        '/aesni[-_]intel\.ko' '/ghash[-_]clmulni[-_]intel\.ko'; do
+        '/virtio_net\.ko' '/ipv6\.ko' '/gcm\.ko' '/ccm\.ko' \
+        '/chacha20poly1305\.ko' '/aesni[-_]intel\.ko' \
+        '/ghash[-_]clmulni[-_]intel\.ko'; do
         n=$(grep -Ec "$pat" "$listing" || true)
         if [ "$n" -eq 0 ] && grep -qE "$pat" "/lib/modules/$kver/modules.builtin" 2>/dev/null; then
             echo "    $label: $pat built into the kernel"

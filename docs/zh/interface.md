@@ -7,18 +7,25 @@
 
 ## 引导链
 
-默认固件（`embed/auto.ipxe`）：
+默认固件（`embed/auto.ipxe`）先执行有界地址族初始化，再按优先级选择引导来源：
 
 ```
-dhcp → chain tftp://${next-server}/boot.ipxe
+ifconf -c ipv6 --timeout 2000 → ifconf -c dhcp --timeout 3500 → ifopen
+next-server → chain tftp://${next-server}/boot.ipxe
+DHCPv6 option 59 → chain ${netX.dhcpv6/filename}
 ```
 
-`next-server` 由 DHCP 提供，同机部署时即控制面地址。`boot.ipxe` 之后的一切由
-控制面下发，固件不内嵌业务脚本。
+`--timeout` 单位为毫秒；缺失的地址族在超时后继续，双栈环境仍会配置 IPv4 与
+IPv6。`next-server` 由 DHCP 提供，同机部署时即控制面地址；`next-server` 不存在
+时使用 DHCPv6 option 59 下发的绝对 URL；两者都不存在时打印 IPv4、IPv6 地址与
+option 59 状态后失败，不静默回落。`boot.ipxe` 之后的一切由控制面下发，固件
+不内嵌业务脚本。
 
-Secure Boot 固件（`embed/secureboot/`）：`auto.ipxe` 链接内嵌的
-`sb-boot.ipxe.cfg`（平台密钥注册门 + TPM 证明流程）与 `sb-menu.ipxe`
-（NVMe-oF 系统引导、shell、重启、退出）。
+Secure Boot 固件（`embed/secureboot/`）：`auto.ipxe` 使用同一有界初始化，随后
+链接内嵌的 `sb-boot.ipxe.cfg`（平台密钥注册门 + TPM 证明流程）与
+`sb-menu.ipxe`（NVMe-oF 系统引导、shell、重启、退出）。固定
+`CONTROLLER_IP` 时不依赖 `next-server`；未指定固定控制面且无 `next-server`
+（例如纯 IPv6 环境）时明确失败并输出诊断。
 
 ## 控制面端点
 
@@ -75,7 +82,9 @@ mac, hostname, nonce, attestation
 |---|---|
 | `disk-nqn` | 默认盘的完整 NVMe 子系统 NQN |
 | `base-iqn` | 由盘 IQN 派生的 iSCSI base 前缀（供 `initiator-iqn`） |
-| `storager-ip` | 存储节点数据面地址 |
+| `storager-ip` | 存储节点数据面地址（裸 IPv4/IPv6） |
+| `data-plane-adrfam` | 数据面地址族（`ipv4` / `ipv6`；缺省按 `ipv4`） |
+| `storager-uri-host` | URI 主机字段：IPv4 原样，IPv6 带方括号 |
 | `iscsi-sep` | iSCSI root 连接符（stgt 为 `:::1:`，LIO 为 `::::`）；仅 nvmet 之外的后端 |
 | `hostnqn` | 固件连接的 host NQN 覆盖值 |
 | `nbft-secret` | DH-HMAC-CHAP 密钥（`DHHC-1:…`） |
@@ -118,8 +127,14 @@ EK 证书并边读边计算 SHA-256(DER)，得到 `ek-cert-fingerprint`；读取
 URI 形态：
 
 ```
-nvme://<traddr>:<trsvcid>/<nqn>[?secret=<DHHC-1 key>][&tls_psk=<hex>][&tls_trsvcid=<port>]
+nvme://<storager-uri-host>:<trsvcid>/<nqn>[?secret=<DHHC-1 key>][&tls_psk=<hex>][&tls_trsvcid=<port>]
 ```
+
+`data-plane-adrfam` 为 `ipv6` 时，控制面把 `storager-uri-host` 设为带方括号的
+IPv6 地址；固件在建立 socket/TLS 连接和写入 NBCT `traddr` 前去掉方括号，内核
+`nvme connect -a` 与 initramfs `/etc/hosts` 均使用裸 IPv6 地址。菜单脚本缺省
+`data-plane-adrfam=ipv4`、`storager-uri-host=${storager-ip}`，仅 IPv4 目标设置
+`netX/gateway ${storager-ip}`；IPv6 目标使用 RA/DHCPv6 路由。
 
 当 URI 端口等于 `tls_trsvcid` 时，固件对该连接执行 TLS 1.3 PSK 握手（身份
 `NVMe0R01 <hostnqn> <subsysnqn>`）；否则为明文连接，仅用于本地测试目标。
@@ -129,5 +144,7 @@ nvme://<traddr>:<trsvcid>/<nqn>[?secret=<DHHC-1 key>][&tls_psk=<hex>][&tls_trsvc
 
 认证引导时，固件安装一张内存中的 ACPI 表，签名 `NBCT`，按会话携带
 `traddr` / `trsvcid` / `nqn` / `hostnqn` / `secret` / `tls_trsvcid` / `tls_psk`。
-initramfs 种子模块（`initramfs-nbft/nbft-connect`）读取该表，以
-`nvme connect --dhchap-secret` 或 `--tls` 重连，内核段不再二次从网络取凭据。
+`traddr` 以裸 IPv4/IPv6 地址保存。initramfs 种子模块（`initramfs-nbft/nbft-connect`）
+读取该表，以 `nvme connect --dhchap-secret` 或 `--tls` 重连，并按目标地址族只配置
+IPv4 或 IPv6（静态 IPv6 记录使用前缀长度，不生成 IPv4 掩码），内核段不再二次从
+网络取凭据。

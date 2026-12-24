@@ -1,6 +1,6 @@
 # 构建与产物
 
-[English](../en/build.md) | [中文](build.md)
+[English](../en/build.md) | 中文
 
 固件从固定的上游 iPXE 基线（`e6e51ccb`）加补丁链 `patches/0001-0012` 构建。
 `build/build.sh` 应用补丁、内嵌 `embed/auto.ipxe`、构建 UEFI 目标并写入 `dist/`，
@@ -41,8 +41,9 @@
 
 ## Secure Boot 形态
 
-可选签名形态由 `build/build-sb.sh` 单独构建，不替换上面七个产物，也不应用
-`patches/secureboot/` 之外的任何补丁。
+可选签名形态由 `build/build-sb.sh` 单独构建，不替换上面七个产物；它应用相同
+的 L1 补丁系列与 `patches/secureboot/` 叠加补丁，把签名产物与 manifest 写入
+`dist/secureboot/`。
 
 | 变量 | 含义 |
 |---|---|
@@ -51,13 +52,13 @@
 | `SB_MS_UEFI_CA_CERT` | 加入 `db` 的 Microsoft UEFI CA 2011 证书 |
 | `BOOT_CA_CERT` | 引导 CA（PEM，`basicConstraints CA:TRUE`）；同时内嵌证书与指纹 |
 | `BOOT_HTTPS_PORT` | 内嵌到镜像的引导端点端口（默认 4443） |
-| `CONTROLLER_IP` | 固定控制面 IPv4；默认取 DHCP `next-server` |
+| `CONTROLLER_IP` | 固定控制面 IPv4/IPv6 字面量；默认取 DHCP `next-server`。使用 `python3` `ipaddress` 规范化，拒绝 CIDR、zone、IPv4-mapped、链路本地、未指定、组播与回环地址 |
 | `KURRENT_SB_TARGET` | `snponly`（默认）或 `ipxe`（全驱动首跳） |
 | `KURRENT_SB_NO_CONSOLE_SHELL` | 设为 `1` 时额外产出签名的 `<target>-sb-noshell.efi` |
 | `KURRENT_SB_OUT_DIR` | 输出目录；默认 `dist/secureboot` |
 
-构建应用 `patches/secureboot/0001-no-tofu.patch` 覆盖层，使错误 CA 的握手被
-拒绝，而不是在首次接触时被接受并固定。输出：
+在 L1 补丁系列之外，构建应用 `patches/secureboot/0001-no-tofu.patch` 覆盖层，
+使错误 CA 的握手被拒绝，而不是在首次接触时被接受并固定。输出：
 
 ```
 dist/secureboot/
@@ -71,8 +72,10 @@ dist/secureboot/
 `KURRENT_SB_TARGET=ipxe` 产出 `ipxe-sb.efi`，布局相同。设置
 `KURRENT_SB_NO_CONSOLE_SHELL=1` 时另加 `<target>-sb-noshell.efi` 及其两个目录
 副本，manifest 记录其文件名、大小与 SHA-256。两个目录副本与根产物逐字节一致。
-`tools/verify-sb.sh` 校验签名、校验清单、manifest（含可选的 no-shell 字段），
-以及输出中没有密钥或 PEM 文件。
+manifest 记录规范化后的控制面地址 `controller`、URL 主机形式
+`controller_url_host`（IPv6 带方括号）与来源 `controller_source`（`fixed` 或
+`dhcp`）。`tools/verify-sb.sh` 校验签名、校验清单、manifest（含可选的
+no-shell 字段），以及输出中没有密钥或 PEM 文件。
 
 签名镜像在 Setup Mode（或关闭 Secure Boot）下启动，部署注册窗口开启时运行
 `sbenroll` 写入 PK/KEK/db 后重启进入验签引导。引导流程同时执行设备身份采集
