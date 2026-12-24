@@ -98,9 +98,9 @@ Variables set by the response body:
 | `storager-uri-host` | URI host: IPv4 as-is, IPv6 in brackets |
 | `iscsi-sep` | iSCSI root connector (`:::1:` for stgt, `::::` for LIO); nvmet only |
 | `hostnqn` | host NQN override for the firmware connection |
-| `nbft-secret` | DH-HMAC-CHAP key (`DHHC-1:…`) |
-| `nbft-tls-psk` | TLS 1.3 PSK (64 hex), derived from the auth key |
-| `nbft-tls-port` | NVMe/TCP TLS data-plane port |
+| `nvmeof-secret` | DH-HMAC-CHAP key (`DHHC-1:…`) |
+| `nvmeof-tls-psk` | TLS 1.3 PSK (64 hex), derived from the auth key |
+| `nvmeof-tls-port` | NVMe/TCP TLS data-plane port |
 | `os`, `os-version` | default system label for the menu |
 | `menu-default`, `menu-timeout` | menu behavior |
 
@@ -166,7 +166,7 @@ fallback.
 For authenticated boot, the firmware installs an in-memory ACPI table signed
 `NBCT` carrying, per session, `traddr` / `trsvcid` / `nqn` / `hostnqn` /
 `secret` / `tls_trsvcid` / `tls_psk`; `traddr` is stored as a bare IPv4/IPv6
-address. The initramfs seed module (`initramfs-nbft/nbft-connect`) reads it and
+address. The initramfs seed module (`initramfs-nvmeof/nvmeof-connect`) reads it and
 reconnects with `nvme connect --dhchap-secret` or `--tls`, configuring only
 the target address family (a static IPv6 record uses its prefix length and no
 IPv4 netmask), so the kernel stage never fetches credentials over the network

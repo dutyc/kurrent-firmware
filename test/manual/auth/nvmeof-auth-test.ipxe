@@ -3,8 +3,8 @@
 #
 # Credential flow:
 #   DHCP -> HTTP /boot-vars?mac=${mac}&hostname=..  (control plane endpoint)
-#        -> returned body is executed as iPXE script: set nbft-secret ...
-#        -> sanboot nvme://...?secret=${nbft-secret}
+#        -> returned body is executed as iPXE script: set nvmeof-secret ...
+#        -> sanboot nvme://...?secret=${nvmeof-secret}
 #
 # The secret never lives in the firmware: it is delivered by the
 # control plane per client and injected at boot time.
@@ -15,12 +15,12 @@ dhcp || echo DHCP-FAIL
 
 echo === CRED-FETCH begin ===
 chain --autofree http://10.0.2.2:8000/boot-vars?mac=${mac}&hostname=ipxe-auth-test && echo CRED-FETCH-OK || goto cred-failed
-echo "nbft-secret = ${nbft-secret}"
+echo "nvmeof-secret = ${nvmeof-secret}"
 echo "uuid = ${uuid}"
 echo === CRED-FETCH end ===
 
 echo === NVME-TCP-AUTH-TEST: sanboot begin ===
-sanboot nvme://10.0.2.2:4420/nqn.2026-07.com.kurrent:test?secret=${nbft-secret}
+sanboot nvme://10.0.2.2:4420/nqn.2026-07.com.kurrent:test?secret=${nvmeof-secret}
 echo === NVME-TCP-AUTH-TEST: sanboot rc = ${?} ===
 echo === NVME-TCP-AUTH-TEST: sanboot failed, no GRUB handover ===
 shell

@@ -1,19 +1,20 @@
 #!/bin/bash
+# shellcheck disable=SC2034,SC1090 # variables shared with golden-common; dynamic library path
 # golden-image-setup-almalinux10.sh - 一键母盘定制（AlmaLinux 10.2 / RHEL 系 → NVMe-oF SAN 引导母盘）
 #
 # 对应 docs/zh/distributions.md 的 A-F 六阶段：
 #   A. 系统与内核   自带内核 6.12（CONFIG_NVME_AUTH=m / CONFIG_NVME_TCP_TLS=y）
-#   B. initramfs     dracut 95nbft（NBCT 凭据消费 + 内核段 TLS）；网络由
+#   B. initramfs     dracut 95nvmeof（NBCT 凭据消费 + 内核段 TLS）；网络由
 #                    NetworkManager（nm-initrd-generator + ip=dhcp）承担
 #   C. 系统配置     fstab（/ 用 UUID、注释 /boot/efi）、hostname 去标识
-#   D. GRUB 启动参数（net.ifnames=0 ip=dhcp rd.neednet=1 nbft_auto）
+#   D. GRUB 启动参数（net.ifnames=0 ip=dhcp rd.neednet=1 nvmeof_auto）
 #   E. 磁盘格式     4K 原生 GPT + 4K FAT32 ESP + GRUB 2.14（SAN 形态，交互确认）
 #   F. 无状态校验   盘内零身份硬编码 + 验收清单
 #
 # RHEL 系（AlmaLinux 10.2 实测）适配要点：
 #   - dracut-107 无 systemd-networkd；initrd 网络由 NetworkManager 承担
 #     （dracut-network 提供 35network-manager + nm-initrd-generator）；
-#   - 发行版无 dash：nbft-connect 字段提取显式去 NUL，bash 下语义一致；
+#   - 发行版无 dash：nvmeof-connect 字段提取显式去 NUL，bash 下语义一致；
 #   - 内核段 TLS：tlshd（ktls-utils）与 keyctl 进 initrd，连接改用 --tls；
 #   - 内核/initrd 路径 /boot/vmlinuz-<ver>、/boot/initramfs-<ver>.img，
 #     GRUB 工具为 grub2-mkimage / grub2-mkconfig；
@@ -24,7 +25,7 @@
 #   sudo bash golden/almalinux10/golden-image-setup-almalinux10.sh --skip-disk --yes
 #
 # 选项：
-#   -d DIR        initramfs-nbft 组件目录（默认脚本同仓库的 ../../initramfs-nbft;
+#   -d DIR        initramfs-nvmeof 组件目录（默认脚本同仓库的 ../../initramfs-nvmeof;
 #                 仓库组件不可用时自动释放脚本内嵌组件，单文件即可分发到母盘运行）
 #   -k VER        内核版本（默认 uname -r）
 #   --skip-disk   跳过 E 的 GPT/ESP 重建（仍刷新 ESP 内容与 grub.cfg）
@@ -47,7 +48,7 @@ KVER=$(uname -r)
 ESP_VOLID=855B91DF
 ESP_UUID=855B-91DF
 CONSOLE=console=ttyS0,115200
-GRUB_ARGS="net.ifnames=0 biosdevname=0 ip=dhcp rd.neednet=1 nbft_auto systemd.mask=NetworkManager.service"
+GRUB_ARGS="net.ifnames=0 biosdevname=0 ip=dhcp rd.neednet=1 nvmeof_auto systemd.mask=NetworkManager.service"
 DO_DISK=1
 YES=0
 GRUB_EFI=
@@ -57,12 +58,13 @@ MENU_LABEL="AlmaLinux 10"
 INITRD_SRC_TEMPLATE="/boot/initramfs-@KVER@.img"
 INITRD_ESP_NAME_TEMPLATE="initramfs-@KVER@.img"
 IDENTITY_DIRS=(/etc/NetworkManager/system-connections)
-NBFT_SHELL=bash   # 发行版基础仓库无 dash；nbft-connect 显式剥离 NUL，bash 语义已验证
+NVMEOF_SHELL=bash   # 发行版基础仓库无 dash；nvmeof-connect 显式剥离 NUL，bash 语义已验证
 
-# ==== EMBEDDED initramfs-nbft components ====
-# 由 golden/shared/embed-components.py 从仓库 initramfs-nbft/ 生成(勿手改);
+# ==== EMBEDDED initramfs-nvmeof components ====
+# 由 golden/shared/embed-components.py 从仓库 initramfs-nvmeof/ 生成(勿手改);
 # 仓库组件目录不可用时释放到临时目录使用,使本脚本可单文件分发到母盘运行。
 EMBED_B64_CONNECT=''
+EMBED_B64_RUNTIME=''
 EMBED_B64_HOOK=''
 EMBED_B64_LOCALTOP=''
 EMBED_B64_BOOTX64=''
@@ -104,7 +106,7 @@ phase_a() {
     # RHEL 系 initrd 网络栈：dracut-network 提供 35network-manager / 40network，
     # NetworkManager 与 nm-initrd-generator 是 ip=dhcp 的实际承担者。
     dnf install -y nvme-cli jq grub2-tools dosfstools dracut-network NetworkManager \
-        python3 tar xz xfsprogs e2fsprogs keyutils ktls-utils
+        iproute python3 tar xz xfsprogs e2fsprogs keyutils ktls-utils
     # 内核段 TLS 工具链（缺一即失败，不静默退回明文）
     [ -x /usr/sbin/tlshd ] || { echo "ERROR: ktls-utils/tlshd not installed; kernel-stage TLS unavailable"; exit 1; }
     [ -x /usr/bin/keyctl ] || { echo "ERROR: keyutils/keyctl not installed; TLS-PSK injection unavailable"; exit 1; }

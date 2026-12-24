@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify the generated golden image setup scripts.
 
-Each generated script carries base64 copies of the initramfs-nbft components,
+Each generated script carries base64 copies of the initramfs-nvmeof components,
 the shared golden-common library, and either the Secure Boot shim/GRUB pair or
 the generic GRUB BOOTX64 image so it can run as a single file on the golden
 image. A stale copy silently ships an old component, so check the decoded
@@ -31,17 +31,18 @@ templates = sorted(repo.glob("golden/*/golden-image-setup-*.sh"))
 SB_DISTROS = distros()
 
 sources = {
-    "EMBED_B64_CONNECT": repo / "initramfs-nbft" / "nbft-connect",
+    "EMBED_B64_CONNECT": repo / "initramfs-nvmeof" / "nvmeof-connect",
+    "EMBED_B64_RUNTIME": repo / "initramfs-nvmeof" / "nvmeof-runtime",
 }
 # Optional payloads: checked when present, ignored when a script does not use
 # them. initramfs-tools scripts embed the hook pair; the Arch script embeds the
 # mkinitcpio pair instead.
 optional_sources = {
-    "EMBED_B64_HOOK": repo / "initramfs-nbft" / "initramfs" / "hooks" / "nbft",
-    "EMBED_B64_LOCALTOP": repo / "initramfs-nbft" / "initramfs" / "scripts" / "local-top" / "nbft",
+    "EMBED_B64_HOOK": repo / "initramfs-nvmeof" / "initramfs" / "hooks" / "nvmeof",
+    "EMBED_B64_LOCALTOP": repo / "initramfs-nvmeof" / "initramfs" / "scripts" / "local-top" / "nvmeof",
     "EMBED_B64_COMMON": repo / "golden" / "shared" / "golden-common.sh",
-    "EMBED_B64_MKINITCPIO_INSTALL": repo / "golden" / "archlinux" / "mkinitcpio-nbft" / "install" / "nbft",
-    "EMBED_B64_MKINITCPIO_HOOK": repo / "golden" / "archlinux" / "mkinitcpio-nbft" / "hooks" / "nbft",
+    "EMBED_B64_MKINITCPIO_INSTALL": repo / "golden" / "archlinux" / "mkinitcpio-nvmeof" / "install" / "nvmeof",
+    "EMBED_B64_MKINITCPIO_HOOK": repo / "golden" / "archlinux" / "mkinitcpio-nvmeof" / "hooks" / "nvmeof",
 }
 
 

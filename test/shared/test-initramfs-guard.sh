@@ -23,7 +23,8 @@ ipv6_line="usr/lib/modules/$KV/kernel/net/ipv6/ipv6.ko"
 
 base=$TMP/base
 cat > "$base" <<EOF
-usr/libexec/nbft-connect
+usr/libexec/nvmeof-connect
+usr/libexec/nvmeof-runtime
 usr/sbin/tlshd
 usr/bin/keyctl
 usr/sbin/nvme
@@ -56,6 +57,9 @@ check "tlshd does not satisfy the tls module" "$TMP/no-tls" fail
 check "the nvme binary does not satisfy the nvme module" "$TMP/no-nvme" fail
 check "a missing ipv6 module is rejected" "$TMP/no-ipv6" fail
 check "a complete listing passes" "$TMP/full" ok
+
+grep -Fv 'nvmeof-runtime' "$TMP/full" > "$TMP/no-runtime"
+check "a missing nvmeof-runtime is rejected" "$TMP/no-runtime" fail
 
 # 3. Standard modprobe configuration files mention iwlwifi/nvidia but are not
 #    modules: they must not trip the forbidden checks.

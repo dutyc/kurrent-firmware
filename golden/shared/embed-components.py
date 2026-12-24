@@ -24,23 +24,24 @@ from sb_lock import distros
 
 repo = pathlib.Path(__file__).resolve().parent.parent.parent
 setups = sorted(repo.glob("golden/*/golden-image-setup-*.sh"))
-comp = repo / "initramfs-nbft"
+comp = repo / "initramfs-nvmeof"
 
 SB_DISTROS = distros()
 
 items = {
-    "EMBED_B64_CONNECT": comp / "nbft-connect",
+    "EMBED_B64_CONNECT": comp / "nvmeof-connect",
+    "EMBED_B64_RUNTIME": comp / "nvmeof-runtime",
 }
 # Scripts that source golden/shared/golden-common.sh also carry an embedded copy
 # so they stay runnable as a single file; scripts without the marker are left
 # untouched. The initramfs-tools hook pair is only used by the initramfs-tools
 # distributions (Arch uses the mkinitcpio hooks below).
 optional = {
-    "EMBED_B64_HOOK": comp / "initramfs/hooks/nbft",
-    "EMBED_B64_LOCALTOP": comp / "initramfs/scripts/local-top/nbft",
+    "EMBED_B64_HOOK": comp / "initramfs/hooks/nvmeof",
+    "EMBED_B64_LOCALTOP": comp / "initramfs/scripts/local-top/nvmeof",
     "EMBED_B64_COMMON": repo / "golden" / "shared" / "golden-common.sh",
-    "EMBED_B64_MKINITCPIO_INSTALL": repo / "golden" / "archlinux" / "mkinitcpio-nbft" / "install" / "nbft",
-    "EMBED_B64_MKINITCPIO_HOOK": repo / "golden" / "archlinux" / "mkinitcpio-nbft" / "hooks" / "nbft",
+    "EMBED_B64_MKINITCPIO_INSTALL": repo / "golden" / "archlinux" / "mkinitcpio-nvmeof" / "install" / "nvmeof",
+    "EMBED_B64_MKINITCPIO_HOOK": repo / "golden" / "archlinux" / "mkinitcpio-nvmeof" / "hooks" / "nvmeof",
 }
 
 

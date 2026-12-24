@@ -9,11 +9,11 @@ lives in `golden/`; the layout gate keeps the two trees apart.
 | `archlinux/` | Arch-specific unit tests for the installer exit path and the DHCP interface choice |
 | `manual/` | hand-driven QEMU validation suites; see [manual/README.md](manual/README.md) |
 | `shared/` | QEMU scaffolding, isolated PXE/NVMe-oF ranges, capture analysis and shared fixtures |
-| `test-nbft-connect-nbct.sh` | NBCT parsing and connection unit tests |
+| `test-nvmeof-connect.sh` | NBCT parsing and connection unit tests |
 
 ```bash
 bash test/ci-gates.sh layout
-bash test/test-nbft-connect-nbct.sh
+bash test/test-nvmeof-connect.sh
 ```
 
 CI runs every gate from `.github/workflows/ci.yml`. The manual suites are not

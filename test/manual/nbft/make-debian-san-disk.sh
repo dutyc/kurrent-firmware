@@ -44,7 +44,12 @@ echo "==> Prerequisites"
 for t in mkfs.vfat mcopy debugfs; do
 	command -v "$t" >/dev/null || { echo "missing: $t"; exit 1; }
 done
-KVER=$(ls "$RFS"/lib/modules/ 2>/dev/null | grep -v '^\.' | head -1)
+KVER=""
+for dir in "$RFS"/lib/modules/*; do
+	[ -d "$dir" ] || continue
+	KVER=${dir##*/}
+	break
+done
 [ -n "$KVER" ] || { echo "ERROR: no kernel in $RFS/lib/modules (run make-debian-rootfs.sh first)"; exit 1; }
 VMLINUZ="$RFS/boot/vmlinuz-$KVER"
 INITRD="$RFS/boot/initrd.img-$KVER"
@@ -206,7 +211,6 @@ mkfs.ext4 -q -F -U "$ROOTFS_UUID" -d "$RFS" "$ROOTFS_IMG"
 dd if="$ROOTFS_IMG" of="$IMG" bs=4096 seek="$ROOT_START" conv=notrunc status=none
 
 echo "==> grub.cfg (static; disk-inherent root identifiers only)"
-ROOTFS_OFF_BYTES=$((8 + ESP_M))  # MiB, for debugfs workaround note
 cat > "$D/.grub.cfg" <<EOF
 set timeout=5
 set default=0
@@ -218,14 +222,13 @@ terminal_output serial
 menuentry "Debian 13 (trixie) NVMe/TCP SAN" {
 	search --no-floppy --fs-uuid $ROOTFS_UUID --set=root
 	linux /boot/vmlinuz-$KVER root=PARTUUID=$ROOTFS_PARTUUID \
-		ip=dhcp nbft_auto rootwait console=ttyS0,115200
+		ip=dhcp nvmeof_auto rootwait console=ttyS0,115200
 	initrd /boot/initrd.img-$KVER
 }
 EOF
 # The static grub.cfg lives in the rootfs /boot/grub/ (GRUB prefix of the
 # Debian grubx64.efi).  debugfs appends it without a mount (no root needed);
 # ownership is irrelevant for a GRUB-readable config.
-ROOTFS_IMG_SZ=$(stat -c%s "$ROOTFS_IMG")
 debugfs -w -R "mkdir /boot/grub" "$ROOTFS_IMG" >/dev/null 2>&1 || true
 debugfs -w -R "write $D/.grub.cfg /boot/grub/grub.cfg" "$ROOTFS_IMG"
 echo "  /boot/grub/grub.cfg written (grub.cfg source: $D/.grub.cfg)"

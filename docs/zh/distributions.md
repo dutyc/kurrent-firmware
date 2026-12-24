@@ -4,7 +4,7 @@
 
 每个发行版有一个 `golden/<distro>/golden-image-setup-<distro>.sh` 模板，运行
 共享的 A–F 定制流程；宿主侧辅助脚本与生成器在 `golden/shared/` 下。构建期
-生成器把 `initramfs-nbft` 组件、GRUB 2.14 镜像与各发行版官方的 Secure Boot
+生成器把 `initramfs-nvmeof` 组件、GRUB 2.14 镜像与各发行版官方的 Secure Boot
 组件填入模板，输出到 `dist/golden/`；CI 的 `golden` 任务把该目录连同
 `SHA256SUMS` 作为 `golden-image-setup` 构建产物上传。生成的脚本单文件即可
 拷入母盘运行。GRUB 镜像从 `grub-efi-2.14` Release 取用，并按
@@ -42,7 +42,7 @@ python3 golden/shared/embed-components.py
   内核 TLS 握手报 `-5`；定制脚本 purge 后源码构建固定版本 ktls-utils 1.5.0。
 - Arch Linux 为滚动发行版；矩阵以 2026.11.01 ISO 与内核 7.3.6-arch1-1 为实测
   基线，定制脚本按固定标签与提交构建 ktls-utils 1.5.0；initramfs 使用
-  mkinitcpio 钩子（`install/nbft`、`hooks/nbft`），移除 `autodetect`，并经
+  mkinitcpio 钩子（`install/nvmeof`、`hooks/nvmeof`），移除 `autodetect`，并经
   `dhcpcd` 获取地址。
 
 Fedora、AlmaLinux 与 openSUSE Leap 使用 dracut，其 `kernel-network-modules`
@@ -77,7 +77,7 @@ dracut 重排模块目录时需重验该 override。
   openSUSE Leap 的 shim 请求 `grub.efi`，脚本同时安装该名称的副本。
   Secure Boot 分支不向 ESP 复制内核与 initrd，发行版的 `grub.cfg` 与 BLS
   条目为权威。
-- 阶段 D 把 SAN 与串口参数（`net.ifnames=0 ip=dhcp rd.neednet=1 nbft_auto
+- 阶段 D 把 SAN 与串口参数（`net.ifnames=0 ip=dhcp rd.neednet=1 nvmeof_auto
   systemd.mask=NetworkManager.service console=ttyS0,115200`，LVM 根另加
   `rd.lvm.lv=<vg>/<lv>`）写入发行版 GRUB 配置；使用 BLS 的发行版经
   `grubby --update-kernel=ALL` 同步到 `/boot/loader/entries/*.conf`。
@@ -95,9 +95,9 @@ dracut 重排模块目录时需重验该 override。
 | 阶段 | 内容 |
 |---|---|
 | A | 系统与内核（需要时用 backports 内核；`ktls-utils` / `keyutils`） |
-| B | `initramfs-nbft` 种子模块（NBFT/NBCT 消费、hostid 修复） |
+| B | `initramfs-nvmeof` 种子模块（NBFT/NBCT 消费、hostid 修复） |
 | C | 系统配置（fstab root UUID、DHCP、hostname 占位） |
-| D | GRUB 引导参数（`net.ifnames=0 ip=dhcp nbft_auto` + initrd 模块屏蔽） |
+| D | GRUB 引导参数（`net.ifnames=0 ip=dhcp nvmeof_auto` + initrd 模块屏蔽） |
 | E | 磁盘格式（4K 原生 GPT + 4K FAT32 ESP + GRUB；交互确认） |
 | F | 无状态校验（盘内零身份硬编码） |
 
@@ -111,6 +111,6 @@ dracut 重排模块目录时需重验该 override。
 2. 用自有流程安装并关机。
 3. 用使用者自己的 VM 或虚拟化方式启动已安装盘，运行 A–F。
 4. 运行隔离的宿主侧验收（见 [verification.md](verification.md)）；生产桥与端口不动。
-5. 组件变更后重新生成并校验，并运行 `test/test-nbft-connect-nbct.sh`。
+5. 组件变更后重新生成并校验，并运行 `test/test-nvmeof-connect.sh`。
 
 各发行版的排障说明保留在归档中。

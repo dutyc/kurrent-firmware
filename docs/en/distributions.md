@@ -5,7 +5,7 @@
 Each distribution has one `golden/<distro>/golden-image-setup-<distro>.sh`
 template that runs the shared A–F customization flow; the host-side helpers and
 the generator live under `golden/shared/`. Build-time generation fills the
-templates with the `initramfs-nbft` components, the GRUB 2.14 image and each
+templates with the `initramfs-nvmeof` components, the GRUB 2.14 image and each
 distribution's official Secure Boot components, writing single-file scripts
 under `dist/golden/`; the CI `golden` job uploads that directory with
 `SHA256SUMS` as the `golden-image-setup` build artifact. A generated script can
@@ -52,7 +52,7 @@ release ships no TLS-capable package:
 - Arch Linux is rolling; the matrix pins the 2026.11.01 ISO and kernel
   7.3.6-arch1-1 as the tested baseline, and the script builds ktls-utils 1.5.0
   from a pinned tag and commit. Its initramfs uses mkinitcpio hooks
-  (`install/nbft`, `hooks/nbft`) with `autodetect` removed and obtains its
+  (`install/nvmeof`, `hooks/nvmeof`) with `autodetect` removed and obtains its
   lease through `dhcpcd`.
 
 Fedora, AlmaLinux and openSUSE Leap use dracut, whose `kernel-network-modules`
@@ -96,7 +96,7 @@ script installs each distribution's official chain in stage E:
   does not copy a kernel or initrd to the ESP; the distribution's `grub.cfg`
   and BLS entries remain authoritative.
 - Stage D writes the SAN and console arguments (`net.ifnames=0 ip=dhcp
-  rd.neednet=1 nbft_auto systemd.mask=NetworkManager.service
+  rd.neednet=1 nvmeof_auto systemd.mask=NetworkManager.service
   console=ttyS0,115200`, plus `rd.lvm.lv=<vg>/<lv>` for an LVM root) into the
   distribution GRUB configuration. Distributions using BLS mirror them into
   `/boot/loader/entries/*.conf` through `grubby --update-kernel=ALL`. The
@@ -117,9 +117,9 @@ the same flow with a firmware rejection (`0x7f22208f`).
 | Stage | Content |
 |---|---|
 | A | System and kernel (backports kernel where required; `ktls-utils` / `keyutils`) |
-| B | `initramfs-nbft` seed module (NBFT/NBCT consumption, hostid fix) |
+| B | `initramfs-nvmeof` seed module (NBFT/NBCT consumption, hostid fix) |
 | C | System configuration (fstab root UUID, DHCP, hostname placeholder) |
-| D | GRUB boot parameters (`net.ifnames=0 ip=dhcp nbft_auto` + initrd module masks) |
+| D | GRUB boot parameters (`net.ifnames=0 ip=dhcp nvmeof_auto` + initrd module masks) |
 | E | Disk format (4K-native GPT + 4K FAT32 ESP + GRUB; interactive confirm) |
 | F | Statelessness check (no hardcoded identity) |
 
@@ -137,6 +137,6 @@ GPT/ESP rebuild and still refreshes the ESP content.
 4. Run the isolated host-side acceptance (see [verification.md](verification.md));
    the production bridge and port stay untouched.
 5. Regenerate and verify after component changes, and run
-   `test/test-nbft-connect-nbct.sh`.
+   `test/test-nvmeof-connect.sh`.
 
 Per-distribution troubleshooting notes are kept in the archive.

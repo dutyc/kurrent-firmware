@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Unit test for nbft-connect --connect: the NBCT credentials path and the
+# Unit test for nvmeof-connect --connect: the NBCT credentials path and the
 # NBFT fallback, driven by a mock nvme binary that records its argv.
 #
-# Usage: bash test/test-nbft-connect-nbct.sh
+# Usage: bash test/test-nvmeof-connect.sh
 #
 # Scenarios:
 #   A. NBCT table present: one connect per entry, authenticated entries
@@ -18,16 +18,20 @@
 #      form normalized, bare IPv6 pinned in /etc/hosts for tlshd
 #   I. --target-adrfam reports ipv4/ipv6 from the NBCT target address and
 #      fails closed on mixed IPv4/IPv6 targets
-#   J. NBFT entries expose NBFT_FAMILY and keep IPv6 static netmask empty
-#      (prefix length only; IPv4 netmask generation stays intact); mixed NBFT
-#      targets fail closed as well
+#   J. NBFT entries are emitted as validated pipe-delimited records and keep
+#      IPv6 static netmask empty (prefix length only; IPv4 netmask generation
+#      stays intact); mixed NBFT targets fail closed as well
 #   K. Invalid NBCT traddr values (regex metacharacters, zone id, newline,
 #      whitespace) are rejected before connect or /etc/hosts pinning; hosts
 #      matching uses fixed strings and is idempotent
+#   L. Malformed NBFT fields are sanitized and never emitted as eval-able
+#      shell assignments
+#   M. Invalid NBCT port, TLS port and TLS PSK fields are rejected before
+#      connect or keyring injection
 set -e
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-SCRIPT=$ROOT/initramfs-nbft/nbft-connect
+SCRIPT=$ROOT/initramfs-nvmeof/nvmeof-connect
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -53,7 +57,7 @@ if [ -n "${MOCK_ARGV_LOG:-}" ]; then
 	done >> "$MOCK_ARGV_LOG"
 fi
 # A modern nvme-cli advertises --nbft in connect-all help; the version
-# gate in nbft-connect keys on that.
+# gate in nvmeof-connect keys on that.
 if [ "$1" = "connect-all" ] && [ "$2" = "--help" ]; then
 	echo "  --nbft                use the ACPI NBFT table"
 fi
@@ -62,7 +66,7 @@ EOF
 chmod +x "$WORK/mock-nvme"
 
 # Shell used to run the consumer.  Override to exercise portability, e.g.
-#   SHELL_UNDER_TEST=bash bash test/test-nbft-connect-nbct.sh
+#   SHELL_UNDER_TEST=bash bash test/test-nvmeof-connect.sh
 SHELL_UNDER_TEST=${SHELL_UNDER_TEST:-dash}
 
 run_connect() { # $1 = sysfs dir
@@ -70,9 +74,34 @@ run_connect() { # $1 = sysfs dir
 	set -- --connect
 	[ "${VERBOSE:-0}" -eq 1 ] && set -- "$@" --verbose
 	MOCK_LOG="$MOCK_LOG" MOCK_ARGV_LOG="${MOCK_ARGV_LOG:-}" \
-		NVME="$WORK/mock-nvme" NBFT_SYSFS_PATH="$dir" \
+		NVME="$WORK/mock-nvme" NVMEOF_SYSFS_PATH="$dir" \
 		"$SHELL_UNDER_TEST" "$SCRIPT" "$@" \
 		>"$WORK/stdout.log" 2>"$WORK/stderr.log"
+}
+
+parse_entries() { # $1 = --entries output file
+	local iface mac proto family vlan ip prefix netmask gateway dns0 dns1
+	E_IFACE=(); E_MAC=(); E_PROTO=(); E_FAMILY=(); E_VLAN=()
+	E_IP=(); E_PREFIX=(); E_NETMASK=(); E_GATEWAY=(); E_DNS0=(); E_DNS1=()
+	ENTRY_COUNT=0
+	while IFS='|' read -r iface mac proto family vlan ip prefix netmask gateway dns0 dns1; do
+		[ -n "$iface$mac$proto$family$vlan$ip$prefix$netmask$gateway$dns0$dns1" ] || continue
+		E_IFACE[$ENTRY_COUNT]=$iface
+		E_MAC[$ENTRY_COUNT]=$mac
+		E_PROTO[$ENTRY_COUNT]=$proto
+		E_FAMILY[$ENTRY_COUNT]=$family
+		E_VLAN[$ENTRY_COUNT]=$vlan
+		E_IP[$ENTRY_COUNT]=$ip
+		E_PREFIX[$ENTRY_COUNT]=$prefix
+		E_NETMASK[$ENTRY_COUNT]=$netmask
+		E_GATEWAY[$ENTRY_COUNT]=$gateway
+		E_DNS0[$ENTRY_COUNT]=$dns0
+		E_DNS1[$ENTRY_COUNT]=$dns1
+		ENTRY_COUNT=$((ENTRY_COUNT + 1))
+	done < "$1"
+	: "${E_IFACE[*]:-}" "${E_MAC[*]:-}" "${E_PROTO[*]:-}" "${E_FAMILY[*]:-}" \
+	  "${E_VLAN[*]:-}" "${E_IP[*]:-}" "${E_PREFIX[*]:-}" \
+	  "${E_NETMASK[*]:-}" "${E_GATEWAY[*]:-}" "${E_DNS0[*]:-}" "${E_DNS1[*]:-}"
 }
 
 # --- synthetic NBCT table builder -------------------------------------------
@@ -202,7 +231,7 @@ EOF
 chmod +x "$WORK/e/keyctl"
 
 : > "$MOCK_LOG"; : > "$WORK/e/keyctl.log"; : > "$WORK/e/hosts"
-MOCK_LOG="$MOCK_LOG" NVME="$WORK/mock-nvme" NBFT_SYSFS_PATH="$WORK/e" \
+MOCK_LOG="$MOCK_LOG" NVME="$WORK/mock-nvme" NVMEOF_SYSFS_PATH="$WORK/e" \
 	KEYCTL="$WORK/e/keyctl" KEYS_FILE="$WORK/e/keys" HOSTS_FILE="$WORK/e/hosts" \
 	KEYCTL_LOG="$WORK/e/keyctl.log" KEYCTL_STDIN="$WORK/e/stdin.bin" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --connect 2>"$WORK/stderr.log" || true
@@ -290,7 +319,7 @@ build_entry "$WORK/h/NBCT" '[2001:db8::21]' '4420' 'nqn.2026-07.com.kurrent:disk
 	'nqn.2026-07.com.kurrent:host7' '' '4421' ''
 : > "$WORK/h/hosts"
 : > "$MOCK_LOG"
-MOCK_LOG="$MOCK_LOG" NVME="$WORK/mock-nvme" NBFT_SYSFS_PATH="$WORK/h" \
+MOCK_LOG="$MOCK_LOG" NVME="$WORK/mock-nvme" NVMEOF_SYSFS_PATH="$WORK/h" \
 	HOSTS_FILE="$WORK/h/hosts" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --connect 2>"$WORK/stderr.log" || true
 
@@ -317,8 +346,8 @@ build_entry "$WORK/i4/NBCT" '192.0.2.50' '4420' 'nqn.2026-07.com.kurrent:disk0' 
 build_nbct_header "$WORK/i6/NBCT" 1
 build_entry "$WORK/i6/NBCT" '2001:db8::50' '4420' 'nqn.2026-07.com.kurrent:disk0' \
 	'' '' '' ''
-got4=$(NVME=/bin/false NBFT_SYSFS_PATH="$WORK/i4" "$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
-got6=$(NVME=/bin/false NBFT_SYSFS_PATH="$WORK/i6" "$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
+got4=$(NVME=/bin/false NVMEOF_SYSFS_PATH="$WORK/i4" "$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
+got6=$(NVME=/bin/false NVMEOF_SYSFS_PATH="$WORK/i6" "$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
 check "--target-adrfam reports ipv4 for an IPv4 target" <<EOF
 [ "$got4" = "ipv4" ]
 EOF
@@ -339,18 +368,18 @@ build_entry "$WORK/i-same-v4/NBCT" '192.0.2.52' '4420' \
 build_entry "$WORK/i-same-v4/NBCT" '192.0.2.53' '4420' \
 	'nqn.2026-07.com.kurrent:disk1' '' '' '' ''
 rc=0
-got_mixed=$(NVME=/bin/false NBFT_SYSFS_PATH="$WORK/i-mixed" \
+got_mixed=$(NVME=/bin/false NVMEOF_SYSFS_PATH="$WORK/i-mixed" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam 2>"$WORK/i-mixed/err") || rc=$?
 check "--target-adrfam fails closed on mixed IPv4/IPv6 NBCT targets" <<EOF
 [ "$rc" -ne 0 ] && [ -z "$got_mixed" ] \
 	&& grep -Fq 'single boot supports only one address family' "$WORK/i-mixed/err"
 EOF
-got_same=$(NVME=/bin/false NBFT_SYSFS_PATH="$WORK/i-same-v4" \
+got_same=$(NVME=/bin/false NVMEOF_SYSFS_PATH="$WORK/i-same-v4" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
 check "--target-adrfam reports the common family for same-family NBCT targets" <<EOF
 [ "$got_same" = "ipv4" ]
 EOF
-got_h=$(NVME=/bin/false NBFT_SYSFS_PATH="$WORK/h" \
+got_h=$(NVME=/bin/false NVMEOF_SYSFS_PATH="$WORK/h" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
 check "--target-adrfam accepts an all-IPv6 NBCT table" <<EOF
 [ "$got_h" = "ipv6" ]
@@ -373,25 +402,25 @@ exit 1
 EOF
 chmod +x "$WORK/j/mock-nvme"
 : > "$WORK/j/NBFT"
-NBFT_SYSFS_PATH="$WORK/j" NVME="$WORK/j/mock-nvme" \
+NVMEOF_SYSFS_PATH="$WORK/j" NVME="$WORK/j/mock-nvme" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --entries > "$WORK/j/out"
-# shellcheck disable=SC1090
-. "$WORK/j/out"
+parse_entries "$WORK/j/out"
 
 check "NBFT IPv6 static record reports family ipv6 and no IPv4 netmask" <<EOF
-[ "\${NBFT_FAMILY_0-}" = "ipv6" ] && [ "\${NBFT_IP_0-}" = "2001:db8::10" ] \
-	&& [ "\${NBFT_PREFIX_0-}" = "24" ] && [ -z "\${NBFT_NETMASK_0-}" ]
+[ "$ENTRY_COUNT" -eq 2 ] && [ "\${E_FAMILY[0]-}" = "ipv6" ] \
+	&& [ "\${E_IP[0]-}" = "2001:db8::10" ] \
+	&& [ "\${E_PREFIX[0]-}" = "24" ] && [ -z "\${E_NETMASK[0]-}" ]
 EOF
 
 check "NBFT IPv4 static record keeps family ipv4 and its netmask" <<EOF
-[ "\${NBFT_FAMILY_1-}" = "ipv4" ] && [ "\${NBFT_IP_1-}" = "192.0.2.60" ] \
-	&& [ "\${NBFT_NETMASK_1-}" = "255.255.255.0" ]
+[ "\${E_FAMILY[1]-}" = "ipv4" ] && [ "\${E_IP[1]-}" = "192.0.2.60" ] \
+	&& [ "\${E_NETMASK[1]-}" = "255.255.255.0" ]
 EOF
 
 # The same NBFT fixture carries one IPv6 and one IPv4 HFI: target family
 # selection must fail closed instead of taking the first HFI.
 rc=0
-got_nbft_mixed=$(NBFT_SYSFS_PATH="$WORK/j" NVME="$WORK/j/mock-nvme" \
+got_nbft_mixed=$(NVMEOF_SYSFS_PATH="$WORK/j" NVME="$WORK/j/mock-nvme" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam 2>"$WORK/j/err") || rc=$?
 check "--target-adrfam fails closed on mixed IPv4/IPv6 NBFT targets" <<EOF
 [ "$rc" -ne 0 ] && [ -z "$got_nbft_mixed" ] \
@@ -414,7 +443,7 @@ exit 1
 EOF
 chmod +x "$WORK/j6/mock-nvme"
 : > "$WORK/j6/NBFT"
-got_nbft_v6=$(NBFT_SYSFS_PATH="$WORK/j6" NVME="$WORK/j6/mock-nvme" \
+got_nbft_v6=$(NVMEOF_SYSFS_PATH="$WORK/j6" NVME="$WORK/j6/mock-nvme" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
 check "--target-adrfam reports ipv6 for a single-family NBFT target" <<EOF
 [ "$got_nbft_v6" = "ipv6" ]
@@ -439,17 +468,16 @@ exit 1
 EOF
 chmod +x "$WORK/j-real4/mock-nvme"
 : > "$WORK/j-real4/NBFT"
-NBFT_SYSFS_PATH="$WORK/j-real4" NVME="$WORK/j-real4/mock-nvme" \
+NVMEOF_SYSFS_PATH="$WORK/j-real4" NVME="$WORK/j-real4/mock-nvme" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --entries > "$WORK/j-real4/out"
-# shellcheck disable=SC1090
-. "$WORK/j-real4/out"
+parse_entries "$WORK/j-real4/out"
 check "NBFT IPv4 DHCP record handles libnvme :: placeholders" <<EOF
-[ "\${NBFT_PROTO_0-}" = "dhcp" ] && [ "\${NBFT_FAMILY_0-}" = "ipv4" ] \
-	&& [ -z "\${NBFT_GATEWAY_0-}" ] && [ -z "\${NBFT_DNS0_0-}" ] \
-	&& [ -z "\${NBFT_DNS1_0-}" ] && [ -z "\${NBFT_NETMASK_0-}" ]
+[ "\${E_PROTO[0]-}" = "dhcp" ] && [ "\${E_FAMILY[0]-}" = "ipv4" ] \
+	&& [ -z "\${E_GATEWAY[0]-}" ] && [ -z "\${E_DNS0[0]-}" ] \
+	&& [ -z "\${E_DNS1[0]-}" ] && [ -z "\${E_NETMASK[0]-}" ]
 EOF
 rc=0
-got_real4=$(NBFT_SYSFS_PATH="$WORK/j-real4" NVME="$WORK/j-real4/mock-nvme" \
+got_real4=$(NVMEOF_SYSFS_PATH="$WORK/j-real4" NVME="$WORK/j-real4/mock-nvme" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam 2>"$WORK/j-real4/err") || rc=$?
 check "--target-adrfam ignores :: dhcp_server_ipaddr for an IPv4 target" <<EOF
 [ "$rc" -eq 0 ] && [ "$got_real4" = "ipv4" ]
@@ -471,18 +499,17 @@ exit 1
 EOF
 chmod +x "$WORK/j-real6/mock-nvme"
 : > "$WORK/j-real6/NBFT"
-NBFT_SYSFS_PATH="$WORK/j-real6" NVME="$WORK/j-real6/mock-nvme" \
+NVMEOF_SYSFS_PATH="$WORK/j-real6" NVME="$WORK/j-real6/mock-nvme" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --entries > "$WORK/j-real6/out"
-# shellcheck disable=SC1090
-. "$WORK/j-real6/out"
+parse_entries "$WORK/j-real6/out"
 check "NBFT IPv6 DHCP record clears :: placeholders" <<EOF
-[ "\${NBFT_PROTO_0-}" = "dhcp6" ] && [ "\${NBFT_FAMILY_0-}" = "ipv6" ] \
-	&& [ -z "\${NBFT_GATEWAY_0-}" ] && [ -z "\${NBFT_DNS0_0-}" ] \
-	&& [ "\${NBFT_PROTO_1-}" = "static" ] && [ "\${NBFT_FAMILY_1-}" = "ipv6" ] \
-	&& [ -z "\${NBFT_GATEWAY_1-}" ] && [ -z "\${NBFT_DNS0_1-}" ]
+[ "\${E_PROTO[0]-}" = "dhcp6" ] && [ "\${E_FAMILY[0]-}" = "ipv6" ] \
+	&& [ -z "\${E_GATEWAY[0]-}" ] && [ -z "\${E_DNS0[0]-}" ] \
+	&& [ "\${E_PROTO[1]-}" = "static" ] && [ "\${E_FAMILY[1]-}" = "ipv6" ] \
+	&& [ -z "\${E_GATEWAY[1]-}" ] && [ -z "\${E_DNS0[1]-}" ]
 EOF
 rc=0
-got_real6=$(NBFT_SYSFS_PATH="$WORK/j-real6" NVME="$WORK/j-real6/mock-nvme" \
+got_real6=$(NVMEOF_SYSFS_PATH="$WORK/j-real6" NVME="$WORK/j-real6/mock-nvme" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam 2>"$WORK/j-real6/err") || rc=$?
 check "--target-adrfam reports ipv6 for DHCPv6 and static IPv6 NBFT" <<EOF
 [ "$rc" -eq 0 ] && [ "$got_real6" = "ipv6" ]
@@ -499,7 +526,7 @@ build_entry "$WORK/i-incomplete/NBCT" '2001:db8::54' '4420' \
 build_entry "$WORK/i-incomplete/NBCT" '2001:db8::55' '4420' \
 	'nqn.2026-07.com.kurrent:disk1' '' '' '4421' ''
 rc=0
-got_incomplete=$(NVME=/bin/false NBFT_SYSFS_PATH="$WORK/i-incomplete" \
+got_incomplete=$(NVME=/bin/false NVMEOF_SYSFS_PATH="$WORK/i-incomplete" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam 2>"$WORK/i-incomplete/err") || rc=$?
 check "--target-adrfam ignores NBCT entries nbct_connect would skip" <<EOF
 [ "$rc" -eq 0 ] && [ "$got_incomplete" = "ipv4" ]
@@ -519,7 +546,7 @@ build_entry "$WORK/k/NBCT" '192.0.2.71 ' '4420' \
 : > "$WORK/k/hosts"
 : > "$WORK/k/mock.log"
 rc=0
-MOCK_LOG="$WORK/k/mock.log" NVME="$WORK/mock-nvme" NBFT_SYSFS_PATH="$WORK/k" \
+MOCK_LOG="$WORK/k/mock.log" NVME="$WORK/mock-nvme" NVMEOF_SYSFS_PATH="$WORK/k" \
 	HOSTS_FILE="$WORK/k/hosts" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --connect 2>"$WORK/k/err" || rc=$?
 check "invalid NBCT traddr entries are rejected before connect" <<EOF
@@ -541,7 +568,7 @@ printf '127.0.0.1 foo 192x0y2z20\n' > "$WORK/k2/hosts"
 rc=0
 for _ in 1 2; do
 	MOCK_LOG="$WORK/k2/mock.log" NVME="$WORK/mock-nvme" \
-		NBFT_SYSFS_PATH="$WORK/k2" HOSTS_FILE="$WORK/k2/hosts" \
+		NVMEOF_SYSFS_PATH="$WORK/k2" HOSTS_FILE="$WORK/k2/hosts" \
 		"$SHELL_UNDER_TEST" "$SCRIPT" --connect 2>"$WORK/k2/err" || rc=$?
 done
 check "hosts pin uses fixed-string matching and is idempotent" <<EOF
@@ -551,10 +578,64 @@ check "hosts pin uses fixed-string matching and is idempotent" <<EOF
 	&& grep -Fq 'connect -t tcp -a 192.0.2.20 -s 4421' "$WORK/k2/mock.log"
 EOF
 
-# --- summary ----------------------------------------------------------------
-if [ "$fail" -eq 0 ]; then
-	echo "test-nbft-connect-nbct: OK"
+# --- scenario L: malformed NBFT fields are sanitized ------------------------
+mkdir -p "$WORK/l"
+cat > "$WORK/l/mock-nvme" <<EOF
+#!/bin/sh
+if [ "\$1" = "nbft" ] && [ "\$2" = "show" ]; then
+	cat <<'JSON'
+[
+  {"hfi": [{"mac_addr": "52:54:00:aa:bb:cc';touch $WORK/l/pwned;'", "ipaddr": "192.0.2.80", "subnet_mask_prefix": 24, "gateway_ipaddr": "192.0.2.1;touch $WORK/l/pwned", "primary_dns_ipaddr": "\$(touch $WORK/l/pwned)", "secondary_dns_ipaddr": null, "vlan": "12;x", "dhcp_server_ipaddr": null}]}
+]
+JSON
 	exit 0
 fi
-echo "test-nbft-connect-nbct: FAILED" >&2
+exit 1
+EOF
+chmod +x "$WORK/l/mock-nvme"
+: > "$WORK/l/NBFT"
+NVMEOF_SYSFS_PATH="$WORK/l" NVME="$WORK/l/mock-nvme" \
+	"$SHELL_UNDER_TEST" "$SCRIPT" --entries > "$WORK/l/out" 2> "$WORK/l/err"
+parse_entries "$WORK/l/out"
+check "malformed NBFT fields are sanitized into a safe record" <<'EOF'
+[ "$ENTRY_COUNT" -eq 1 ] && [ -z "${E_IFACE[0]-}" ] && [ -z "${E_MAC[0]-}" ] \
+	&& [ "${E_PROTO[0]-}" = "static" ] && [ "${E_FAMILY[0]-}" = "ipv4" ] \
+	&& [ "${E_VLAN[0]-}" = "invalid" ] && [ "${E_IP[0]-}" = "192.0.2.80" ] \
+	&& [ "${E_PREFIX[0]-}" = "24" ] && [ "${E_NETMASK[0]-}" = "255.255.255.0" ] \
+	&& [ -z "${E_GATEWAY[0]-}" ] && [ -z "${E_DNS0[0]-}" ]
+EOF
+check "--entries emits no shell assignments or evaluated payload" <<EOF
+[ ! -e "$WORK/l/pwned" ] \
+	&& ! grep -Fq 'NBFT_' "$WORK/l/out" \
+	&& ! grep -Fq "touch" "$WORK/l/out"
+EOF
+
+# --- scenario M: invalid NBCT port and TLS field validation ------------------
+mkdir -p "$WORK/m"
+build_nbct_header "$WORK/m/NBCT" 4
+build_entry "$WORK/m/NBCT" '192.0.2.81' '4420;id' \
+	'nqn.2026-07.com.kurrent:disk0' '' '' '' ''
+build_entry "$WORK/m/NBCT" '192.0.2.82' '4420' \
+	'nqn.2026-07.com.kurrent:disk1' 'nqn.2026-07.com.kurrent:host1' '' '4421x' ''
+build_entry "$WORK/m/NBCT" '192.0.2.83' '4420' \
+	'nqn.2026-07.com.kurrent:disk2' 'nqn.2026-07.com.kurrent:host2' '' '4421' 'zz'
+build_entry "$WORK/m/NBCT" '192.0.2.84' '4420' \
+	'nqn.2026-07.com.kurrent:disk3' '' '' '' ''
+: > "$MOCK_LOG"
+rc=0
+run_connect "$WORK/m" || rc=$?
+check "invalid NBCT port/TLS fields are rejected before connect" <<EOF
+[ "$rc" -ne 0 ] && [ "\$(grep -c '^connect ' "$MOCK_LOG")" -eq 1 ] \\
+	&& grep -Fq 'connect -t tcp -a 192.0.2.84' "$MOCK_LOG" \\
+	&& [ "\$(grep -Fc 'invalid trsvcid' "$WORK/stderr.log")" -eq 1 ] \\
+	&& [ "\$(grep -Fc 'invalid tls_trsvcid' "$WORK/stderr.log")" -eq 1 ] \\
+	&& [ "\$(grep -Fc 'invalid tls_psk' "$WORK/stderr.log")" -eq 1 ]
+EOF
+
+# --- summary ----------------------------------------------------------------
+if [ "$fail" -eq 0 ]; then
+	echo "test-nvmeof-connect: OK"
+	exit 0
+fi
+echo "test-nvmeof-connect: FAILED" >&2
 exit 1

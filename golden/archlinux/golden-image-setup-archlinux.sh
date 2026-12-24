@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034,SC1090 # variables shared with golden-common; dynamic library path
 # golden-image-setup-archlinux.sh - one-shot golden image customization
 # (Arch Linux rolling -> NVMe-oF SAN boot golden image)
 #
@@ -7,7 +8,7 @@
 #                          CONFIG_NVME_TCP_TLS built in); ktls-utils has no
 #                          Arch package, so tlshd is built from a pinned
 #                          upstream tag and tarball SHA256.
-#   B. initramfs           mkinitcpio local hook nbft (NBCT credentials +
+#   B. initramfs           mkinitcpio local hook nvmeof (NBCT credentials +
 #                          kernel-segment TLS); DHCP is done inside the
 #                          initramfs by dhcpcd (the kernel ip= parameter
 #                          cannot wait for the NIC module, and klibc ipconfig
@@ -15,7 +16,7 @@
 #                          used: it connects without credentials.
 #   C. System configuration  fstab (root by UUID, /boot/efi commented),
 #                            hostname de-identified.
-#   D. GRUB boot parameters  (net.ifnames=0 nbft_auto)
+#   D. GRUB boot parameters  (net.ifnames=0 nvmeof_auto)
 #   E. Disk layout           4K-native GPT + 4K FAT32 ESP + GRUB 2.14
 #                            (SAN form, interactive confirmation).
 #   F. Statelessness check   no identity hard-coded on disk.
@@ -23,7 +24,7 @@
 # Arch-specific notes:
 #   - ext4 root: mature on 4K logical-block disks; mkinitcpio and GRUB use the
 #     UUID directly;
-#   - mkinitcpio keeps no early KMS and the nbft hook ships only a generic
+#   - mkinitcpio keeps no early KMS and the nvmeof hook ships only a generic
 #     wired NIC set, so the initramfs boots on any of those adapters instead
 #     of only the installation VM's virtio hardware;
 #   - ktls-utils 1.5.0 reads /etc/tlshd/config (the older /etc/tlshd.conf is
@@ -36,10 +37,10 @@
 #   sudo bash golden/archlinux/golden-image-setup-archlinux.sh --skip-disk --yes
 #
 # Options:
-#   -d DIR        initramfs-nbft component directory (default: ../../initramfs-nbft
+#   -d DIR        initramfs-nvmeof component directory (default: ../../initramfs-nvmeof
 #                 next to the script; when the repository tree is unavailable the
 #                 embedded copies are extracted so one file can be copied in)
-#   --mkinitcpio-dir DIR  mkinitcpio hook directory (default: mkinitcpio-nbft
+#   --mkinitcpio-dir DIR  mkinitcpio hook directory (default: mkinitcpio-nvmeof
 #                 next to the script)
 #   -k VER        kernel version (default: uname -r)
 #   --skip-disk   skip the GPT/ESP rebuild in stage E (ESP content and
@@ -65,7 +66,7 @@ COMPONENT_DIR=
 MKINITCPIO_DIR=
 KVER=$(uname -r)
 CONSOLE=console=ttyS0,115200
-GRUB_ARGS="net.ifnames=0 biosdevname=0 nbft_auto"
+GRUB_ARGS="net.ifnames=0 biosdevname=0 nvmeof_auto"
 MENU_LABEL="Arch Linux"
 DO_DISK=1
 YES=0
@@ -90,11 +91,12 @@ PHASE_C_NETWORKD=0
 PHASE_E_LVM_FALLBACK=0
 PHASE_E_LVM_PARAM=0
 
-# ==== EMBEDDED initramfs-nbft components ====
-# 由 golden/shared/embed-components.py 从 initramfs-nbft/ 与
-# golden/archlinux/mkinitcpio-nbft/ 生成(勿手改); 仓库组件目录不可用时
+# ==== EMBEDDED initramfs-nvmeof components ====
+# 由 golden/shared/embed-components.py 从 initramfs-nvmeof/ 与
+# golden/archlinux/mkinitcpio-nvmeof/ 生成(勿手改); 仓库组件目录不可用时
 # 释放到临时目录使用,使本脚本可单文件分发到母盘运行。
 EMBED_B64_CONNECT=''
+EMBED_B64_RUNTIME=''
 EMBED_B64_MKINITCPIO_INSTALL=''
 EMBED_B64_MKINITCPIO_HOOK=''
 EMBED_B64_BOOTX64=''
@@ -120,17 +122,23 @@ arch_release_embedded_components() {
         echo "ERROR: no embedded components (run bash golden/shared/embed-components.py)" >&2
         return 1
     }
+    [ -n "$EMBED_B64_RUNTIME" ] || {
+        echo "ERROR: no embedded runtime (run bash golden/shared/embed-components.py)" >&2
+        return 1
+    }
     [ -n "$EMBED_B64_MKINITCPIO_INSTALL" ] && [ -n "$EMBED_B64_MKINITCPIO_HOOK" ] || {
         echo "ERROR: no embedded mkinitcpio hooks (run bash golden/shared/embed-components.py)" >&2
         return 1
     }
     local d
-    d=$(mktemp -d /tmp/nbft-components.XXXXXX)
-    echo "$EMBED_B64_CONNECT" | base64 -d > "$d/nbft-connect"
+    d=$(mktemp -d /tmp/nvmeof-components.XXXXXX)
+    echo "$EMBED_B64_CONNECT" | base64 -d > "$d/nvmeof-connect"
+    echo "$EMBED_B64_RUNTIME" | base64 -d > "$d/nvmeof-runtime"
     mkdir -p "$d/mkinitcpio/install" "$d/mkinitcpio/hooks"
-    echo "$EMBED_B64_MKINITCPIO_INSTALL" | base64 -d > "$d/mkinitcpio/install/nbft"
-    echo "$EMBED_B64_MKINITCPIO_HOOK" | base64 -d > "$d/mkinitcpio/hooks/nbft"
-    chmod 0755 "$d/nbft-connect" "$d/mkinitcpio/install/nbft" "$d/mkinitcpio/hooks/nbft"
+    echo "$EMBED_B64_MKINITCPIO_INSTALL" | base64 -d > "$d/mkinitcpio/install/nvmeof"
+    echo "$EMBED_B64_MKINITCPIO_HOOK" | base64 -d > "$d/mkinitcpio/hooks/nvmeof"
+    chmod 0755 "$d/nvmeof-connect" "$d/mkinitcpio/install/nvmeof" "$d/mkinitcpio/hooks/nvmeof"
+    chmod 0644 "$d/nvmeof-runtime"
     printf '%s\n' "$d"
 }
 
@@ -147,16 +155,16 @@ while [ $# -gt 0 ]; do
 done
 
 # Resolve the component trees before golden_init so its own resolution (which
-# only knows the initramfs-nbft layout) does not extract the wrong set.
+# only knows the initramfs-nvmeof layout) does not extract the wrong set.
 if [ -z "${COMPONENT_DIR:-}" ]; then
-    if [ -f "$SCRIPT_DIR/../../initramfs-nbft/nbft-connect" ]; then
-        COMPONENT_DIR=$(cd "$SCRIPT_DIR/../../initramfs-nbft" && pwd)
+    if [ -f "$SCRIPT_DIR/../../initramfs-nvmeof/nvmeof-connect" ]; then
+        COMPONENT_DIR=$(cd "$SCRIPT_DIR/../../initramfs-nvmeof" && pwd)
     fi
 fi
 if [ -z "${MKINITCPIO_DIR:-}" ]; then
-    if [ -f "$SCRIPT_DIR/mkinitcpio-nbft/install/nbft" ] \
-       && [ -f "$SCRIPT_DIR/mkinitcpio-nbft/hooks/nbft" ]; then
-        MKINITCPIO_DIR=$SCRIPT_DIR/mkinitcpio-nbft
+    if [ -f "$SCRIPT_DIR/mkinitcpio-nvmeof/install/nvmeof" ] \
+       && [ -f "$SCRIPT_DIR/mkinitcpio-nvmeof/hooks/nvmeof" ]; then
+        MKINITCPIO_DIR=$SCRIPT_DIR/mkinitcpio-nvmeof
     fi
 fi
 if [ -z "${COMPONENT_DIR:-}" ] || [ -z "${MKINITCPIO_DIR:-}" ]; then
@@ -242,12 +250,13 @@ build_ktls_utils() {
     [ -x /usr/sbin/tlshd ] || { echo "ERROR: ktls-utils installed without /usr/sbin/tlshd"; exit 1; }
     # A wrong prefix can leave /usr/etc/tlshd behind; the canonical path is /etc/tlshd.
     rm -rf /usr/etc/tlshd
+    rm -rf "$work"
     echo "$KTLS_UTILS_TAG" > "$state"
     echo "    ktls-utils ${KTLS_UTILS_TAG} installed"
 }
 
 verify_kernel_tls() {
-    local conf= c sym deps
+    local conf='' c sym deps
     for c in "/boot/config-$KVER" "/usr/lib/modules/$KVER/config"; do
         [ -f "$c" ] && conf=$c && break
     done
@@ -290,19 +299,23 @@ verify_kernel_tls() {
 
 # ---------------------------------------------------------------- B ----------
 phase_b() {
-    log "[B] initramfs seed module (mkinitcpio nbft: NBCT credentials + kernel TLS + DHCP)"
-    [ -f "$COMPONENT_DIR/nbft-connect" ] || {
-        echo "ERROR: missing component $COMPONENT_DIR/nbft-connect (see -d)"; exit 1
+    log "[B] initramfs seed module (mkinitcpio nvmeof: NBCT credentials + kernel TLS + DHCP)"
+    [ -f "$COMPONENT_DIR/nvmeof-connect" ] || {
+        echo "ERROR: missing component $COMPONENT_DIR/nvmeof-connect (see -d)"; exit 1
     }
-    [ -f "$MKINITCPIO_DIR/install/nbft" ] && [ -f "$MKINITCPIO_DIR/hooks/nbft" ] || {
+    [ -f "$COMPONENT_DIR/nvmeof-runtime" ] || {
+        echo "ERROR: missing component $COMPONENT_DIR/nvmeof-runtime (see -d)"; exit 1
+    }
+    [ -f "$MKINITCPIO_DIR/install/nvmeof" ] && [ -f "$MKINITCPIO_DIR/hooks/nvmeof" ] || {
         echo "ERROR: missing mkinitcpio hook (see --mkinitcpio-dir)"; exit 1
     }
-    grep -q -- '--hostid' "$COMPONENT_DIR/nbft-connect" || {
-        echo "ERROR: nbft-connect lacks the hostid fix; update the component"; exit 1
+    grep -q -- '--hostid' "$COMPONENT_DIR/nvmeof-connect" || {
+        echo "ERROR: nvmeof-connect lacks the hostid fix; update the component"; exit 1
     }
-    install -Dm0755 "$COMPONENT_DIR/nbft-connect" /usr/local/sbin/nbft-connect
-    install -Dm0644 "$MKINITCPIO_DIR/install/nbft" /etc/initcpio/install/nbft
-    install -Dm0644 "$MKINITCPIO_DIR/hooks/nbft" /etc/initcpio/hooks/nbft
+    install -Dm0755 "$COMPONENT_DIR/nvmeof-connect" /usr/local/sbin/nvmeof-connect
+    install -Dm0644 "$COMPONENT_DIR/nvmeof-runtime" /usr/libexec/nvmeof-runtime
+    install -Dm0644 "$MKINITCPIO_DIR/install/nvmeof" /etc/initcpio/install/nvmeof
+    install -Dm0644 "$MKINITCPIO_DIR/hooks/nvmeof" /etc/initcpio/hooks/nvmeof
     golden_install_tlshd_config
 
     configure_mkinitcpio
@@ -319,13 +332,13 @@ m = re.search(r'^HOOKS=\(([^)]*)\)\s*$', text, re.M)
 if not m:
     raise SystemExit('ERROR: no HOOKS= line in /etc/mkinitcpio.conf')
 old = m.group(1).split()
-removed = ('autodetect', 'net', 'kms', 'nbft', 'keyboard', 'keymap',
+removed = ('autodetect', 'net', 'kms', 'nvmeof', 'keyboard', 'keymap',
            'consolefont', 'block')
 hooks = [h for h in old if h not in removed]
 if 'filesystems' in hooks:
-    hooks.insert(hooks.index('filesystems'), 'nbft')
+    hooks.insert(hooks.index('filesystems'), 'nvmeof')
 else:
-    hooks.append('nbft')
+    hooks.append('nvmeof')
 new_line = 'HOOKS=(' + ' '.join(hooks) + ')'
 if new_line == m.group(0).strip() and not any(h in old for h in removed):
     print('    HOOKS already compliant')
@@ -347,8 +360,8 @@ verify_initramfs() {
     # either. Built-in modules appear in modules.builtin instead of the image;
     # core IPv6 is built-in without a modules.builtin path on some kernels and
     # is only recorded in modules.builtin.modinfo.
-    for pat in nbft-connect tlshd keyctl dhcpcd virtio_net '/ipv6\.ko' 'nvme[-_]tcp' 'nvme[-_]auth' \
-        'nvme[-_]keyring' 'net/tls/tls' hooks/nbft libnss_files 'cmds-fabrics\.so' \
+    for pat in nvmeof-connect nvmeof-runtime tlshd keyctl dhcpcd virtio_net '/ipv6\.ko' 'nvme[-_]tcp' 'nvme[-_]auth' \
+        'nvme[-_]keyring' 'net/tls/tls' hooks/nvmeof libnss_files 'cmds-fabrics\.so' \
         'cmds-nbft\.so' gcm chacha20poly1305 'aesni[-_]intel'; do
         n=$(printf '%s\n' "$listing" | grep -Ec "$pat" || true)
         if [ "$n" -eq 0 ] &&

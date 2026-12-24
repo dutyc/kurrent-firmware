@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run one QEMU round of the full NVMe/TCP SAN boot chain:
 #   iPXE sanboot (NVMe/TCP) -> GRUB -> kernel -> initramfs NBFT consumer
-#   (nbft_auto) -> nvme connect-all --nbft -> rootfs -> system boot
+#   (nvmeof_auto) -> nvme connect-all --nbft -> rootfs -> system boot
 #
 # The NBFT table is injected externally with -acpitable (the pre-iPXE
 # phase; iPXE-side table generation is the follow-up implementation).
@@ -46,7 +46,7 @@ SERIAL_ARGS=(-serial file:"$LOG")
 if [ "$QEMU_SERIAL" = unix ]; then
 	rm -f "$D/serial.sock"
 	# NOTE: this QEMU (10.2) rejects -serial unix:..., use -chardev
-	SERIAL_ARGS=(-chardev socket,id=charserial0,path="$D/serial.sock",server=on,wait=off -serial chardev:charserial0)
+	SERIAL_ARGS=(-chardev "socket,id=charserial0,path=$D/serial.sock,server=on,wait=off" -serial chardev:charserial0)
 fi
 
 qemu_std_args "$VARS" 1024

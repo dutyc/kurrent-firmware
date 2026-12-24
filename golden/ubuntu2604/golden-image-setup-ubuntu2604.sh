@@ -1,11 +1,12 @@
 #!/bin/bash
+# shellcheck disable=SC2034,SC1090 # variables shared with golden-common; dynamic library path
 # golden-image-setup-ubuntu2604.sh - 一键母盘定制（Ubuntu 26.04 → NVMe-oF SAN 引导母盘）
 #
 # 对应 docs/zh/distributions.md 的 A-F 六阶段：
 #   A. 系统与内核   自带内核(NVME_AUTH 已启用)（CONFIG_NVME_AUTH 已启用，免换内核）
-#   B. initramfs 种子模块（initramfs-nbft：NBFT/NBCT 消费，hostid 修复）
+#   B. initramfs 种子模块（initramfs-nvmeof：NBFT/NBCT 消费，hostid 修复）
 #   C. 系统配置     fstab（root UUID 写死 + 注释 /boot/efi）、DHCP、hostname 占位
-#   D. GRUB 启动参数（net.ifnames=0 ip=dhcp nbft_auto systemd.mask 防断链）
+#   D. GRUB 启动参数（net.ifnames=0 ip=dhcp nvmeof_auto systemd.mask 防断链）
 #   E. 磁盘格式     4K 原生 GPT + 4K FAT32 ESP + GRUB（SAN 形态，交互确认）
 #   F. 无状态校验   盘内零身份硬编码 + 验收清单
 #
@@ -14,7 +15,7 @@
 #   sudo bash golden/ubuntu2604/golden-image-setup-ubuntu2604.sh --skip-disk --yes
 #
 # 选项：
-#   -d DIR        initramfs-nbft 组件目录（默认脚本同仓库的 ../../initramfs-nbft;
+#   -d DIR        initramfs-nvmeof 组件目录（默认脚本同仓库的 ../../initramfs-nvmeof;
 #                 仓库组件不可用时自动释放脚本内嵌组件，单文件即可分发到母盘运行）
 #   -k VER        内核版本（默认 uname -r；Ubuntu 26.04 自带内核已含 NVME_AUTH）
 #   --skip-disk   跳过 E 的 GPT/ESP 重建（仍刷新 ESP 内容与 grub.cfg）
@@ -39,7 +40,7 @@ KVER=$(uname -r)   # Ubuntu 26.04 自带内核（6.8+ 已含 CONFIG_NVME_AUTH）
 ESP_VOLID=855B91DF
 ESP_UUID=855B-91DF
 CONSOLE=console=ttyS0,115200
-GRUB_ARGS="net.ifnames=0 biosdevname=0 ip=dhcp nbft_auto systemd.mask=NetworkManager.service systemd.mask=systemd-networkd.service"
+GRUB_ARGS="net.ifnames=0 biosdevname=0 ip=dhcp nvmeof_auto systemd.mask=NetworkManager.service systemd.mask=systemd-networkd.service"
 DO_DISK=1
 YES=0
 GRUB_EFI=
@@ -59,10 +60,11 @@ GRUB_DROP_WORDS="quiet"
 PHASE_E_LVM_FALLBACK=1
 PHASE_E_LVM_PARAM=0
 
-# ==== EMBEDDED initramfs-nbft components ====
-# 由 golden/shared/embed-components.py 从仓库 initramfs-nbft/ 生成(勿手改);
+# ==== EMBEDDED initramfs-nvmeof components ====
+# 由 golden/shared/embed-components.py 从仓库 initramfs-nvmeof/ 生成(勿手改);
 # 仓库组件目录不可用时释放到临时目录使用,使本脚本可单文件分发到母盘运行。
 EMBED_B64_CONNECT=''
+EMBED_B64_RUNTIME=''
 EMBED_B64_HOOK=''
 EMBED_B64_LOCALTOP=''
 EMBED_B64_BOOTX64=''
@@ -100,14 +102,16 @@ phase_a() {
         echo "    commented out cdrom sources: $cdrom_files"
     fi
     apt-get update
-    apt-get install -y nvme-cli jq initramfs-tools grub-efi-amd64-bin dosfstools
+    apt-get install -y nvme-cli jq initramfs-tools grub-efi-amd64-bin dosfstools \
+        iproute2 dhcpcd-base
     apt-get install -y "linux-modules-extra-${KVER}" || \
         echo "    note: linux-modules-extra-${KVER} unavailable, NIC set limited to the base kernel package"
     # 内核段 NVMe/TCP TLS（段 1.3c）：keyctl（keyutils）注入 .nvme PSK；tlshd（ktls-utils）
-    # 承担内核 TLS 握手 upcall。分两条装：个别发行版仓库无 ktls-utils 时不影响 keyutils，
-    # 也不阻断母盘构建（该发行版内核段 TLS 自动降级明文，hook 侧只告警）。
-    apt-get install -y keyutils || echo "    note: keyutils missing, TLS-PSK injection unavailable"
-    apt-get install -y ktls-utils || echo "    note: ktls-utils missing, kernel-stage TLS unavailable (plaintext)"
+    # 承担内核 TLS 握手 upcall。缺一即失败，不静默退回明文。
+    apt-get install -y keyutils
+    command -v keyctl >/dev/null || { echo "ERROR: keyutils/keyctl not installed; TLS-PSK injection unavailable"; exit 1; }
+    apt-get install -y ktls-utils
+    [ -x /usr/sbin/tlshd ] || { echo "ERROR: ktls-utils/tlshd not installed; kernel-stage TLS unavailable"; exit 1; }
     # 内核 NVME_AUTH 校验（Ubuntu 26.04 自带内核，无需换内核）
     CONF="/boot/config-${KVER}"
     [ -f "$CONF" ] || { echo "ERROR: $CONF 不存在"; exit 1; }
@@ -137,6 +141,12 @@ Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 
 Types: deb
 URIs: $m
+Suites: $suite-updates
+Components: main restricted universe multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs: $m
 Suites: $suite-security
 Components: main restricted universe multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
@@ -145,17 +155,18 @@ EOF
 
 # ---------------------------------------------------------------- B ----------
 phase_b() {
-    log "[B] initramfs 种子模块（initramfs-nbft）"
-    for f in nbft-connect initramfs/hooks/nbft initramfs/scripts/local-top/nbft; do
+    log "[B] initramfs 种子模块（initramfs-nvmeof）"
+    for f in nvmeof-connect nvmeof-runtime initramfs/hooks/nvmeof initramfs/scripts/local-top/nvmeof; do
         [ -f "$COMPONENT_DIR/$f" ] || { echo "ERROR: 缺少组件 $COMPONENT_DIR/$f（-d 指定目录）"; exit 1; }
     done
-    grep -q -- '--hostid' "$COMPONENT_DIR/nbft-connect" || {
-        echo "ERROR: nbft-connect 缺少 hostid 修复（文档 3.1），请先更新组件"; exit 1
+    grep -q -- '--hostid' "$COMPONENT_DIR/nvmeof-connect" || {
+        echo "ERROR: nvmeof-connect 缺少 hostid 修复（文档 3.1），请先更新组件"; exit 1
     }
     mkdir -p /usr/share/initramfs-tools/scripts/local-top
-    install -m 0755 "$COMPONENT_DIR/nbft-connect" /usr/local/sbin/
-    install -m 0755 "$COMPONENT_DIR/initramfs/hooks/nbft" /usr/share/initramfs-tools/hooks/
-    install -m 0755 "$COMPONENT_DIR/initramfs/scripts/local-top/nbft" /usr/share/initramfs-tools/scripts/local-top/
+    install -m 0755 "$COMPONENT_DIR/nvmeof-connect" /usr/local/sbin/
+    install -Dm0644 "$COMPONENT_DIR/nvmeof-runtime" /usr/libexec/nvmeof-runtime
+    install -m 0755 "$COMPONENT_DIR/initramfs/hooks/nvmeof" /usr/share/initramfs-tools/hooks/
+    install -m 0755 "$COMPONENT_DIR/initramfs/scripts/local-top/nvmeof" /usr/share/initramfs-tools/scripts/local-top/
     golden_initramfs_tools_wired
 }
 
