@@ -56,6 +56,15 @@ NO_CONSOLE_SHELL="${NO_CONSOLE_SHELL:-0}"
 log() { echo -e "\033[1;32m[kurrent-firmware]\033[0m $*"; }
 die() { echo -e "\033[1;31m[kurrent-firmware]\033[0m ERROR: $*" >&2; exit 1; }
 
+TMP_DIR=""
+cleanup() {
+  if [[ -n "${TMP_DIR}" ]]; then
+    rm -rf "${TMP_DIR}"
+  fi
+}
+trap cleanup EXIT
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kurrent-firmware.XXXXXX")"
+
 usage() {
   echo "usage: $0 [--no-console-shell]"
 }
@@ -73,9 +82,9 @@ case "$NO_CONSOLE_SHELL" in
   *) die "NO_CONSOLE_SHELL must be 0 or 1" ;;
 esac
 
-command -v git  >/dev/null || die "缺少 git"
-command -v make >/dev/null || die "缺少 make"
-command -v gcc  >/dev/null || die "缺少 gcc"
+command -v git  >/dev/null || die "git is not installed"
+command -v make >/dev/null || die "make is not installed"
+command -v gcc  >/dev/null || die "gcc is not installed"
 
 # ------------------------------------------------------------ 1. 上游源码
 fetch_source() {
@@ -86,9 +95,9 @@ fetch_source() {
   esac
 
   if [[ -d "${SRC_DIR}/.git" ]]; then
-    log "上游源码已缓存: ${SRC_DIR}"
+    log "Using cached upstream source: ${SRC_DIR}"
   else
-    log "获取上游源码: ${UPSTREAM_URL}"
+    log "Fetching upstream source: ${UPSTREAM_URL}"
     mkdir -p "${CACHE_DIR}"
     if [[ ${src_is_local} -eq 1 ]]; then
       git clone --no-checkout "${UPSTREAM_URL}" "${SRC_DIR}"
@@ -97,14 +106,14 @@ fetch_source() {
     fi
   fi
 
-  log "检出基线: ${UPSTREAM_COMMIT}"
+  log "Checking out baseline: ${UPSTREAM_COMMIT}"
   if [[ ${src_is_local} -eq 1 ]]; then
     git -C "${SRC_DIR}" checkout --force "${UPSTREAM_COMMIT}" \
-        || die "无法检出基线 ${UPSTREAM_COMMIT}（本地源缺少该提交？）"
+        || die "Cannot check out baseline ${UPSTREAM_COMMIT} (missing from local source?)"
   else
-    # 直接以 UPSTREAM_URL 取基线，不依赖缓存 origin（origin 可能已失效）
+    # Directly fetch UPSTREAM_URL so a stale cached origin cannot break the build.
     git -C "${SRC_DIR}" fetch --depth 1 "${UPSTREAM_URL}" "${UPSTREAM_COMMIT}" \
-        || die "无法获取基线 ${UPSTREAM_COMMIT}（上游已重写历史？）"
+        || die "Cannot fetch baseline ${UPSTREAM_COMMIT} (upstream history rewritten?)"
     git -C "${SRC_DIR}" checkout --force "FETCH_HEAD"
   fi
   git -C "${SRC_DIR}" clean -fdxq
@@ -114,13 +123,13 @@ fetch_source() {
 apply_patches() {
   local patch
   for patch in "${FERRY_ROOT}"/patches/*.patch; do
-    log "应用补丁: $(basename "${patch}")"
+    log "Applying patch: $(basename "${patch}")"
     git -C "${SRC_DIR}" apply --check "${patch}" \
-        || die "补丁 $(basename "${patch}") 无法应用到基线 ${UPSTREAM_COMMIT}（见 patches/README.md 升级流程）"
+        || die "Patch $(basename "${patch}") does not apply to baseline ${UPSTREAM_COMMIT} (see patches/README.md)"
     git -C "${SRC_DIR}" apply "${patch}"
   done
 
-  log "安装嵌入脚本: embed/auto.ipxe, embed/auto-noshell.ipxe"
+  log "Installing embedded scripts: embed/auto.ipxe, embed/auto-noshell.ipxe"
   mkdir -p "${SRC_DIR}/src/embed"
   cp "${FERRY_ROOT}/embed/auto.ipxe" "${SRC_DIR}/src/embed/auto.ipxe"
   cp "${FERRY_ROOT}/embed/auto-noshell.ipxe" \
@@ -144,17 +153,16 @@ install_noshell_config() {
 
 #endif /* CONFIG_LOCAL_NOSHELL_GENERAL_H */
 EOF
-  log "生成无 shell 配置: src/config/local/noshell/general.h"
+  log "Writing no-shell config: src/config/local/noshell/general.h"
 }
 
 # ------------------------------------------------------------------ 3. 构建
 build_list() {
-  local -n entries="$1"
   local entry name target params
 
-  for entry in "${entries[@]}"; do
+  for entry in "$@"; do
     IFS='|' read -r name target params <<< "${entry}"
-    log "构建 ${name}  (make ${target} ${params})"
+    log "Building ${name} (make ${target} ${params})"
     # 强制重建：同目标多参数构建时 make 不会因命令行变量变化而重建
     rm -f "${SRC_DIR}/src/${target}"
     ( cd "${SRC_DIR}/src" && make "${target}" ${params} -j"${JOBS}" )
@@ -164,21 +172,35 @@ build_list() {
 }
 
 build_all() {
-  rm -rf "${OUT_DIR}"
+  # Only remove directories and manifest owned by this script; other dist/
+  # subdirectories (golden, grub, sb, secureboot) belong to other builds.
+  rm -rf "${OUT_DIR}/pxe-uefi" "${OUT_DIR}/direct-uefi"
+  rm -f "${OUT_DIR}/SHA256SUMS"
   mkdir -p "${OUT_DIR}"
 
-  build_list BUILD_TARGETS
+  build_list "${BUILD_TARGETS[@]}"
   if [[ "${NO_CONSOLE_SHELL}" == "1" ]]; then
     install_noshell_config
-    build_list BUILD_TARGETS_NOSHELL
+    build_list "${BUILD_TARGETS_NOSHELL[@]}"
   fi
 }
 
 # ---------------------------------------------------------------- 4. 校验
 write_manifest() {
-  # 排除 SHA256SUMS 自身：清单哈希须可复现（sha256sum -c 校验通过）
-  ( cd "${OUT_DIR}" && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum ) > "${OUT_DIR}/SHA256SUMS"
-  log "构建产物清单（${OUT_DIR}）："
+  local entries=("${BUILD_TARGETS[@]}")
+  if [[ "${NO_CONSOLE_SHELL}" == "1" ]]; then
+    entries+=("${BUILD_TARGETS_NOSHELL[@]}")
+  fi
+  local manifest="${TMP_DIR}/SHA256SUMS"
+  local entry name
+  : > "${manifest}"
+  for entry in "${entries[@]}"; do
+    name="${entry%%|*}"
+    ( cd "${OUT_DIR}" && sha256sum "./${name}" ) >> "${manifest}"
+  done
+  sort -k2 -o "${manifest}" "${manifest}"
+  mv "${manifest}" "${OUT_DIR}/SHA256SUMS"
+  log "Artifact manifest (${OUT_DIR}/SHA256SUMS):"
   cat "${OUT_DIR}/SHA256SUMS"
 }
 
@@ -187,4 +209,4 @@ fetch_source
 apply_patches
 build_all
 write_manifest
-log "构建完成 ✓"
+log "Build complete"

@@ -123,7 +123,7 @@
 | Ubuntu 26.04 目标端 dmesg | `ubuntu2604/target-dmesg.txt` |
 | 安装输入 | `debian13/preseed.cfg`、`ubuntu2604/user-data` |
 
-安装盘镜像保留在 `/windows-c/test/real-reinstall-2026-11-26/{debian13,ubuntu2604}/raw.img`，可复跑冷启动。
+安装盘镜像保留在 `/windows-c/test/disks/{debian13,ubuntu2604}.raw`，可复跑冷启动。
 
 ## 6. 残留事项
 

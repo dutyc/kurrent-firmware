@@ -50,7 +50,7 @@ OVMF_VARS=${OVMF_VARS:-$OVMF_VARS_TEMPLATE}
 SWTPM=${SWTPM:-swtpm}
 SWTPM_LIBDIR=${SWTPM_LIBDIR:-}
 ESP=$D/tmp
-ROUND= MODE=--tpm CLEAN_NVRAM=0 LOG= EK_CERT=0
+ROUND="" MODE=--tpm CLEAN_NVRAM=0 LOG="" EK_CERT=0
 
 while [ $# -gt 0 ]; do
     case "$1" in

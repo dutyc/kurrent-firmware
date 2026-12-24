@@ -81,7 +81,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
     --from-file)
         [ $# -ge 2 ] || die "--from-file needs a path"
-        mode=file
+        mode='file'
         from_file=$2
         shift 2
         ;;

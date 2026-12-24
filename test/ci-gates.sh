@@ -5,10 +5,12 @@
 #
 #   layout      test/ holds tests and fixtures only; golden/ holds provisioning
 #   syntax      bash -n / sh -n for every tracked shell script
-#   `shellcheck`  ShellCheck at error severity on the same set
-#   embed       tracked templates carry no payloads; with a GRUB EFI available,
-#               generate the scripts and verify them against their sources
-#   regress     golden script regressions under stubbed external commands
+#   `shellcheck`  ShellCheck at warning severity, dialect selected from each shebang
+#   embed       tracked templates carry no payloads; generate the scripts from
+#               GRUB/Secure Boot assets and verify them against their sources.
+#               Missing assets fail unless GOLDEN_EMBED_ALLOW_MISSING_ASSETS=1
+#               explicitly skips the generation check with a warning
+#   regress     golden script, Secure Boot tool and initramfs regressions
 #   boot        initramfs TLS wiring: config path shipped, kTLS ciphers added
 #   pcap        pcap flow aggregation tests (synthetic captures, no real pcap)
 #   replay      apply patches 0001.. in order to the pinned upstream commit
@@ -82,18 +84,49 @@ gate_syntax() {
     return "$rc"
 }
 
+shellcheck_dialect() {
+    case "$(head -1 "$1")" in
+    *bash*) echo bash ;;
+    */sh|*/dash|*/ash) echo dash ;;
+    esac
+}
+
 gate_shellcheck() {
+    local f dialect rc=0 count=0
+    local bash_files=() dash_files=()
     command -v shellcheck >/dev/null || {
         echo "ERROR: shellcheck not installed" >&2
         exit 1
     }
-    # shellcheck disable=SC2046
-    shellcheck --severity=error --shell=bash $(list_scripts)
-    echo "shellcheck (error): OK"
+    while IFS= read -r f; do
+        dialect=$(shellcheck_dialect "$f")
+        case "$dialect" in
+        bash) bash_files+=("$f") ;;
+        dash) dash_files+=("$f") ;;
+        *) continue ;;
+        esac
+        count=$((count + 1))
+    done < <(list_scripts)
+    if [ "${#bash_files[@]}" -gt 0 ]; then
+        shellcheck --severity=warning --shell=bash -x --format=gcc "${bash_files[@]}" || rc=1
+    fi
+    if [ "${#dash_files[@]}" -gt 0 ]; then
+        shellcheck --severity=warning --shell=dash -x --format=gcc "${dash_files[@]}" || rc=1
+    fi
+    [ "$rc" = 0 ] && echo "shellcheck (warning): OK ($count scripts)"
+    return "$rc"
 }
 
 gate_embed() {
     local rc=0
+    local allow_missing=${GOLDEN_EMBED_ALLOW_MISSING_ASSETS:-0}
+    case "$allow_missing" in
+    0|1) ;;
+    *)
+        echo "ERROR: GOLDEN_EMBED_ALLOW_MISSING_ASSETS must be 0 or 1" >&2
+        return 1
+        ;;
+    esac
     # Tracked scripts are templates: payloads are generated into dist/golden.
     if git grep -I -q -E "^EMBED_B64_[A-Z0-9_]+='[^']+'" -- '*.sh'; then
         echo "ERROR: tracked scripts still embed base64 payloads:" >&2
@@ -102,13 +135,32 @@ gate_embed() {
     fi
     local efi=${GOLDEN_EFI:-dist/grub/BOOTX64-2.14-generic.EFI}
     local sb=${GOLDEN_SB_DIR:-dist/sb}
+    local explicit_missing=0 missing=""
     if [ -n "${GOLDEN_EFI:-}" ] && [ ! -f "$efi" ]; then
         echo "ERROR: GOLDEN_EFI does not exist: $efi" >&2
         rc=1
-    elif [ ! -f "$efi" ]; then
-        echo "embed: tracked templates carry no payloads (GRUB EFI absent; generation skipped)"
-    elif [ ! -d "$sb" ]; then
-        echo "embed: tracked templates carry no payloads (Secure Boot components absent; generation skipped)"
+        explicit_missing=1
+    fi
+    if [ -n "${GOLDEN_SB_DIR:-}" ] && [ ! -d "$sb" ]; then
+        echo "ERROR: GOLDEN_SB_DIR does not exist: $sb" >&2
+        rc=1
+        explicit_missing=1
+    fi
+    if [ ! -f "$efi" ]; then
+        missing="$efi"
+    fi
+    if [ ! -d "$sb" ]; then
+        missing="${missing:+$missing, }$sb"
+    fi
+    if [ -n "$missing" ]; then
+        if [ "$allow_missing" = 1 ] && [ "$explicit_missing" = 0 ]; then
+            echo "WARNING: embed asset verification SKIPPED: missing $missing" >&2
+            echo "WARNING: GOLDEN_EMBED_ALLOW_MISSING_ASSETS=1 allows this skip; run the golden job for the full embed check" >&2
+        elif [ "$explicit_missing" = 0 ]; then
+            echo "ERROR: embed assets missing: $missing" >&2
+            echo "ERROR: fetch GRUB/Secure Boot assets or set GOLDEN_EMBED_ALLOW_MISSING_ASSETS=1 to skip explicitly" >&2
+            rc=1
+        fi
     else
         local tmp
         tmp=$(mktemp -d "${TMPDIR:-/tmp}/golden-embed.XXXXXX")
@@ -126,6 +178,7 @@ gate_embed() {
 gate_regress() {
     bash test/shared/test-golden-script-regressions.sh
     bash test/shared/test-secureboot-build.sh
+    bash test/shared/test-secureboot-tools.sh
     bash test/test-nvmeof-connect.sh
     if command -v bash >/dev/null; then
         SHELL_UNDER_TEST=bash bash test/test-nvmeof-connect.sh
@@ -265,7 +318,7 @@ gate_replay() {
 }
 
 gate_build() {
-    bash build/build.sh
+    ./build/build.sh
     ( cd dist && sha256sum -c SHA256SUMS )
 }
 

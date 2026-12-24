@@ -17,7 +17,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            shellcheck python3 make gcc binutils libc6-dev perl
+            shellcheck python3 make gcc binutils libc6-dev perl \
+            sbsigntool qemu-system-x86 ovmf
 
       - name: Directory layout
         run: bash test/ci-gates.sh layout
@@ -25,10 +26,12 @@ jobs:
       - name: Shell syntax
         run: bash test/ci-gates.sh syntax
 
-      - name: ShellCheck (errors only)
+      - name: ShellCheck (warnings)
         run: bash test/ci-gates.sh shellcheck
 
-      - name: Embedded asset consistency
+      - name: Embedded asset consistency (assets verified in golden job)
+        env:
+          GOLDEN_EMBED_ALLOW_MISSING_ASSETS: "1"
         run: bash test/ci-gates.sh embed
 
       - name: Golden script regressions
@@ -45,6 +48,12 @@ jobs:
 
       - name: Full firmware build
         run: bash test/ci-gates.sh build
+
+      - name: Build firmware image self-tests
+        run: make -C .cache/ipxe-upstream/src bin-x86_64-efi/tests.efi -j"$(nproc)"
+
+      - name: Run firmware image self-tests (QEMU/OVMF)
+        run: bash test/shared/run-fw-selftests.sh .cache/ipxe-upstream/src/bin-x86_64-efi/tests.efi
 
   golden:
     runs-on: ubuntu-latest

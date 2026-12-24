@@ -8,8 +8,6 @@ set -e
 
 WAN=$(ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
 [ -n "$WAN" ] || { echo "ERROR: 找不到默认路由出口"; exit 1; }
-USER_NAME=${SUDO_USER:-$(id -un)}
-
 TAP_OWNER=${TAP_OWNER:-lecreate}
 
 echo "==> br0(192.168.80.2/24)"

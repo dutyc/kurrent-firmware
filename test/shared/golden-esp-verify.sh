@@ -1,12 +1,11 @@
 #!/bin/bash
 # golden-esp-verify.sh - 校验母盘 4K ESP 内容(512 逻辑扇区 + 分区偏移 loop,vfat 可正常解读)
-# 用法: sudo bash golden-esp-verify.sh <raw-img> [内核版本]
+# 用法: sudo bash golden-esp-verify.sh <raw-img>
 # 说明: 内核 vfat 在"设备逻辑扇区 4096 的 loop"上解读 4K-BPB FAT 会得到空目录
 #       (目录块号换算缺陷),必须用 512 逻辑扇区 + 字节偏移方式挂载验证。
 set -euo pipefail
 
-IMG=${1:?用法: golden-esp-verify.sh <raw-img> [内核版本]}
-KVER=${2:-6.12.95+deb12-amd64}
+IMG=${1:?用法: golden-esp-verify.sh <raw-img>}
 MNT=/mnt/golden-vm
 # p1 字节区间(4K GPT):offset 256*4096=1048576,size 512M=536870912
 OFF=1048576

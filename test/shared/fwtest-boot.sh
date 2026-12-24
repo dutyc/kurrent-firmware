@@ -15,7 +15,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 CACHE=$ROOT/.cache
-NQN= SECRET= PSK=
+NQN="" SECRET="" PSK=""
 SERIAL=$CACHE/fwtest/boot.serial
 PCAP=$CACHE/fwtest/boot.pcap
 TIMEOUT=${TIMEOUT:-600}
