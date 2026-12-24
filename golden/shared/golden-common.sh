@@ -269,6 +269,11 @@ EOF
     # hostname 去标识：真实 hostname 由控制面在引导链中下发，母盘不留克隆身份。
     printf 'localhost\n' > /etc/hostname
     echo "    hostname placeholder: localhost (the control plane sets the production name)"
+
+    # nvme-cli 安装或首次使用会生成实例 host NQN/host ID 与默认 discovery 示例；
+    # 母盘不得携带实例身份或连接配置，二者都应在引导时由 NBCT 提供。
+    rm -f /etc/nvme/hostnqn /etc/nvme/hostid /etc/nvme/discovery.conf
+    echo "    nvme identity files removed (hostnqn/hostid/discovery.conf)"
 }
 
 # ---------------------------------------------------------------- D ----------
@@ -294,41 +299,52 @@ phase_d() {
         GRUB_ARGS="$GRUB_ARGS $CONSOLE"
     fi
     python3 - "$GRUB_ARGS" "$GRUB_DEFAULT_ONLY" "$GRUB_DROP_WORDS" <<'PYEOF'
-import shutil, sys, time
-path = '/etc/default/grub'
+import glob, os, shutil, sys, time
 extra = sys.argv[1]
 default_only = sys.argv[2] == '1'
 drop = set(sys.argv[3].split())
 keys = ('GRUB_CMDLINE_LINUX_DEFAULT',) if default_only else (
     'GRUB_CMDLINE_LINUX', 'GRUB_CMDLINE_LINUX_DEFAULT')
-lines, out, changed, found = open(path).readlines(), [], False, False
-for ln in lines:
-    key = next((k for k in keys if ln.startswith(k + '=')), None)
-    if key is None:
-        out.append(ln)
+# Ubuntu cloud images carry a drop-in that reassigns
+# GRUB_CMDLINE_LINUX_DEFAULT, so update it alongside /etc/default/grub.
+paths = ['/etc/default/grub'] + sorted(glob.glob('/etc/default/grub.d/*.cfg'))
+changed = False
+compliant = True
+for path in paths:
+    if not os.path.isfile(path):
         continue
-    found = True
-    val = ln[len(key) + 1:].strip()
-    quoted = val.startswith('"') and val.endswith('"') and len(val) >= 2
-    inner = val[1:-1] if quoted else val
-    toks = [t for t in inner.split() if t not in drop]
-    for t in extra.split():
-        if t not in toks:
-            toks.append(t)
-    new = ' '.join(toks)
-    if new == inner:
-        out.append(ln)  # 无变化：保持原文（幂等）
-    else:
-        out.append(f'{key}="{new}"\n')
+    lines = open(path).readlines()
+    out, changed_here, found = [], False, False
+    for ln in lines:
+        key = next((k for k in keys if ln.startswith(k + '=')), None)
+        if key is None:
+            out.append(ln)
+            continue
+        found = True
+        val = ln[len(key) + 1:].strip()
+        quoted = val.startswith('"') and val.endswith('"') and len(val) >= 2
+        inner = val[1:-1] if quoted else val
+        toks = [t for t in inner.split() if t not in drop]
+        for t in extra.split():
+            if t not in toks:
+                toks.append(t)
+        new = ' '.join(toks)
+        if new == inner:
+            out.append(ln)  # 无变化：保持原文（幂等）
+        else:
+            out.append(f'{key}="{new}"\n')
+            changed_here = True
+    if not found and path == '/etc/default/grub':
+        out.append(f'GRUB_CMDLINE_LINUX_DEFAULT="{extra}"\n')
+        changed_here = True
+    if changed_here:
+        shutil.copy(path, f"{path}.golden-{time.strftime('%Y%m%d%H%M%S')}.bak")
+        open(path, 'w').writelines(out)
         changed = True
-if not found:
-    out.append(f'GRUB_CMDLINE_LINUX_DEFAULT="{extra}"\n')
-    changed = True
+        compliant = False
 if changed:
-    shutil.copy(path, f"{path}.golden-{time.strftime('%Y%m%d%H%M%S')}.bak")
-    open(path, 'w').writelines(out)
     print('    GRUB cmdline updated (SAN parameters added, quiet/rhgb removed, backup .golden-*.bak)')
-else:
+elif compliant:
     print('    cmdline already compliant (SAN parameters present, no quiet/rhgb)')
 PYEOF
     if [ "$GRUB_REGEN" = update-grub ]; then

@@ -344,12 +344,16 @@ verify_initramfs() {
         echo "ERROR: lsinitcpio failed for $img"; exit 1
     }
     # Module files use hyphens (nvme-tcp.ko), modprobe names underscores; accept
-    # either. Built-in modules appear in modules.builtin instead of the image.
-    for pat in nbft-connect tlshd keyctl dhcpcd virtio_net 'nvme[-_]tcp' 'nvme[-_]auth' \
+    # either. Built-in modules appear in modules.builtin instead of the image;
+    # core IPv6 is built-in without a modules.builtin path on some kernels and
+    # is only recorded in modules.builtin.modinfo.
+    for pat in nbft-connect tlshd keyctl dhcpcd virtio_net '/ipv6\.ko' 'nvme[-_]tcp' 'nvme[-_]auth' \
         'nvme[-_]keyring' 'net/tls/tls' hooks/nbft libnss_files 'cmds-fabrics\.so' \
         'cmds-nbft\.so' gcm chacha20poly1305 'aesni[-_]intel'; do
         n=$(printf '%s\n' "$listing" | grep -Ec "$pat" || true)
-        if [ "$n" -eq 0 ] && grep -qE "$pat" "/usr/lib/modules/$KVER/modules.builtin" 2>/dev/null; then
+        if [ "$n" -eq 0 ] &&
+           { grep -qE "$pat" "/usr/lib/modules/$KVER/modules.builtin" 2>/dev/null ||
+             { [ "$pat" = '/ipv6\.ko' ] && grep -q '^ipv6\.' "/usr/lib/modules/$KVER/modules.builtin.modinfo" 2>/dev/null; }; }; then
             echo "    $pat built into the kernel"
             continue
         fi

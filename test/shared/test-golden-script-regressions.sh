@@ -171,6 +171,51 @@ else
     bad "stage F drops or over-reports connection hits (rc=$phase_f_rc, hits=$hits)"
 fi
 
+# Phase D must update a GRUB_CMDLINE_LINUX_DEFAULT override in grub.d too:
+# Ubuntu cloud images ship /etc/default/grub.d/50-cloudimg-settings.cfg, which
+# would otherwise discard the SAN parameters written into /etc/default/grub.
+sed -n '/^phase_d() {/,/^}$/p' "$ROOT/golden/shared/golden-common.sh" |
+    sed "s|/etc|$TMP/etcD|g" >"$TMP/phase_d.sh"
+mkdir -p "$TMP/etcD/default/grub.d" "$TMP/binD"
+cat >"$TMP/etcD/default/grub" <<'EOF'
+GRUB_CMDLINE_LINUX_DEFAULT="quiet console=ttyS0"
+EOF
+cat >"$TMP/etcD/default/grub.d/50-cloudimg-settings.cfg" <<'EOF'
+GRUB_CMDLINE_LINUX_DEFAULT="console=tty1 console=ttyS0"
+EOF
+cat >"$TMP/binD/update-grub" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod 755 "$TMP/binD/update-grub"
+phase_d_out=$(
+    (
+        set -euo pipefail
+        log() { :; }
+        golden_update_bls_if_present() { :; }
+        PATH="$TMP/binD:$PATH" GRUB_ARGS="net.ifnames=0 ip=dhcp nbft_auto console=ttyS0,115200"             GRUB_DEFAULT_ONLY=1 GRUB_DROP_WORDS="quiet rhgb" CONSOLE=console=ttyS0,115200             PHASE_E_LVM_PARAM=0 GRUB_REGEN=update-grub
+        # shellcheck source=/dev/null
+        . "$TMP/phase_d.sh"
+        phase_d
+    ) 2>&1
+)
+phase_d_rc=$?
+if [ "$phase_d_rc" -eq 0 ] &&
+    grep -Fq 'net.ifnames=0' "$TMP/etcD/default/grub" &&
+    grep -Fq 'net.ifnames=0' "$TMP/etcD/default/grub.d/50-cloudimg-settings.cfg" &&
+    grep -Fq 'ip=dhcp' "$TMP/etcD/default/grub.d/50-cloudimg-settings.cfg" &&
+    grep -Fq 'nbft_auto' "$TMP/etcD/default/grub.d/50-cloudimg-settings.cfg" &&
+    grep -Fq 'console=ttyS0,115200' "$TMP/etcD/default/grub.d/50-cloudimg-settings.cfg" &&
+    ! grep -Fq 'quiet' "$TMP/etcD/default/grub" &&
+    ! grep -Fq 'quiet' "$TMP/etcD/default/grub.d/50-cloudimg-settings.cfg"; then
+    pass "phase D updates the cloud-img GRUB drop-in"
+else
+    bad "phase D leaves a grub.d override without SAN parameters (rc=$phase_d_rc)"
+    printf '%s\n' "$phase_d_out" >&2
+    cat "$TMP/etcD/default/grub" "$TMP/etcD/default/grub.d/50-cloudimg-settings.cfg" >&2 2>/dev/null || true
+    cat "$TMP/phase_d.sh" >&2
+fi
+
 # [4] The Leap 16 mirror switch must disable the ZYpp service that would
 # rewrite the repositories, rewrite both download and cdn hosts, and disable
 # repositories that stay outside the mirror.
@@ -1039,12 +1084,14 @@ arch_verify=$TMP/arch-verify
 mkdir -p "$arch_verify/bin"
 : > "$arch_verify/initramfs.img"
 : > "$arch_verify/modules.builtin"
+: > "$arch_verify/modules.builtin.modinfo"
 cat > "$arch_verify/listing" <<'EOF'
 usr/local/sbin/nbft-connect
 usr/sbin/tlshd
 usr/bin/keyctl
 usr/bin/dhcpcd
 usr/lib/modules/test/kernel/drivers/net/virtio_net.ko
+usr/lib/modules/test/kernel/net/ipv6/ipv6.ko
 usr/lib/modules/test/kernel/drivers/nvme/host/nvme_tcp.ko
 usr/lib/modules/test/kernel/drivers/nvme/host/nvme_auth.ko
 usr/lib/modules/test/kernel/drivers/nvme/host/nvme_keyring.ko
@@ -1065,6 +1112,7 @@ chmod 755 "$arch_verify/bin/lsinitcpio"
 sed -n '/^verify_initramfs() {/,/^}$/p' \
     "$ROOT/golden/archlinux/golden-image-setup-archlinux.sh" |
     sed -e "s|/boot/initramfs-linux.img|$arch_verify/initramfs.img|g" \
+        -e "s|/usr/lib/modules/\$KVER/modules.builtin.modinfo|$arch_verify/modules.builtin.modinfo|g" \
         -e "s|/usr/lib/modules/\$KVER/modules.builtin|$arch_verify/modules.builtin|g" \
         > "$arch_verify/verify.sh"
 run_arch_verify() { # listing log
@@ -1082,6 +1130,27 @@ else
     bad "Arch verify_initramfs rejects a valid image with both plugins"
     cat "$arch_verify/ok.log" >&2 2>/dev/null || true
 fi
+grep -Fv 'ipv6.ko' "$arch_verify/listing" > "$arch_verify/no-ipv6"
+assert_rc=0
+run_arch_verify "$arch_verify/no-ipv6" "$arch_verify/no-ipv6.log" || assert_rc=$?
+if [ "$assert_rc" -ne 0 ] &&
+   grep -Fq 'ipv6\.ko not found' "$arch_verify/no-ipv6.log"; then
+    pass "Arch verify_initramfs rejects an image missing ipv6 module"
+else
+    bad "Arch verify_initramfs does not require ipv6 module"
+    cat "$arch_verify/no-ipv6.log" >&2 2>/dev/null || true
+fi
+printf 'ipv6.parm=disable_ipv6:Disable IPv6\n' > "$arch_verify/modules.builtin.modinfo"
+assert_rc=0
+run_arch_verify "$arch_verify/no-ipv6" "$arch_verify/ipv6-builtin.log" || assert_rc=$?
+if [ "$assert_rc" -eq 0 ] &&
+   grep -Fq 'ipv6\.ko built into the kernel' "$arch_verify/ipv6-builtin.log"; then
+    pass "Arch verify_initramfs accepts built-in IPv6 from modules.builtin.modinfo"
+else
+    bad "Arch verify_initramfs rejects built-in IPv6"
+    cat "$arch_verify/ipv6-builtin.log" >&2 2>/dev/null || true
+fi
+: > "$arch_verify/modules.builtin.modinfo"
 grep -Fv 'cmds-fabrics.so' "$arch_verify/listing" > "$arch_verify/no-fabrics"
 assert_rc=0
 run_arch_verify "$arch_verify/no-fabrics" "$arch_verify/no-fabrics.log" || assert_rc=$?
