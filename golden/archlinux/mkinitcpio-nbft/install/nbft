@@ -22,6 +22,16 @@ build() {
     # NBCT parsing (nvme nbft show / jq), credential injection (keyctl), TLS
     # handshake (tlshd), network checks (ip) and fixed-width field extraction.
     add_binary /usr/bin/nvme
+    # nvme-cli 3.x loads subcommands from versioned plugin directories
+    # (/usr/lib/nvme-cli/<version>/plugins). Ship only the plugins nbft-connect
+    # uses: cmds-fabrics.so (connect/connect-all) and cmds-nbft.so (nbft show).
+    # Vendor plugins such as nvidia.so must stay out of the initramfs.
+    local _plug _src
+    for _plug in cmds-fabrics.so cmds-nbft.so; do
+        for _src in /usr/lib/nvme-cli/*/plugins/"$_plug"; do
+            [ -f "$_src" ] && add_file "$_src" "$_src"
+        done
+    done
     add_binary /usr/bin/jq
     add_binary /usr/bin/keyctl
     add_binary /usr/sbin/tlshd
