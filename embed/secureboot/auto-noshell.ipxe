@@ -7,17 +7,29 @@
 # Only device-specific data (/devices/report, /devices/challenge, /boot-vars)
 # is fetched at runtime, over HTTPS pinned to the boot CA.
 #
-# Bounded family initialization configures IPv6 and DHCPv4 without waiting for
-# a missing family. A fixed controller address baked into sb-boot.ipxe.cfg does
-# not depend on next-server; if no fixed controller is present, sb-boot fails
-# clearly when DHCP did not provide next-server (for example IPv6-only).
+# Concurrent family initialization configures IPv6 and DHCPv4 and continues
+# as soon as one family succeeds, cancelling the missing family instead of
+# waiting out its timeout. The controller address comes from a build-time
+# override, DHCP next-server, or the host in a DHCPv6 option 59 https:// URL;
+# option 59 counts only when its derived bootfile-host is present. The boot CA
+# and HTTPS port are fixed inside sb-boot.ipxe.cfg.
 
 # ifconf --timeout is in milliseconds; trailing || keeps a failed family from
 # aborting the script. The failed call closes the netdev, so reopen it before
-# the HTTPS requests in sb-boot.
-ifconf -c ipv6 --timeout 2000 ||
-ifconf -c dhcp --timeout 3500 ||
+# the HTTPS requests in sb-boot. IPv4 without next-server tries IPv6 for option
+# 59; IPv6 without a usable option 59 falls back to DHCPv4 next-server.
+ifconf --any --timeout 3500 || goto network-failed
+isset ${next-server} && goto network-ready ||
+isset ${netX.dhcpv6/bootfile-host} && goto network-ready ||
+isset ${ip} && goto try-ipv6 ||
+ifconf -c dhcp --timeout 3500 || goto network-failed
+goto network-ready
+:try-ipv6
+ifconf -c ipv6 --timeout 3500 || goto network-failed
+goto network-ready
+:network-failed
 ifopen ||
+:network-ready
 chain sb-boot.ipxe.cfg || goto failed
 chain sb-menu-noshell.ipxe || goto failed
 exit

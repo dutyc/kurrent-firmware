@@ -1,0 +1,774 @@
+# kurrent-firmware 0013: DHCPv6 bootfile URL host derivation
+#
+# Copyright (C) 2026 LECREATE <lecreate@foxmail.com>
+# SPDX-License-Identifier: GPL-2.0
+#
+# src/net/udp/dhcpv6.c adds the read-only derived settings
+# "bootfile-host" (normalized bare IPv4/IPv6 host literal) and
+# "bootfile-uri-host" (bracketed IPv6 form for URI construction) to
+# the DHCPv6 settings block.  Both are derived from DHCPv6 option 59
+# (bootfile URL) and handled before the generic option lookup in
+# dhcpv6_fetch().
+#
+# Only absolute https:// URLs whose host is a usable IPv4 or bracketed
+# IPv6 literal are accepted.  http/tftp, hostnames, unbracketed IPv6,
+# userinfo, CIDR/zone suffixes, IPv4-mapped IPv6 and loopback,
+# unspecified, link-local or multicast IPv4/IPv6 addresses are
+# rejected.  ULA addresses (e.g. fd00:80::2) are accepted.  A missing
+# option returns -ENOENT; an invalid URL returns -EINVAL with a DBGC
+# diagnostic.  Port, path, query and fragment are ignored.
+#
+# src/tests/dhcpv6_test.c covers valid IPv4/IPv6/ULA forms, all
+# rejection paths and registration of both settings in the DHCPv6
+# scope; src/tests/tests.c registers the new self-test.
+
+diff --git a/src/include/ipxe/dhcpv6.h b/src/include/ipxe/dhcpv6.h
+index 45b36724..e77a953a 100644
+--- a/src/include/ipxe/dhcpv6.h
++++ b/src/include/ipxe/dhcpv6.h
+@@ -10,6 +10,7 @@
+ FILE_LICENCE ( GPL2_OR_LATER_OR_UBDL );
+ FILE_SECBOOT ( PERMITTED );
+ 
++#include <stddef.h>
+ #include <stdint.h>
+ #include <ipxe/in.h>
+ #include <ipxe/uuid.h>
+@@ -276,7 +277,14 @@ static inline void ipv6_all_dhcp_relay_and_servers ( struct in6_addr *addr ) {
+ 	addr->s6_addr[15] = 2;
+ }
+ 
++/* Forward declarations for callers that include only this header */
++struct interface;
++struct net_device;
++
+ extern int start_dhcpv6 ( struct interface *job, struct net_device *netdev,
+ 			  struct in6_addr *router, int stateful );
++extern int dhcpv6_bootfile_host ( const void *data, size_t len,
++				  char *host, size_t host_len,
++				  char *uri_host, size_t uri_host_len );
+ 
+ #endif /* _IPXE_DHCPV6_H */
+diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
+index 118b9504..efcd8a36 100644
+--- a/src/include/ipxe/errfile.h
++++ b/src/include/ipxe/errfile.h
+@@ -467,6 +467,7 @@ FILE_SECBOOT ( PERMITTED );
+ #define ERRFILE_efi_tpm2	      ( ERRFILE_OTHER | 0x00730000 )
+ #define ERRFILE_ak_cmd		      ( ERRFILE_OTHER | 0x00740000 )
+ #define ERRFILE_sbenroll_cmd	      ( ERRFILE_OTHER | 0x00750000 )
++#define ERRFILE_dhcpv6_test	      ( ERRFILE_OTHER | 0x00760000 )
+ 
+ /** @} */
+ 
+diff --git a/src/net/udp/dhcpv6.c b/src/net/udp/dhcpv6.c
+index 8e007240..e0961f90 100644
+--- a/src/net/udp/dhcpv6.c
++++ b/src/net/udp/dhcpv6.c
+@@ -255,6 +255,347 @@ static int dhcpv6_iaaddr ( struct dhcpv6_option_list *options, uint32_t iaid,
+ 	return 0;
+ }
+ 
++/****************************************************************************
++ *
++ * DHCPv6 bootfile host parsing
++ *
++ */
++
++/**
++ * Parse strict dotted-quad IPv4 literal
++ *
++ * @v host		Host string
++ * @v len		Length of host string
++ * @v addr		IPv4 address to fill in
++ * @ret rc		Return status code
++ */
++static int dhcpv6_parse_ipv4 ( const char *host, size_t len,
++			       struct in_addr *addr ) {
++	uint8_t *octet = ( ( uint8_t * ) &addr->s_addr );
++	unsigned int value;
++	unsigned int digits;
++	size_t i;
++
++	for ( i = 0 ; i < 4 ; i++ ) {
++		value = 0;
++		digits = 0;
++		while ( len && ( *host >= '0' ) && ( *host <= '9' ) ) {
++			if ( digits && ( value == 0 ) ) {
++				/* Reject leading zeroes */
++				return -EINVAL;
++			}
++			value = ( ( value * 10 ) + ( *host - '0' ) );
++			if ( value > 0xff )
++				return -EINVAL;
++			digits++;
++			if ( digits > 3 )
++				return -EINVAL;
++			host++;
++			len--;
++		}
++		if ( ! digits )
++			return -EINVAL;
++		octet[i] = value;
++		if ( i < 3 ) {
++			if ( ! len || ( *host != '.' ) )
++				return -EINVAL;
++			host++;
++			len--;
++		} else if ( len ) {
++			return -EINVAL;
++		}
++	}
++
++	return 0;
++}
++
++/**
++ * Check usable IPv4 host address
++ *
++ * @v addr		IPv4 address
++ * @ret usable		Address is usable as a controller host
++ */
++static int dhcpv6_usable_ipv4 ( const struct in_addr *addr ) {
++	const uint8_t *octet = ( ( const uint8_t * ) &addr->s_addr );
++
++	/* Reject unspecified, broadcast, loopback, link-local and multicast */
++	if ( ( ( octet[0] | octet[1] | octet[2] | octet[3] ) == 0 ) ||
++	     ( ( octet[0] & octet[1] & octet[2] & octet[3] ) == 0xff ) ||
++	     ( octet[0] == 127 ) ||
++	     ( ( octet[0] == 169 ) && ( octet[1] == 254 ) ) ||
++	     ( ( octet[0] & 0xf0 ) == 0xe0 ) )
++		return 0;
++
++	return 1;
++}
++
++/**
++ * Parse strict IPv6 literal
++ *
++ * @v host		Host string
++ * @v len		Length of host string
++ * @v addr		IPv6 address to fill in
++ * @ret rc		Return status code
++ */
++static int dhcpv6_parse_ipv6 ( const char *host, size_t len,
++			       struct in6_addr *addr ) {
++	char buf[64];
++	size_t i;
++	char c;
++
++	if ( ! len || ( len >= sizeof ( buf ) ) )
++		return -EINVAL;
++	for ( i = 0 ; i < len ; i++ ) {
++		c = host[i];
++		if ( ( ( c >= '0' ) && ( c <= '9' ) ) ||
++		     ( ( c >= 'a' ) && ( c <= 'f' ) ) ||
++		     ( ( c >= 'A' ) && ( c <= 'F' ) ) ||
++		     ( c == ':' ) ) {
++			continue;
++		}
++		return -EINVAL;
++	}
++	memcpy ( buf, host, len );
++	buf[len] = '\0';
++	if ( inet6_aton ( buf, addr ) != 0 )
++		return -EINVAL;
++
++	return 0;
++}
++
++/**
++ * Check usable IPv6 host address
++ *
++ * @v addr		IPv6 address
++ * @ret usable		Address is usable as a controller host
++ */
++static int dhcpv6_usable_ipv6 ( const struct in6_addr *addr ) {
++	static const uint8_t loopback[16] = {
++		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1
++	};
++	static const uint8_t mapped[12] = {
++		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff
++	};
++
++	if ( IN6_IS_ADDR_UNSPECIFIED ( addr ) ||
++	     IN6_IS_ADDR_MULTICAST ( addr ) ||
++	     IN6_IS_ADDR_LINKLOCAL ( addr ) )
++		return 0;
++	if ( memcmp ( addr->s6_addr, loopback, sizeof ( loopback ) ) == 0 )
++		return 0;
++	if ( memcmp ( addr->s6_addr, mapped, sizeof ( mapped ) ) == 0 )
++		return 0;
++
++	return 1;
++}
++
++/**
++ * Parse optional port number
++ *
++ * @v port		Port string
++ * @v len		Length of port string
++ * @ret rc		Return status code
++ */
++static int dhcpv6_parse_port ( const char *port, size_t len ) {
++	unsigned int value = 0;
++	size_t i;
++
++	if ( ! len )
++		return -EINVAL;
++	for ( i = 0 ; i < len ; i++ ) {
++		if ( ( port[i] < '0' ) || ( port[i] > '9' ) )
++			return -EINVAL;
++		value = ( ( value * 10 ) + ( port[i] - '0' ) );
++		if ( value > 65535 )
++			return -EINVAL;
++	}
++	if ( ! value )
++		return -EINVAL;
++
++	return 0;
++}
++
++/**
++ * Store normalized bootfile host strings
++ *
++ * @v host_value	Normalized bare host literal
++ * @v bracketed		Host is IPv6 and requires brackets in a URI
++ * @v host		Buffer for bare host literal
++ * @v host_len		Length of bare host buffer
++ * @v uri_host		Buffer for URI host literal
++ * @v uri_host_len	Length of URI host buffer
++ * @ret rc		Return status code
++ */
++static int dhcpv6_store_bootfile_host ( const char *host_value,
++					int bracketed, char *host,
++					size_t host_len, char *uri_host,
++					size_t uri_host_len ) {
++	size_t len = strlen ( host_value );
++	size_t uri_len = ( len + ( bracketed ? 2 : 0 ) );
++
++	if ( ! host || ! uri_host || ( host_len <= len ) ||
++	     ( uri_host_len <= uri_len ) )
++		return -ENOSPC;
++	memcpy ( host, host_value, len );
++	host[len] = '\0';
++	if ( bracketed ) {
++		uri_host[0] = '[';
++		memcpy ( ( uri_host + 1 ), host_value, len );
++		uri_host[len + 1] = ']';
++		uri_host[len + 2] = '\0';
++	} else {
++		memcpy ( uri_host, host_value, len );
++		uri_host[len] = '\0';
++	}
++
++	return 0;
++}
++
++/**
++ * Parse DHCPv6 bootfile URL host
++ *
++ * @v data		Option 59 data
++ * @v len		Length of option 59 data
++ * @v host		Buffer to fill with normalized bare host literal
++ * @v host_len		Length of bare host buffer
++ * @v uri_host		Buffer to fill with normalized URI host literal
++ * @v uri_host_len	Length of URI host buffer
++ * @ret rc		Return status code
++ *
++ * Only absolute https:// URLs with a bracketed IPv6 or dotted-quad IPv4
++ * host literal are accepted.  Userinfo, hostnames, unbracketed IPv6,
++ * CIDR/zone suffixes, IPv4-mapped IPv6 and unusable IPv4/IPv6 host
++ * addresses are rejected.  Port, path, query and fragment are ignored.
++ */
++int dhcpv6_bootfile_host ( const void *data, size_t len, char *host,
++			   size_t host_len, char *uri_host,
++			   size_t uri_host_len ) {
++	static const char scheme[] = "https://";
++	const char *url = data;
++	const char *authority;
++	const char *authority_end;
++	const char *end;
++	const char *close;
++	const char *host_value;
++	const char *colon;
++	const char *rest;
++	size_t authority_len;
++	size_t host_value_len;
++	size_t rest_len;
++	size_t i;
++	struct in_addr addr4;
++	struct in6_addr addr6;
++	char c;
++	int rc;
++
++	if ( ! url || ! len )
++		return -EINVAL;
++	if ( len < ( sizeof ( scheme ) - 1 ) )
++		return -EINVAL;
++	for ( i = 0 ; i < len ; i++ ) {
++		if ( ! url[i] )
++			return -EINVAL;
++	}
++	for ( i = 0 ; i < ( sizeof ( scheme ) - 1 ) ; i++ ) {
++		c = url[i];
++		if ( ( c >= 'A' ) && ( c <= 'Z' ) )
++			c = ( c - 'A' + 'a' );
++		if ( c != scheme[i] )
++			return -EINVAL;
++	}
++
++	/* Find authority */
++	authority = ( url + sizeof ( scheme ) - 1 );
++	end = ( url + len );
++	for ( rest = authority ; ( rest < end ) && ( *rest != '/' ) &&
++				 ( *rest != '?' ) && ( *rest != '#' ) ; rest++ ) {
++		/* Scan */
++	}
++	authority_end = rest;
++	authority_len = ( authority_end - authority );
++	if ( ! authority_len )
++		return -EINVAL;
++	for ( i = 0 ; i < authority_len ; i++ ) {
++		if ( authority[i] == '@' )
++			return -EINVAL;
++	}
++
++	if ( authority[0] == '[' ) {
++		/* Bracketed IPv6 literal with optional port */
++		close = memchr ( authority, ']', authority_len );
++		if ( ! close )
++			return -EINVAL;
++		host_value = ( authority + 1 );
++		host_value_len = ( close - host_value );
++		if ( ! host_value_len )
++			return -EINVAL;
++		rest = ( close + 1 );
++		rest_len = ( authority_end - rest );
++		if ( rest_len ) {
++			if ( *rest != ':' )
++				return -EINVAL;
++			if ( ( rc = dhcpv6_parse_port ( ( rest + 1 ),
++							( rest_len - 1 ) ) ) != 0 )
++				return rc;
++		}
++		if ( ( rc = dhcpv6_parse_ipv6 ( host_value, host_value_len,
++						&addr6 ) ) != 0 )
++			return rc;
++		if ( ! dhcpv6_usable_ipv6 ( &addr6 ) )
++			return -EINVAL;
++		host_value = inet6_ntoa ( &addr6 );
++		return dhcpv6_store_bootfile_host ( host_value, 1, host, host_len,
++						    uri_host, uri_host_len );
++	}
++
++	/* Unbracketed host must be an IPv4 literal with optional port */
++	if ( memchr ( authority, '[', authority_len ) ||
++	     memchr ( authority, ']', authority_len ) )
++		return -EINVAL;
++	colon = memchr ( authority, ':', authority_len );
++	if ( colon ) {
++		host_value = authority;
++		host_value_len = ( colon - authority );
++		rest = ( colon + 1 );
++		rest_len = ( authority_end - rest );
++		if ( memchr ( rest, ':', rest_len ) )
++			return -EINVAL;
++		if ( ( rc = dhcpv6_parse_port ( rest, rest_len ) ) != 0 )
++			return rc;
++	} else {
++		host_value = authority;
++		host_value_len = authority_len;
++	}
++	if ( ! host_value_len )
++		return -EINVAL;
++	if ( ( rc = dhcpv6_parse_ipv4 ( host_value, host_value_len,
++					&addr4 ) ) != 0 )
++		return rc;
++	if ( ! dhcpv6_usable_ipv4 ( &addr4 ) )
++		return -EINVAL;
++	host_value = inet_ntoa ( addr4 );
++	return dhcpv6_store_bootfile_host ( host_value, 0, host, host_len,
++					    uri_host, uri_host_len );
++}
++
++/** Bootfile host setting */
++const struct setting bootfile_host_setting __setting ( SETTING_BOOT, bootfile-host ) = {
++	.name = "bootfile-host",
++	.description = "Bootfile URL host address",
++	.tag = 0,
++	.type = &setting_type_string,
++	.scope = &dhcpv6_scope,
++};
++
++/** Bootfile URI host setting */
++const struct setting bootfile_uri_host_setting __setting ( SETTING_BOOT, bootfile-uri-host ) = {
++	.name = "bootfile-uri-host",
++	.description = "Bootfile URL host for URI use",
++	.tag = 0,
++	.type = &setting_type_string,
++	.scope = &dhcpv6_scope,
++};
++
+ /****************************************************************************
+  *
+  * DHCPv6 settings blocks
+@@ -352,6 +693,65 @@ static int dhcpv6_fetch_gateway6 ( struct dhcpv6_settings *dhcpv6set,
+ 	return sizeof ( *router );
+ }
+ 
++/**
++ * Fetch value of DHCPv6 derived bootfile host setting
++ *
++ * @v dhcpv6set		DHCPv6 settings
++ * @v uri_host		Return URI host form instead of bare host
++ * @v data		Buffer to fill with setting data
++ * @v len		Length of buffer
++ * @ret len		Length of setting data, or negative error
++ */
++static int dhcpv6_fetch_bootfile_host ( struct dhcpv6_settings *dhcpv6set,
++					int uri_host, void *data, size_t len ) {
++	const union dhcpv6_any_option *option;
++	const char *value;
++	char host[64];
++	char uri_host_buf[68];
++	char raw[32];
++	size_t option_len;
++	size_t value_len;
++	size_t raw_len;
++	size_t i;
++	uint8_t c;
++	int rc;
++
++	/* Find option 59 */
++	option = dhcpv6_option ( &dhcpv6set->options, DHCPV6_BOOTFILE_URL );
++	if ( ! option )
++		return -ENOENT;
++	option_len = ntohs ( option->header.len );
++
++	/* Parse and normalize host literal */
++	if ( ( rc = dhcpv6_bootfile_host ( option->header.data, option_len,
++					   host, sizeof ( host ),
++					   uri_host_buf,
++					   sizeof ( uri_host_buf ) ) ) != 0 ) {
++		raw_len = option_len;
++		if ( raw_len >= sizeof ( raw ) )
++			raw_len = ( sizeof ( raw ) - 1 );
++		for ( i = 0 ; i < raw_len ; i++ ) {
++			c = option->header.data[i];
++			raw[i] = ( ( ( c >= 0x20 ) && ( c < 0x7f ) ) ?
++				   c : '?' );
++		}
++		raw[raw_len] = '\0';
++		DBGC ( dhcpv6set, "DHCPv6 bootfile URL \"%s\" is not a usable "
++		       "https:// IPv4/IPv6 literal\n", raw );
++		return rc;
++	}
++
++	/* Copy selected form */
++	value = ( uri_host ? uri_host_buf : host );
++	value_len = strlen ( value );
++	if ( len > value_len )
++		len = value_len;
++	if ( len )
++		memcpy ( data, value, len );
++
++	return value_len;
++}
++
+ /** A DHCPv6 address setting operation */
+ struct dhcpv6_address_operation {
+ 	/** Generic setting */
+@@ -394,6 +794,12 @@ static int dhcpv6_fetch ( struct settings *settings,
+ 	size_t option_len;
+ 	unsigned int i;
+ 
++	/* Handle derived bootfile host settings */
++	if ( setting_cmp ( setting, &bootfile_host_setting ) == 0 )
++		return dhcpv6_fetch_bootfile_host ( dhcpv6set, 0, data, len );
++	if ( setting_cmp ( setting, &bootfile_uri_host_setting ) == 0 )
++		return dhcpv6_fetch_bootfile_host ( dhcpv6set, 1, data, len );
++
+ 	/* Handle address settings */
+ 	for ( i = 0 ; i < ( sizeof ( dhcpv6_address_operations ) /
+ 			    sizeof ( dhcpv6_address_operations[0] ) ) ; i++ ) {
+diff --git a/src/tests/dhcpv6_test.c b/src/tests/dhcpv6_test.c
+new file mode 100644
+index 00000000..ff0b6c01
+--- /dev/null
++++ b/src/tests/dhcpv6_test.c
+@@ -0,0 +1,262 @@
++/*
++ * Copyright (C) 2026 LECREATE <lecreate@foxmail.com>
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA
++ * 02110-1301, USA.
++ *
++ * You can also choose to distribute this program under the terms of
++ * the Unmodified Binary Distribution Licence (as given in the file
++ * COPYING.UBDL), provided that you have satisfied its requirements.
++ */
++
++FILE_LICENCE ( GPL2_OR_LATER_OR_UBDL );
++
++/* Identify errors as coming from this file */
++#undef ERRFILE
++#define ERRFILE ERRFILE_dhcpv6_test
++
++/** @file
++ *
++ * DHCPv6 bootfile host parsing tests
++ *
++ */
++
++/* Forcibly enable assertions */
++#undef NDEBUG
++
++#include <stddef.h>
++#include <stdio.h>
++#include <string.h>
++#include <errno.h>
++#include <ipxe/dhcpv6.h>
++#include <ipxe/settings.h>
++#include <ipxe/test.h>
++
++/**
++ * Report a bootfile host parse success test result
++ *
++ * @v data		Option 59 data
++ * @v len		Length of option 59 data
++ * @v expected_host	Expected normalized bare host literal
++ * @v expected_uri	Expected normalized URI host literal
++ * @v file		Test code file
++ * @v line		Test code line
++ */
++static void bootfile_host_okx ( const void *data, size_t len,
++				const char *expected_host,
++				const char *expected_uri,
++				const char *file, unsigned int line ) {
++	char host[64];
++	char uri_host[68];
++	int rc;
++
++	rc = dhcpv6_bootfile_host ( data, len, host, sizeof ( host ),
++				    uri_host, sizeof ( uri_host ) );
++	okx ( rc == 0, file, line );
++	if ( rc == 0 ) {
++		okx ( strcmp ( host, expected_host ) == 0, file, line );
++		okx ( strcmp ( uri_host, expected_uri ) == 0, file, line );
++	}
++}
++#define bootfile_host_ok( data, len, host, uri ) \
++	bootfile_host_okx ( data, len, host, uri, __FILE__, __LINE__ )
++
++/**
++ * Report a bootfile host parse failure test result
++ *
++ * @v data		Option 59 data
++ * @v len		Length of option 59 data
++ * @v file		Test code file
++ * @v line		Test code line
++ */
++static void bootfile_host_fail_okx ( const void *data, size_t len,
++				     const char *file, unsigned int line ) {
++	char host[64];
++	char uri_host[68];
++	int rc;
++
++	rc = dhcpv6_bootfile_host ( data, len, host, sizeof ( host ),
++				    uri_host, sizeof ( uri_host ) );
++	okx ( ( rc < 0 ) &&
++	      ( ( ( -rc ) >> 24 ) == __einfo_posix ( EINFO_EINVAL ) ),
++	      file, line );
++}
++#define bootfile_host_fail( data, len ) \
++	bootfile_host_fail_okx ( data, len, __FILE__, __LINE__ )
++
++/**
++ * Report a bootfile host string parse success test result
++ *
++ * @v url			Option 59 URL
++ * @v expected_host		Expected normalized bare host literal
++ * @v expected_uri		Expected normalized URI host literal
++ * @v file			Test code file
++ * @v line			Test code line
++ */
++static void bootfile_url_okx ( const char *url, const char *expected_host,
++			       const char *expected_uri, const char *file,
++			       unsigned int line ) {
++	bootfile_host_okx ( url, strlen ( url ), expected_host, expected_uri,
++			    file, line );
++}
++#define bootfile_url_ok( url, host, uri ) \
++	bootfile_url_okx ( url, host, uri, __FILE__, __LINE__ )
++
++/**
++ * Report a bootfile host string parse failure test result
++ *
++ * @v url		Option 59 URL
++ * @v file		Test code file
++ * @v line		Test code line
++ */
++static void bootfile_url_fail_okx ( const char *url, const char *file,
++				    unsigned int line ) {
++	bootfile_host_fail_okx ( url, strlen ( url ), file, line );
++}
++#define bootfile_url_fail( url ) \
++	bootfile_url_fail_okx ( url, __FILE__, __LINE__ )
++
++/**
++ * Check derived setting registration
++ *
++ * @v name		Setting name
++ * @v file		Test code file
++ * @v line		Test code line
++ */
++static void bootfile_setting_okx ( const char *name, const char *file,
++				   unsigned int line ) {
++	char name_buf[32];
++	struct settings *settings;
++	struct setting setting;
++	int rc;
++
++	snprintf ( name_buf, sizeof ( name_buf ), "%s", name );
++	rc = parse_setting_name ( name_buf, find_child_settings, &settings,
++				  &setting );
++	okx ( rc == 0, file, line );
++	if ( rc == 0 ) {
++		okx ( setting.scope == &dhcpv6_scope, file, line );
++		okx ( setting.tag == 0, file, line );
++		okx ( setting.type == &setting_type_string, file, line );
++		okx ( setting.name && ( strcmp ( setting.name, name ) == 0 ),
++		      file, line );
++	}
++}
++#define bootfile_setting_ok( name ) \
++	bootfile_setting_okx ( name, __FILE__, __LINE__ )
++
++/**
++ * Perform DHCPv6 bootfile host parsing self-tests
++ *
++ */
++static void dhcpv6_test_exec ( void ) {
++	static const char embedded_nul[] = {
++		'h', 't', 't', 'p', 's', ':', '/', '/',
++		'1', '9', '2', '.', '0', '.', '2', '.', '1', '0',
++		'\0', '/', 'b', 'o', 'o', 't'
++	};
++
++	/* Valid IPv4 hosts */
++	bootfile_url_ok ( "https://192.0.2.10/boot/ipxe",
++			  "192.0.2.10", "192.0.2.10" );
++	bootfile_url_ok ( "https://192.0.2.10",
++			  "192.0.2.10", "192.0.2.10" );
++	bootfile_url_ok ( "https://192.0.2.10:8443/boot/ipxe?x=1#frag",
++			  "192.0.2.10", "192.0.2.10" );
++	bootfile_url_ok ( "HTTPS://192.0.2.10/boot/ipxe",
++			  "192.0.2.10", "192.0.2.10" );
++
++	/* Valid IPv6 and ULA hosts */
++	bootfile_url_ok ( "https://[2001:0db8:0:0:0:0:0:1]/boot/ipxe",
++			  "2001:db8::1", "[2001:db8::1]" );
++	bootfile_url_ok ( "https://[2001:db8::1]:8443/boot/ipxe?x=1",
++			  "2001:db8::1", "[2001:db8::1]" );
++	bootfile_url_ok ( "https://[FD00:0080::0002]/boot/ipxe",
++			  "fd00:80::2", "[fd00:80::2]" );
++	bootfile_url_ok ( "https://[fd00:80::2]:9999/boot/ipxe#frag",
++			  "fd00:80::2", "[fd00:80::2]" );
++	bootfile_url_ok ( "https://[fd00:80::2]",
++			  "fd00:80::2", "[fd00:80::2]" );
++
++	/* Invalid schemes and malformed URLs */
++	bootfile_host_fail ( "", 0 );
++	bootfile_url_fail ( "https://" );
++	bootfile_url_fail ( "https:/192.0.2.10/boot/ipxe" );
++	bootfile_url_fail ( "http://192.0.2.10/boot/ipxe" );
++	bootfile_url_fail ( "tftp://192.0.2.10/boot/ipxe" );
++	bootfile_url_fail ( "ftp://192.0.2.10/boot/ipxe" );
++	bootfile_url_fail ( "192.0.2.0/24" );
++	bootfile_url_fail ( " https://192.0.2.10/boot/ipxe" );
++	bootfile_url_fail ( "https:// 192.0.2.10/boot/ipxe" );
++	bootfile_host_fail ( embedded_nul, sizeof ( embedded_nul ) );
++
++	/* Invalid hostnames and IPv4 literals */
++	bootfile_url_fail ( "https://controller.example/boot/ipxe" );
++	bootfile_url_fail ( "https://192.0.2.10.example/boot/ipxe" );
++	bootfile_url_fail ( "https://192.0.2/boot/ipxe" );
++	bootfile_url_fail ( "https://192.0.2.256/boot/ipxe" );
++	bootfile_url_fail ( "https://192.168.01.1/boot/ipxe" );
++	bootfile_url_fail ( "https://192.168.1.1.2/boot/ipxe" );
++	bootfile_url_fail ( "https://.1.2.3/boot/ipxe" );
++	bootfile_url_fail ( "https://1.2.3./boot/ipxe" );
++	bootfile_url_fail ( "https://192.0.2.10%25eth0/boot/ipxe" );
++	bootfile_url_fail ( "https://192.0.2.10 /boot/ipxe" );
++	bootfile_url_fail ( "https://192.0.2.10:abc/boot/ipxe" );
++	bootfile_url_fail ( "https://192.0.2.10:/boot/ipxe" );
++	bootfile_url_fail ( "https://192.0.2.10:0/boot/ipxe" );
++	bootfile_url_fail ( "https://192.0.2.10:65536/boot/ipxe" );
++	bootfile_url_fail ( "https://0.0.0.0/boot/ipxe" );
++	bootfile_url_fail ( "https://255.255.255.255/boot/ipxe" );
++	bootfile_url_fail ( "https://127.0.0.1/boot/ipxe" );
++	bootfile_url_fail ( "https://127.255.255.254/boot/ipxe" );
++	bootfile_url_fail ( "https://169.254.1.1/boot/ipxe" );
++	bootfile_url_fail ( "https://224.0.0.1/boot/ipxe" );
++	bootfile_url_fail ( "https://239.255.255.255/boot/ipxe" );
++
++	/* Invalid IPv6 literals and addresses */
++	bootfile_url_fail ( "https://fd00:80::2/boot/ipxe" );
++	bootfile_url_fail ( "https://2001:db8::1/boot/ipxe" );
++	bootfile_url_fail ( "https://[2001:db8::1/boot/ipxe" );
++	bootfile_url_fail ( "https://2001:db8::1]/boot/ipxe" );
++	bootfile_url_fail ( "https://[2001:db8::1]x/boot/ipxe" );
++	bootfile_url_fail ( "https://[2001:db8::1]:/boot/ipxe" );
++	bootfile_url_fail ( "https://[2001:db8::1]:70000/boot/ipxe" );
++	bootfile_url_fail ( "https://[192.0.2.10]/boot/ipxe" );
++	bootfile_url_fail ( "https://[2001:db8::1::2]/boot/ipxe" );
++	bootfile_url_fail ( "https://[2001:db8:::1]/boot/ipxe" );
++	bootfile_url_fail ( "https://[fe80::1%25eth0]/boot/ipxe" );
++	bootfile_url_fail ( "https://[fd00:80::2%eth0]/boot/ipxe" );
++	bootfile_url_fail ( "https://[::ffff:192.0.2.1]/boot/ipxe" );
++	bootfile_url_fail ( "https://[::ffff:c000:201]/boot/ipxe" );
++	bootfile_url_fail ( "https://[::1]/boot/ipxe" );
++	bootfile_url_fail ( "https://[::]/boot/ipxe" );
++	bootfile_url_fail ( "https://[fe80::1]/boot/ipxe" );
++	bootfile_url_fail ( "https://[ff02::1]/boot/ipxe" );
++
++	/* Invalid userinfo */
++	bootfile_url_fail ( "https://user@192.0.2.10/boot/ipxe" );
++	bootfile_url_fail ( "https://user:pass@192.0.2.10/boot/ipxe" );
++	bootfile_url_fail ( "https://user@[fd00:80::2]/boot/ipxe" );
++
++	/* Derived settings are registered in the DHCPv6 scope */
++	bootfile_setting_ok ( "bootfile-host" );
++	bootfile_setting_ok ( "bootfile-uri-host" );
++}
++
++/** DHCPv6 bootfile host parsing self-test */
++struct self_test dhcpv6_test __self_test = {
++	.name = "dhcpv6",
++	.exec = dhcpv6_test_exec,
++};
+diff --git a/src/tests/tests.c b/src/tests/tests.c
+index 75d4d946..965a81e4 100644
+--- a/src/tests/tests.c
++++ b/src/tests/tests.c
+@@ -45,6 +45,7 @@ REQUIRE_OBJECT ( time_test );
+ REQUIRE_OBJECT ( tcpip_test );
+ REQUIRE_OBJECT ( ipv4_test );
+ REQUIRE_OBJECT ( ipv6_test );
++REQUIRE_OBJECT ( dhcpv6_test );
+ REQUIRE_OBJECT ( crc32_test );
+ REQUIRE_OBJECT ( md4_test );
+ REQUIRE_OBJECT ( md5_test );

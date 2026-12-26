@@ -14,7 +14,7 @@ bash test/ci-gates.sh embed      # 重新生成内嵌载荷并校验其源
 bash test/ci-gates.sh regress    # 母盘、Secure Boot 与 initramfs 回归
 bash test/ci-gates.sh boot       # initramfs TLS 接线（tlshd 配置、kTLS 密码）
 bash test/ci-gates.sh pcap       # pcap 流聚合测试
-bash test/ci-gates.sh replay     # 补丁 0001..0012 对固定基线重放
+bash test/ci-gates.sh replay     # 补丁 0001..0014 对固定基线重放
 bash test/ci-gates.sh build      # 完整构建 + dist/SHA256SUMS
 ```
 
@@ -34,8 +34,19 @@ bash test/shared/run-fw-selftests.sh .cache/ipxe-upstream/src/bin-x86_64-efi/tes
 
 ## 验证范围
 
+隔离 IPv6-only 验证使用 QEMU/OVMF + swtpm、测试签名密钥与测试引导 CA、dnsmasq
+（仅 RA / DHCPv6 option 59，无 DHCPv4）与测试 HTTPS 桩，覆盖 option 59 动态控制器
+发现、`/boot/phase`、`/devices/report`、`/devices/challenge`、`/boot-vars`、Secure Boot
+菜单、TPM quote/attestation 与 `q-*` 快照的 `:uristring` 编码。
+
 8 个发行版均已通过真实控制面完成完整冷启动验收（7 个 Secure Boot + TPM，
-Arch Linux 为非 Secure Boot）；真机硬件尚未验证。
+Arch Linux 为非 Secure Boot）。端到端双栈部署（`192.168.80.0/24` 与
+`fd00:80::/64`）使用动态控制器发现的签名 Secure Boot 固件，在 QEMU/OVMF
+Secure Boot + swtpm 下完成 7 个发行版（Debian 12、Debian 13、Ubuntu 24.04、
+Ubuntu 26.04、Fedora 44、AlmaLinux 10.2、openSUSE Leap 16.0）的 IPv6 引导至
+`login:`，台账记录 TPM 证明状态 `proven` 与 PCR 基线。
+
+尚未验证：不声明 IPv4 的 IPv6-only 控制面部署、Arch Linux 的 IPv6 部署矩阵、真机硬件。
 
 ## TPM 证明与 EK 指纹手测
 

@@ -4,7 +4,7 @@
 [![GitHub stars](https://img.shields.io/github/stars/dutyc/kurrent-firmware)](https://github.com/dutyc/kurrent-firmware)
 [![Platform](https://img.shields.io/badge/Platform-x86_64%20UEFI-0f766e)](https://dutyc.github.io/kurrent/tasks/build-firmware.html)
 [![Upstream](https://img.shields.io/badge/Upstream-iPXE%20e6e51ccb-111111)](patches/README.zh-CN.md)
-[![Patches](https://img.shields.io/badge/Patches-12-7c3aed)](patches/README.zh-CN.md)
+[![Patches](https://img.shields.io/badge/Patches-14-7c3aed)](patches/README.zh-CN.md)
 
 [English](README.md) | [中文](README.zh-CN.md)
 

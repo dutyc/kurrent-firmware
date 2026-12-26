@@ -66,7 +66,9 @@ initramfs configures only IPv4 or IPv6 for the NBCT/NBFT target family. Debian 1
 the paired shim 15.8 and GRUB 2.06; Arch embeds only the generic GRUB image.
 
 Acceptance uses OVMF Secure Boot variables and swtpm to cold-boot to a login prompt;
-a disk without the chain is rejected by the firmware (`0x7f22208f`).
+a disk without the chain is rejected by the firmware (`0x7f22208f`). Beyond the
+fixed-controller build matrix, the firmware has passed IPv6 boot for 7 distributions;
+see [Verification](verification.md).
 
 ## A–F customization flow
 

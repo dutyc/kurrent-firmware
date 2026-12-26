@@ -30,10 +30,10 @@ JOBS="${JOBS:-$(nproc)}"
 # 仅 UEFI 平台（x86_64-efi）；传统 BIOS 目标（ipxe.lkrn/undionly.kpxe/ipxe.usb）不构建
 # 同名目标（bin-x86_64-efi/ipxe.efi）受 EMBED 参数影响，构建前强制删除目标以保证参数生效
 BUILD_TARGETS=(
-  "pxe-uefi/ipxe.efi|bin-x86_64-efi/ipxe.efi|"
-  "pxe-uefi/ipxe-debug.efi|bin-x86_64-efi/ipxe-debug.efi|DEBUG=realtek:3"
-  "pxe-uefi/snponly.efi|bin-x86_64-efi/snponly.efi|"
-  "pxe-uefi/snponly-debug.efi|bin-x86_64-efi/snponly-debug.efi|DEBUG=realtek:3"
+  "pxe-uefi/ipxe.efi|bin-x86_64-efi/ipxe.efi|EMBED=embed/auto.ipxe"
+  "pxe-uefi/ipxe-debug.efi|bin-x86_64-efi/ipxe-debug.efi|EMBED=embed/auto.ipxe DEBUG=realtek:3"
+  "pxe-uefi/snponly.efi|bin-x86_64-efi/snponly.efi|EMBED=embed/auto.ipxe"
+  "pxe-uefi/snponly-debug.efi|bin-x86_64-efi/snponly-debug.efi|EMBED=embed/auto.ipxe DEBUG=realtek:3"
   "direct-uefi/ipxe.efi|bin-x86_64-efi/ipxe.efi|EMBED=embed/auto.ipxe"
   "direct-uefi/ipxe-debug.efi|bin-x86_64-efi/ipxe-debug.efi|EMBED=embed/auto.ipxe DEBUG=realtek:3"
   "direct-uefi/snponly.efi|bin-x86_64-efi/snponly.efi|EMBED=embed/auto.ipxe"
@@ -42,10 +42,10 @@ BUILD_TARGETS=(
 # 无控制台 shell 变体：CONFIG=noshell 选择 config/local/noshell/general.h，
 # 内嵌脚本改用失败即重启的变体，产物名加 -noshell 后缀。
 BUILD_TARGETS_NOSHELL=(
-  "pxe-uefi/ipxe-noshell.efi|bin-x86_64-efi/ipxe.efi|CONFIG=noshell"
-  "pxe-uefi/ipxe-debug-noshell.efi|bin-x86_64-efi/ipxe-debug.efi|DEBUG=realtek:3 CONFIG=noshell"
-  "pxe-uefi/snponly-noshell.efi|bin-x86_64-efi/snponly.efi|CONFIG=noshell"
-  "pxe-uefi/snponly-debug-noshell.efi|bin-x86_64-efi/snponly-debug.efi|DEBUG=realtek:3 CONFIG=noshell"
+  "pxe-uefi/ipxe-noshell.efi|bin-x86_64-efi/ipxe.efi|EMBED=embed/auto-noshell.ipxe CONFIG=noshell"
+  "pxe-uefi/ipxe-debug-noshell.efi|bin-x86_64-efi/ipxe-debug.efi|EMBED=embed/auto-noshell.ipxe DEBUG=realtek:3 CONFIG=noshell"
+  "pxe-uefi/snponly-noshell.efi|bin-x86_64-efi/snponly.efi|EMBED=embed/auto-noshell.ipxe CONFIG=noshell"
+  "pxe-uefi/snponly-debug-noshell.efi|bin-x86_64-efi/snponly-debug.efi|EMBED=embed/auto-noshell.ipxe DEBUG=realtek:3 CONFIG=noshell"
   "direct-uefi/ipxe-noshell.efi|bin-x86_64-efi/ipxe.efi|EMBED=embed/auto-noshell.ipxe CONFIG=noshell"
   "direct-uefi/ipxe-debug-noshell.efi|bin-x86_64-efi/ipxe-debug.efi|EMBED=embed/auto-noshell.ipxe DEBUG=realtek:3 CONFIG=noshell"
   "direct-uefi/snponly-noshell.efi|bin-x86_64-efi/snponly.efi|EMBED=embed/auto-noshell.ipxe CONFIG=noshell"

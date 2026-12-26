@@ -1334,26 +1334,46 @@ else
     cat "$arch_verify/with-vendor.log" >&2 2>/dev/null || true
 fi
 
-# [10] Network boot embed scripts: bounded family initialization and explicit
-# next-server / DHCPv6 option 59 selection, with family diagnostics on failure.
+# [10] Network boot embed scripts: concurrent family initialization, usable
+# DHCPv6 option 59 / next-server selection, and URL-encoded query snapshots.
 for boot_script in "$ROOT/embed/auto.ipxe" "$ROOT/embed/auto-noshell.ipxe"; do
     name=$(basename "$boot_script")
-    ipv6_line=$(grep -n -F 'ifconf -c ipv6 --timeout 2000 ||' "$boot_script" | cut -d: -f1)
-    dhcp_line=$(grep -n -F 'ifconf -c dhcp --timeout 3500 ||' "$boot_script" | cut -d: -f1)
+    any_line=$(grep -n -F 'ifconf --any --timeout 3500 || goto network-failed' "$boot_script" | cut -d: -f1)
+    next_line=$(grep -n -F 'isset ${next-server} && goto network-ready ||' "$boot_script" | cut -d: -f1)
+    option59_line=$(grep -n -F 'isset ${netX.dhcpv6/bootfile-host} && goto network-ready ||' "$boot_script" | cut -d: -f1)
+    ip_line=$(grep -n -F 'isset ${ip} && goto try-ipv6 ||' "$boot_script" | cut -d: -f1)
+    fallback_line=$(grep -n -F 'ifconf -c dhcp --timeout 3500 || goto network-failed' "$boot_script" | cut -d: -f1)
+    tryipv6_line=$(grep -n -F ':try-ipv6' "$boot_script" | cut -d: -f1)
+    ipv6conf_line=$(grep -n -F 'ifconf -c ipv6 --timeout 3500 || goto network-failed' "$boot_script" | cut -d: -f1)
+    failed_line=$(grep -n -F ':network-failed' "$boot_script" | cut -d: -f1)
     open_line=$(grep -n -F 'ifopen ||' "$boot_script" | cut -d: -f1)
+    ready_line=$(grep -n -F ':network-ready' "$boot_script" | cut -d: -f1)
     tftp_line=$(grep -n -F 'isset ${next-server} && goto boot-tftp ||' "$boot_script" | cut -d: -f1)
-    url_line=$(grep -n -F 'isset ${netX.dhcpv6/filename} && set dhcpv6-url ${netX.dhcpv6/filename} && goto boot-url ||' "$boot_script" | cut -d: -f1)
-    if [ -n "$ipv6_line" ] && [ -n "$dhcp_line" ] && [ -n "$open_line" ] &&
-       [ -n "$tftp_line" ] && [ -n "$url_line" ] &&
-       [ "$ipv6_line" -lt "$dhcp_line" ] && [ "$dhcp_line" -lt "$open_line" ] &&
+    url_line=$(grep -n -F 'isset ${netX.dhcpv6/bootfile-host} && set dhcpv6-url ${netX.dhcpv6/filename} && goto boot-url ||' "$boot_script" | cut -d: -f1)
+    if [ -n "$any_line" ] && [ -n "$next_line" ] && [ -n "$option59_line" ] &&
+       [ -n "$ip_line" ] && [ -n "$fallback_line" ] && [ -n "$tryipv6_line" ] &&
+       [ -n "$ipv6conf_line" ] && [ -n "$failed_line" ] && [ -n "$open_line" ] &&
+       [ -n "$ready_line" ] && [ -n "$tftp_line" ] && [ -n "$url_line" ] &&
+       [ "$any_line" -lt "$next_line" ] &&
+       [ "$next_line" -lt "$option59_line" ] &&
+       [ "$option59_line" -lt "$ip_line" ] &&
+       [ "$ip_line" -lt "$fallback_line" ] &&
+       [ "$fallback_line" -lt "$tryipv6_line" ] &&
+       [ "$tryipv6_line" -lt "$ipv6conf_line" ] &&
+       [ "$ipv6conf_line" -lt "$failed_line" ] &&
+       [ "$failed_line" -lt "$open_line" ] &&
+       [ "$open_line" -lt "$ready_line" ] &&
+       [ "$ready_line" -lt "$tftp_line" ] &&
        [ "$tftp_line" -lt "$url_line" ] &&
+       ! grep -Fq 'ifconf -c ipv6 --timeout 2000' "$boot_script" &&
+       [ "$(grep -c '^ifconf ' "$boot_script")" -eq 3 ] &&
        grep -Fq 'chain --autofree tftp://${next-server}/boot.ipxe || goto failed' "$boot_script" &&
        grep -Fq 'chain --autofree ${dhcpv6-url} || goto failed' "$boot_script" &&
        grep -Fq 'echo IPv4 address: ${ip}' "$boot_script" &&
        grep -Fq 'echo IPv6 address: ${ip6}' "$boot_script" &&
        grep -Fq 'DHCPv6 option 59' "$boot_script" &&
        ! grep -Eq '^[[:space:]]*dhcp([[:space:]]|$)' "$boot_script"; then
-        pass "$name uses bounded family init and explicit boot-source selection"
+        pass "$name uses concurrent family init and explicit boot-source selection"
     else
         bad "$name boot chain logic regressed"
     fi
@@ -1361,30 +1381,127 @@ done
 
 for sb_auto in "$ROOT/embed/secureboot/auto.ipxe" "$ROOT/embed/secureboot/auto-noshell.ipxe"; do
     name=$(basename "$sb_auto")
-    menu=$(grep -Fq 'sb-menu-noshell.ipxe' "$sb_auto" && echo noshell || echo shell)
-    if grep -Fq 'ifconf -c ipv6 --timeout 2000 ||' "$sb_auto" &&
-       grep -Fq 'ifconf -c dhcp --timeout 3500 ||' "$sb_auto" &&
-       grep -Fq 'ifopen ||' "$sb_auto" &&
-       grep -Fq 'chain sb-boot.ipxe.cfg || goto failed' "$sb_auto" &&
-       grep -Fq "chain sb-menu${menu:+$([ "$menu" = noshell ] && echo '-noshell')}.ipxe || goto failed" "$sb_auto"; then
-        pass "secureboot $name uses bounded family init"
+    if grep -Fq 'sb-menu-noshell.ipxe' "$sb_auto"; then
+        menu_script='sb-menu-noshell.ipxe'
     else
-        bad "secureboot $name bounded init regressed"
+        menu_script='sb-menu.ipxe'
+    fi
+    any_line=$(grep -n -F 'ifconf --any --timeout 3500 || goto network-failed' "$sb_auto" | cut -d: -f1)
+    next_line=$(grep -n -F 'isset ${next-server} && goto network-ready ||' "$sb_auto" | cut -d: -f1)
+    option59_line=$(grep -n -F 'isset ${netX.dhcpv6/bootfile-host} && goto network-ready ||' "$sb_auto" | cut -d: -f1)
+    ip_line=$(grep -n -F 'isset ${ip} && goto try-ipv6 ||' "$sb_auto" | cut -d: -f1)
+    fallback_line=$(grep -n -F 'ifconf -c dhcp --timeout 3500 || goto network-failed' "$sb_auto" | cut -d: -f1)
+    tryipv6_line=$(grep -n -F ':try-ipv6' "$sb_auto" | cut -d: -f1)
+    ipv6conf_line=$(grep -n -F 'ifconf -c ipv6 --timeout 3500 || goto network-failed' "$sb_auto" | cut -d: -f1)
+    failed_line=$(grep -n -F ':network-failed' "$sb_auto" | cut -d: -f1)
+    open_line=$(grep -n -F 'ifopen ||' "$sb_auto" | cut -d: -f1)
+    ready_line=$(grep -n -F ':network-ready' "$sb_auto" | cut -d: -f1)
+    boot_line=$(grep -n -F 'chain sb-boot.ipxe.cfg || goto failed' "$sb_auto" | cut -d: -f1)
+    if [ -n "$any_line" ] && [ -n "$next_line" ] && [ -n "$option59_line" ] &&
+       [ -n "$ip_line" ] && [ -n "$fallback_line" ] && [ -n "$tryipv6_line" ] &&
+       [ -n "$ipv6conf_line" ] && [ -n "$failed_line" ] && [ -n "$open_line" ] &&
+       [ -n "$ready_line" ] && [ -n "$boot_line" ] &&
+       [ "$any_line" -lt "$next_line" ] &&
+       [ "$next_line" -lt "$option59_line" ] &&
+       [ "$option59_line" -lt "$ip_line" ] &&
+       [ "$ip_line" -lt "$fallback_line" ] &&
+       [ "$fallback_line" -lt "$tryipv6_line" ] &&
+       [ "$tryipv6_line" -lt "$ipv6conf_line" ] &&
+       [ "$ipv6conf_line" -lt "$failed_line" ] &&
+       [ "$failed_line" -lt "$open_line" ] &&
+       [ "$open_line" -lt "$ready_line" ] &&
+       [ "$ready_line" -lt "$boot_line" ] &&
+       ! grep -Fq 'ifconf -c ipv6 --timeout 2000' "$sb_auto" &&
+       [ "$(grep -c '^ifconf ' "$sb_auto")" -eq 3 ] &&
+       grep -Fq "chain $menu_script || goto failed" "$sb_auto"; then
+        pass "secureboot $name uses concurrent family init"
+    else
+        bad "secureboot $name concurrent family init regressed"
     fi
 done
 
-if grep -Fq 'set controller_ip @CONTROLLER_EXPR@' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
-   grep -Fq 'set controller_uri_host @CONTROLLER_URI_HOST@' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
-   grep -Fq 'isset ${controller_ip} || goto no-controller' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
-   grep -Fq 'set https-url https://${controller_uri_host}:${https-port}/' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
-   grep -Fq 'set storager-ip ${controller_ip}' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
-   grep -Fq 'devices/report?mac=${netX/mac}' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
-   grep -Fq 'devices/challenge?mac=${netX/mac}' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
-   grep -Fq 'boot-vars?mac=${netX/mac}' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg" &&
-   ! grep -Eq 'mac=\$\{mac\}' "$ROOT/embed/secureboot/sb-boot.ipxe.cfg"; then
-    pass "secureboot sb-boot template and identity are consistent"
+sb_cfg=$ROOT/embed/secureboot/sb-boot.ipxe.cfg
+if grep -Fq '@CONTROLLER_OVERRIDE@' "$sb_cfg" &&
+   ! grep -Fq '@CONTROLLER_EXPR@' "$sb_cfg" &&
+   ! grep -Fq '@CONTROLLER_URI_HOST@' "$sb_cfg" &&
+   grep -Fq 'isset ${next-server} && set controller_ip ${next-server} && set controller_uri_host ${next-server} && goto controller-ready ||' "$sb_cfg" &&
+   grep -Fq 'isset ${netX.dhcpv6/bootfile-host} && set controller_ip ${netX.dhcpv6/bootfile-host} && set controller_uri_host ${netX.dhcpv6/bootfile-uri-host} && goto controller-ready ||' "$sb_cfg" &&
+   grep -Fq ':controller-ready' "$sb_cfg" &&
+   grep -Fq 'isset ${controller_ip} || goto no-controller' "$sb_cfg" &&
+   grep -Fq 'set https-port @BOOT_HTTPS_PORT@' "$sb_cfg" &&
+   grep -Fq 'set https-url https://${controller_uri_host}:${https-port}/' "$sb_cfg" &&
+   grep -Fq 'set storager-ip ${controller_ip}' "$sb_cfg" &&
+   grep -Fq 'DHCPv6 option 59 URL: ${netX.dhcpv6/filename}' "$sb_cfg" &&
+   grep -Fq 'DHCPv6 bootfile host: ${netX.dhcpv6/bootfile-host}' "$sb_cfg" &&
+   grep -Fxq 'set q-mac ${netX/mac}' "$sb_cfg" &&
+   grep -Fxq 'set q-net-mac ${netX/mac}' "$sb_cfg" &&
+   grep -Fxq 'set q-uuid ${uuid}' "$sb_cfg" &&
+   grep -Fxq 'set q-manufacturer ${manufacturer}' "$sb_cfg" &&
+   grep -Fxq 'set q-product ${product}' "$sb_cfg" &&
+   grep -Fxq 'set q-serial ${serial}' "$sb_cfg" &&
+   grep -Fxq 'set q-cpumodel ${cpumodel}' "$sb_cfg" &&
+   grep -Fxq 'set q-mem-total ${mem-total}' "$sb_cfg" &&
+   grep -Fxq 'set q-mem-type ${mem-type}' "$sb_cfg" &&
+   grep -Fxq 'set q-mem-speed ${mem-speed}' "$sb_cfg" &&
+   grep -Fxq 'set q-chip ${netX/chip}' "$sb_cfg" &&
+   grep -Fxq 'set q-busid ${netX/busid}' "$sb_cfg" &&
+   grep -Fxq 'isset ${hostname} && set q-hostname ${hostname} || set q-hostname' "$sb_cfg" &&
+   grep -Fxq 'set q-sb ${sb}' "$sb_cfg" &&
+   grep -Fxq 'set q-ak-public ${ak-public}' "$sb_cfg" &&
+   grep -Fxq 'set q-ak-name ${ak-name}' "$sb_cfg" &&
+   grep -Fxq 'set q-ak-type ${ak-type}' "$sb_cfg" &&
+   grep -Fxq 'set q-ek-public ${ek-public-fingerprint}' "$sb_cfg" &&
+   grep -Fxq 'set q-ek-cert ${ek-cert-fingerprint}' "$sb_cfg" &&
+   grep -Fq '&ek_public_fingerprint=${q-ek-public:uristring}' "$sb_cfg" &&
+   grep -Fq '&ek_cert_fingerprint=${q-ek-cert:uristring}' "$sb_cfg" &&
+   grep -Fq 'devices/report?mac=${q-net-mac:uristring}&uuid=${q-uuid:uristring}' "$sb_cfg" &&
+   grep -Fq '&ak_public=${q-ak-public:uristring}&ak_name=${q-ak-name:uristring}&ak_type=${q-ak-type:uristring}' "$sb_cfg" &&
+   grep -Fq '&sb=${q-sb:uristring}' "$sb_cfg" &&
+   grep -Fq 'devices/challenge?mac=${q-mac:uristring}' "$sb_cfg" &&
+   grep -Fxq 'set q-nonce ${nonce}' "$sb_cfg" &&
+   grep -Fq 'boot-vars?mac=${q-mac:uristring}&hostname=${q-hostname:uristring}&nonce=${q-nonce:uristring}&attestation=${attestation:uristring}' "$sb_cfg" &&
+   grep -Fq 'boot-vars?mac=${q-mac:uristring}&hostname=${q-hostname:uristring} ||' "$sb_cfg" &&
+   ! grep -Fq 'devices/report?mac=${netX/mac}' "$sb_cfg" &&
+   ! grep -Fq 'devices/challenge?mac=${netX/mac}' "$sb_cfg" &&
+   ! grep -Fq 'boot-vars?mac=${netX/mac}' "$sb_cfg" &&
+   ! grep -Eq 'mac=\$\{mac\}' "$sb_cfg"; then
+    pass "secureboot sb-boot template and URL query encoding are consistent"
 else
-    bad "secureboot sb-boot template or identity regressed"
+    bad "secureboot sb-boot template or query encoding regressed"
+fi
+
+q_url_ok=1
+for qparam in manufacturer product serial cpumodel mem-total mem-type mem-speed chip busid; do
+    grep -Fq "\${q-${qparam}:uristring}" "$sb_cfg" || q_url_ok=0
+done
+if [ "$q_url_ok" -eq 1 ] && python3 - "$sb_cfg" <<'PYQ'
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read().splitlines()
+url_lines = [line for line in text
+             if any(key in line for key in
+                    ("devices/report?", "devices/challenge?", "boot-vars?"))]
+if not url_lines:
+    sys.exit("no query URL lines found")
+for line in url_lines:
+    for ref in re.findall(r"\$\{([^}]+)\}", line):
+        if ref.startswith("q-") and not ref.endswith(":uristring"):
+            sys.exit(f"unencoded snapshot reference: {ref}")
+PYQ
+then
+    pass "secureboot sb-boot URL parameters all use q-* snapshots with :uristring"
+else
+    bad "secureboot sb-boot URL query encoding is incomplete"
+fi
+
+if [ -n "$(sed -n '/^BUILD_TARGETS=(/,/^)/p' "$ROOT/build/build.sh" | grep -F '|EMBED=embed/auto.ipxe')" ] &&
+   [ "$(sed -n '/^BUILD_TARGETS=(/,/^)/p' "$ROOT/build/build.sh" | grep -c '^  "')" -eq 7 ] &&
+   [ "$(sed -n '/^BUILD_TARGETS=(/,/^)/p' "$ROOT/build/build.sh" | grep -cE '^  "(pxe-uefi|direct-uefi)/.*\|.*EMBED=embed/auto\.ipxe')" -eq 7 ] &&
+   [ "$(sed -n '/^BUILD_TARGETS_NOSHELL=(/,/^)/p' "$ROOT/build/build.sh" | grep -cE '^  "(pxe-uefi|direct-uefi)/.*\|.*EMBED=embed/auto-noshell\.ipxe.*CONFIG=noshell')" -eq 7 ]; then
+    pass "build/build.sh embeds auto scripts in all pxe-uefi and direct-uefi targets"
+else
+    bad "build/build.sh target embedding regressed"
 fi
 
 # [11] Golden initramfs DHCP/IPv6 prerequisites: Debian/Ubuntu install an

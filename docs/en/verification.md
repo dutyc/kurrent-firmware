@@ -15,7 +15,7 @@ bash test/ci-gates.sh embed      # regenerate embedded payloads and verify sourc
 bash test/ci-gates.sh regress    # master image, Secure Boot and initramfs regressions
 bash test/ci-gates.sh boot       # initramfs TLS wiring (tlshd config, kTLS cipher)
 bash test/ci-gates.sh pcap       # pcap flow aggregation tests
-bash test/ci-gates.sh replay     # replay patches 0001..0012 on the pinned baseline
+bash test/ci-gates.sh replay     # replay patches 0001..0014 on the pinned baseline
 bash test/ci-gates.sh build      # full build + dist/SHA256SUMS
 ```
 
@@ -37,9 +37,22 @@ self-tests` or `OK: all <N> tests passed` is absent; it needs `qemu-system-x86` 
 
 ## Validation scope
 
+Isolated IPv6-only validation uses QEMU/OVMF + swtpm, test signing keys and test
+boot CA, dnsmasq (RA / DHCPv6 option 59 only, no DHCPv4) and a test HTTPS stub. It
+covers option 59 dynamic controller discovery, `/boot/phase`, `/devices/report`,
+`/devices/challenge`, `/boot-vars`, the Secure Boot menu, TPM quote/attestation and
+`:uristring` encoding of `q-*` snapshots.
+
 All eight distributions have completed full cold-boot acceptance against the real
-control plane (seven with Secure Boot + TPM, Arch Linux without Secure Boot); real
-hardware remains unverified.
+control plane (seven with Secure Boot + TPM, Arch Linux without Secure Boot).
+End-to-end dual-stack deployment (`192.168.80.0/24` and `fd00:80::/64`) uses signed
+Secure Boot firmware with dynamic controller discovery and boots 7 distributions
+(Debian 12, Debian 13, Ubuntu 24.04, Ubuntu 26.04, Fedora 44, AlmaLinux 10.2,
+openSUSE Leap 16.0) over IPv6 to `login:` under QEMU/OVMF Secure Boot + swtpm; the
+registry records TPM attestation state `proven` with PCR baselines.
+
+Not yet verified: an IPv6-only control plane deployment that does not announce IPv4,
+the IPv6 deployment matrix for Arch Linux, and real hardware.
 
 ## Manual TPM attestation and EK fingerprint tests
 

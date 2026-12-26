@@ -467,6 +467,8 @@ FILE_SECBOOT ( PERMITTED );
 #define ERRFILE_efi_tpm2	      ( ERRFILE_OTHER | 0x00730000 )
 #define ERRFILE_ak_cmd		      ( ERRFILE_OTHER | 0x00740000 )
 #define ERRFILE_sbenroll_cmd	      ( ERRFILE_OTHER | 0x00750000 )
+#define ERRFILE_dhcpv6_test	      ( ERRFILE_OTHER | 0x00760000 )
+#define ERRFILE_ifconf_test	      ( ERRFILE_OTHER | 0x00770000 )
 
 /** @} */
 

@@ -8,20 +8,33 @@
 #   UEFI:  GRUB2  chainloader /EFI/ipxe/ipxe-noshell.efi
 #          （或 UEFI 固件直接引导该镜像）
 #
-# 引导链：有界地址族初始化 -> next-server TFTP 或 DHCPv6 option 59 URL
+# 引导链：并发地址族初始化 -> next-server TFTP 或 DHCPv6 option 59 URL
 #         -> boot.ipxe.cfg（变量 + 控制面 /boot-vars）
 #         -> menu.ipxe -> sanboot
 
-# ifconf 的 --timeout 单位为毫秒。失败行必须以 || 结束，否则 iPXE 会终止
-# 整个脚本。最后失败的 ifconf 会关闭网卡，ifopen 恢复设备状态以继续引导。
-ifconf -c ipv6 --timeout 2000 ||
-ifconf -c dhcp --timeout 3500 ||
+# ifconf 的 --timeout 单位为毫秒。并发配置 IPv6 与 DHCPv4，首个成功即返回并
+# 取消另一地址族，避免等待缺失地址族的超时。失败行必须以 || 结束，否则 iPXE
+# 会终止整个脚本；失败的 ifconf 会关闭网卡，ifopen 恢复设备状态。
+# DHCPv6 option 59 仅在派生 bootfile-host（严格 https 与字面量主机）存在时
+# 视为可用引导信息；IPv4 已配置但没有 next-server 时尝试 IPv6 获取 option 59；
+# IPv6 仅有地址/路由器通告而没有可用 option 59 时回退 DHCPv4 next-server。
+ifconf --any --timeout 3500 || goto network-failed
+isset ${next-server} && goto network-ready ||
+isset ${netX.dhcpv6/bootfile-host} && goto network-ready ||
+isset ${ip} && goto try-ipv6 ||
+ifconf -c dhcp --timeout 3500 || goto network-failed
+goto network-ready
+:try-ipv6
+ifconf -c ipv6 --timeout 3500 || goto network-failed
+goto network-ready
+:network-failed
 ifopen ||
+:network-ready
 
 # 选择引导来源：next-server 优先；其次 DHCPv6 option 59 的绝对 URL；
 # 两者都不存在时进入诊断失败路径，不静默回落。
 isset ${next-server} && goto boot-tftp ||
-isset ${netX.dhcpv6/filename} && set dhcpv6-url ${netX.dhcpv6/filename} && goto boot-url ||
+isset ${netX.dhcpv6/bootfile-host} && set dhcpv6-url ${netX.dhcpv6/filename} && goto boot-url ||
 goto failed
 
 :boot-tftp

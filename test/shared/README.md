@@ -35,8 +35,8 @@ full toolchain is unavailable.
 | `test-golden-script-regressions.sh` | Golden script regressions under stubbed external commands |
 | `test-initramfs-guard.sh` | Initramfs guard checks for the `boot` gate |
 | `test-golden-esp.sh` | Golden ESP layout checks for the `boot` gate |
-| `test-secureboot-build.sh` | `build/build-sb.sh` controller validation, template rendering, real signing and sbenroll header generation |
-| `test-secureboot-tools.sh` | Real `build/sbenroll-gen.py` ESL/PKCS7 verification and `tools/verify-sb.sh` positive/negative cases |
+| `test-secureboot-build.sh` | `build/build-sb.sh` dual-target build with a stubbed iPXE compile and real `sbsign`/`sbverify`/`openssl` signing tools against generated fake test certificates, `q-*` / `:uristring` rendering, frozen multi-artifact manifest and sbenroll header generation |
+| `test-secureboot-tools.sh` | Real `build/sbenroll-gen.py` ESL/PKCS7 verification and `tools/verify-sb.sh` positive/negative cases for both required artifacts and optional no-shell artifacts |
 
 Firmware image self-tests are built and run under QEMU/OVMF:
 
