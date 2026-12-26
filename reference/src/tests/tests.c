@@ -45,6 +45,8 @@ REQUIRE_OBJECT ( time_test );
 REQUIRE_OBJECT ( tcpip_test );
 REQUIRE_OBJECT ( ipv4_test );
 REQUIRE_OBJECT ( ipv6_test );
+REQUIRE_OBJECT ( dhcpv6_test );
+REQUIRE_OBJECT ( ifconf_test );
 REQUIRE_OBJECT ( crc32_test );
 REQUIRE_OBJECT ( md4_test );
 REQUIRE_OBJECT ( md5_test );
