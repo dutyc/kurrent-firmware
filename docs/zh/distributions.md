@@ -58,7 +58,8 @@ override。
 Debian 12 锁定成对 shim 15.8 与 GRUB 2.06；Arch 仅嵌入通用 GRUB 镜像。
 
 验收使用 OVMF Secure Boot 变量与 swtpm，冷启动至登录提示；未安装该链的盘被固件
-拒绝（`0x7f22208f`）。
+拒绝（`0x7f22208f`）。当前固件在固定控制器构建矩阵之外，另通过 7 个发行版的 IPv6
+引导路径验收，范围见[验证](verification.md)。
 
 ## A–F 定制流程
 
