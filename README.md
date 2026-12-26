@@ -2,35 +2,21 @@
 
 [![License](https://img.shields.io/badge/License-GPL--2.0-green)](LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/dutyc/kurrent-firmware)](https://github.com/dutyc/kurrent-firmware)
-[![Platform](https://img.shields.io/badge/Platform-x86_64%20UEFI-0f766e)](docs/en/build.md)
+[![Platform](https://img.shields.io/badge/Platform-x86_64%20UEFI-0f766e)](https://dutyc.github.io/kurrent/en/tasks/build-firmware.html)
 [![Upstream](https://img.shields.io/badge/Upstream-iPXE%20e6e51ccb-111111)](patches/README.md)
-[![Patches](https://img.shields.io/badge/Patches-12-7c3aed)](docs/en/build.md)
+[![Patches](https://img.shields.io/badge/Patches-12-7c3aed)](patches/README.md)
 
 [English](README.md) | [中文](README.zh-CN.md)
 
-**Kurrent Firmware** is the firmware engine for Kurrent — *make bare metal flow at the boot layer*. It ships no iPXE source, only difference patches and build assets, rebuildable on any upstream baseline. Its core is NVMe-oF (NVMe over TCP) SAN boot: a native `nvmetcp` driver with DH-HMAC-CHAP authentication fills the upstream gap, and an in-band boot-credentials table (NBCT) lets the kernel-side reconnect reuse the firmware's secret — no extra boot software sits between the firmware and the target.
+**Kurrent Firmware** is the firmware engine for Kurrent — *make bare metal flow at the boot layer*. Its core is NVMe-oF (NVMe over TCP) SAN boot: the native `nvmetcp` driver with DH-HMAC-CHAP authentication and the in-band boot-credentials table (NBCT) let the kernel-side reconnect reuse the firmware session credentials, with no extra boot software between the firmware and the target.
 
 ## Boot chain
 
-```
-UEFI → iPXE nvmetcp (TLS 1.3 PSK) → NVMe/TCP :4421 → nvmet target
-  → Connect → DH-HMAC-CHAP (Negotiate → Challenge → Reply → Success1)
-  → Property Set (CC.EN=1) → Identify Ctrl/NS → I/O queue (qid 1)
-  → sanboot (GRUB 2.14) → kernel → initramfs NBFT/NBCT consumer
-  → `nvme connect --tls` reconnect with the firmware's secret → rootfs
-```
-
-Protocol design, message formats and wire details: [nvmeof-research.md](docs/zh/archive/nvmeof-research.md).
+The firmware connects to the NVMe/TCP target through iPXE's `nvmetcp` driver with TLS 1.3 PSK, authenticates via DH-HMAC-CHAP and boots the system disk; initramfs reads NBFT/NBCT and reconnects to rootfs with the firmware credentials. See the [boot chain](https://dutyc.github.io/kurrent/en/concepts/boot-chain.html) on the documentation site for the full flow.
 
 ## Capabilities
 
-- **NVMe-oF SAN boot** — a native `nvmetcp` driver (TP 8000 / NVM Express Base 2.x); UEFI firmware boots disks straight off an NVMe/TCP target.
-- **DH-HMAC-CHAP authentication** — one-way (SHA-256/384/512, DH groups up to ffdhe4096), DHHC-1 keys with CRC32; per-MAC `hostnqn` enables strict-mode targets (`allow_any_host=0`).
-- **Credential relay (NBCT)** — the firmware writes the per-session secret and host NQN; the initramfs seed module ([initramfs-nvmeof/](initramfs-nvmeof)) reads the table and reconnects with `nvme connect --dhchap-secret` — no second network fetch of credentials.
-- **Golden image matrix** — SAN golden images for Debian 12/13, Ubuntu 24.04/26.04, Fedora 44, AlmaLinux 10.2, openSUSE Leap 16.0 and Arch Linux have all passed cold-boot acceptance: [distribution matrix](docs/en/distributions.md).
-- **NIC & firmware customizations** — native RTL8125/RTL8126 drivers, SNP local-boot fallback, device identity keys and TOFU fingerprinting; twelve patches plus an optional Secure Boot overlay: [build and artifacts](docs/en/build.md).
-- **Optional Secure Boot profile** — signed firmware with embedded boot scripts and a pinned boot CA, built separately from the default L1 firmware: [build and artifacts](docs/en/build.md).
-- **Optional no-console-shell build** — `--no-console-shell` produces `-noshell` images without the iPXE command line or Ctrl-B entry, and with reboot-on-failure scripts; the default build keeps the shell: [build and artifacts](docs/en/build.md).
+Kurrent Firmware provides NVMe-oF SAN boot, DH-HMAC-CHAP authentication and NBCT credential relay, with native NIC drivers and a master-image matrix covering eight distributions; optional builds include Secure Boot and no-console-shell profiles. See the [documentation site](https://dutyc.github.io/kurrent/en/) for the firmware contract, platform reference and build flow.
 
 ## Quick Start
 
@@ -39,17 +25,25 @@ Protocol design, message formats and wire details: [nvmeof-research.md](docs/zh/
 ./build/build.sh --no-console-shell  # Also build the no-console-shell variants
 ```
 
-Requirements: Linux with `git` / `make` / `gcc`. Artifacts are written to `dist/` (7 UEFI form factors + `SHA256SUMS`; the optional flag adds 7 `-noshell` variants). See [Firmware Build and Deployment](https://dutyc.github.io/kurrent/en/firmware/build-deploy.html) for the build and deployment flow.
+Requirements: Linux with `git` / `make` / `gcc`. Artifacts are written to `dist/` (7 UEFI form factors + `SHA256SUMS`; the optional flag adds 7 `-noshell` variants). See [Build Signed Firmware](https://dutyc.github.io/kurrent/en/tasks/build-firmware.html) and [Deliver Signed Firmware](https://dutyc.github.io/kurrent/en/tasks/deploy-firmware.html) on the documentation site for the build and deployment flow.
 
 ## Documentation
 
-Full documentation lives under [`docs/`](docs); frequently used entries:
+Complete product documentation lives on the Kurrent documentation site:
 
-- [Build and artifacts](docs/en/build.md) — the seven UEFI artifacts, NIC support and the Secure Boot profile
-- [Firmware interface contract](docs/en/interface.md) — boot chain, control plane endpoints, TPM attestation, NBCT handoff
-- [Distribution matrix](docs/en/distributions.md) — per-distro setup scripts, acceptance status and the A–F flow
-- [Verification](docs/en/verification.md) — repository gates and the isolated cold-boot acceptance
-- [Patch set](patches/README.md) — licensing and upstream baseline upgrade workflow
+- [Boot chain](https://dutyc.github.io/kurrent/en/concepts/boot-chain.html)
+- [Build Signed Firmware](https://dutyc.github.io/kurrent/en/tasks/build-firmware.html)
+- [Deliver Signed Firmware](https://dutyc.github.io/kurrent/en/tasks/deploy-firmware.html)
+- [Firmware Contract](https://dutyc.github.io/kurrent/en/reference/firmware-contract.html)
+- [Firmware Platform Reference](https://dutyc.github.io/kurrent/en/reference/firmware-platform.html)
+- [Distribution Matrix](https://dutyc.github.io/kurrent/en/reference/distributions.html)
+
+Engineering references maintained in this repository:
+
+- [Patch set](patches/README.md) — upstream baseline, patch catalog, upgrade process and licensing
+- [Distribution matrix](docs/en/distributions.md) — master-image workarounds, A–F flow and acceptance details
+- [Verification](docs/en/verification.md) — repository gates, QEMU self-tests and lab acceptance
+- [Master image assets](golden/README.md) — template generation and embedded components
 
 ## Platform Repository
 
