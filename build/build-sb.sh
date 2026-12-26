@@ -16,9 +16,8 @@
 #
 # Optional:
 #   BOOT_HTTPS_PORT=4443                   (default; 1-65535)
-#   CONTROLLER_IP=192.0.2.10               (IPv4/IPv6 literal; default: DHCP next-server)
-#   KURRENT_SB_TARGET=snponly              (snponly or ipxe; selects the UEFI build target)
-#   KURRENT_SB_NO_CONSOLE_SHELL=1          (also build a no-console-shell variant)
+#   CONTROLLER_IP=192.0.2.10               (optional IPv4/IPv6 literal override; when unset, discover from DHCP next-server or DHCPv6 option 59 host)
+#   KURRENT_SB_NO_CONSOLE_SHELL=1          (also build no-console-shell variants of both targets)
 #   KURRENT_SB_SRC_DIR, KURRENT_SB_OUT_DIR, UPSTREAM_URL, UPSTREAM_COMMIT, JOBS
 #   KURRENT_SB_ALLOW_CUSTOM_OUT=1          (required to rm -rf OUT_DIR outside dist/)
 #
@@ -29,13 +28,11 @@
 #   SB_MS_UEFI_CA_CERT=build/certs/MicrosoftUEFI-CA-2011.pem
 #   SB_OWNER_GUID=a0baa8a3-041d-48a8-bc87-c36d121b5e3d
 #
-# Output: <OUT_DIR>/<target>-sb.efi,
-#         <OUT_DIR>/{pxe-uefi,direct-uefi}/<target>-sb.efi,
+# Output: <OUT_DIR>/snponly-sb.efi, <OUT_DIR>/ipxe-sb.efi,
+#         <OUT_DIR>/{pxe-uefi,direct-uefi}/{snponly,ipxe}-sb.efi,
 #         manifest.json, SHA256SUMS.
-#   Default target snponly produces dist/secureboot/snponly-sb.efi;
-#   KURRENT_SB_TARGET=ipxe produces the all-drivers first-hop variant.
 #   KURRENT_SB_NO_CONSOLE_SHELL=1 additionally produces
-#   <target>-sb-noshell.efi with the same layout.
+#   snponly-sb-noshell.efi and ipxe-sb-noshell.efi with the same layout.
 
 set -euo pipefail
 
@@ -47,7 +44,6 @@ OUT_DIR="${KURRENT_SB_OUT_DIR:-${FERRY_ROOT}/dist/secureboot}"
 JOBS="${JOBS:-$(nproc)}"
 BOOT_HTTPS_PORT="${BOOT_HTTPS_PORT:-4443}"
 CONTROLLER_IP="${CONTROLLER_IP:-}"
-SB_TARGET="${KURRENT_SB_TARGET:-snponly}"
 SB_MS_UEFI_CA_CERT="${SB_MS_UEFI_CA_CERT:-${FERRY_ROOT}/build/certs/MicrosoftUEFI-CA-2011.pem}"
 SB_OWNER_GUID="${SB_OWNER_GUID:-a0baa8a3-041d-48a8-bc87-c36d121b5e3d}"
 SB_NO_CONSOLE_SHELL="${KURRENT_SB_NO_CONSOLE_SHELL:-0}"
@@ -64,10 +60,6 @@ command -v openssl >/dev/null || die "缺少 openssl"
 command -v python3 >/dev/null || die "缺少 python3"
 command -v realpath >/dev/null || die "缺少 realpath（coreutils）"
 
-case "$SB_TARGET" in
-  snponly|ipxe) ;;
-  *) die "KURRENT_SB_TARGET must be snponly or ipxe" ;;
-esac
 case "$SB_NO_CONSOLE_SHELL" in
   0|1) ;;
   *) die "KURRENT_SB_NO_CONSOLE_SHELL must be 0 or 1" ;;
@@ -115,52 +107,22 @@ openssl x509 -in "$SB_CERT" -noout >/dev/null 2>&1 || die "SB_CERT is not a PEM 
 
 if [[ -n "$CONTROLLER_IP" ]]; then
   if ! controller_out="$(
-    python3 - "$CONTROLLER_IP" 2>&1 <<'PY'
-import ipaddress
-import sys
-
-raw = sys.argv[1]
-if "/" in raw or "%" in raw:
-    print(f"CONTROLLER_IP must be a bare IPv4 or IPv6 literal: {raw}")
-    sys.exit(1)
-try:
-    addr = ipaddress.ip_address(raw)
-except ValueError as exc:
-    print(f"CONTROLLER_IP is not a valid IP address literal: {raw} ({exc})")
-    sys.exit(1)
-if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-    print(f"CONTROLLER_IP must not be an IPv4-mapped IPv6 address: {raw}")
-    sys.exit(1)
-if addr.is_link_local:
-    print(f"CONTROLLER_IP must not be link-local: {raw}")
-    sys.exit(1)
-if addr.is_unspecified:
-    print(f"CONTROLLER_IP must not be unspecified: {raw}")
-    sys.exit(1)
-if addr.is_multicast:
-    print(f"CONTROLLER_IP must not be multicast: {raw}")
-    sys.exit(1)
-if addr.is_loopback:
-    print(f"CONTROLLER_IP must not be loopback: {raw}")
-    sys.exit(1)
-host = f"[{addr}]" if addr.version == 6 else str(addr)
-print(f"{addr} {host}")
-PY
+    python3 "$FERRY_ROOT/build/controller-address.py" build "$CONTROLLER_IP" 2>&1
   )"; then
     die "$controller_out"
   fi
   read -r CONTROLLER_NORM CONTROLLER_URI_HOST <<<"$controller_out"
-  CONTROLLER_EXPR="$CONTROLLER_NORM"
-  CONTROLLER_HOST_EXPR="$CONTROLLER_URI_HOST"
+  CONTROLLER_OVERRIDE="set controller_ip $CONTROLLER_NORM
+set controller_uri_host $CONTROLLER_URI_HOST
+goto controller-ready"
   CONTROLLER_SOURCE="fixed"
   CONTROLLER_DESC="$CONTROLLER_NORM (fixed)"
 else
-  CONTROLLER_NORM='${next-server}'
-  CONTROLLER_URI_HOST='${next-server}'
-  CONTROLLER_EXPR='${next-server}'
-  CONTROLLER_HOST_EXPR='${next-server}'
-  CONTROLLER_SOURCE="dhcp"
-  CONTROLLER_DESC='${next-server} (DHCP)'
+  CONTROLLER_NORM=""
+  CONTROLLER_URI_HOST=""
+  CONTROLLER_OVERRIDE="# No build-time CONTROLLER_IP override; discover from DHCP."
+  CONTROLLER_SOURCE="dynamic"
+  CONTROLLER_DESC="dynamic discovery (DHCP next-server / DHCPv6 option 59 host)"
 fi
 
 # Refuse to clean or remove anything outside the repository's own cache/dist
@@ -211,10 +173,22 @@ render_embed() {
   mkdir -p "$dst"
   cp "$src/auto.ipxe" "$dst/auto.ipxe"
   cp "$src/auto-noshell.ipxe" "$dst/auto-noshell.ipxe"
-  sed -e "s|@BOOT_HTTPS_PORT@|$BOOT_HTTPS_PORT|g" \
-      -e "s|@CONTROLLER_EXPR@|$CONTROLLER_EXPR|g" \
-      -e "s|@CONTROLLER_URI_HOST@|$CONTROLLER_HOST_EXPR|g" \
-      "$src/sb-boot.ipxe.cfg" > "$dst/sb-boot.ipxe.cfg"
+  python3 - "$src/sb-boot.ipxe.cfg" "$dst/sb-boot.ipxe.cfg" \
+      "$BOOT_HTTPS_PORT" "$CONTROLLER_OVERRIDE" <<'PY'
+import re
+import sys
+
+template, output, port, override = sys.argv[1:]
+with open(template, encoding="utf-8") as handle:
+    text = handle.read()
+text = text.replace("@BOOT_HTTPS_PORT@", port)
+text = text.replace("@CONTROLLER_OVERRIDE@", override)
+remaining = sorted(set(re.findall(r"@[A-Z][A-Z0-9_]*@", text)))
+if remaining:
+    sys.exit(f"unresolved template placeholder(s): {', '.join(remaining)}")
+with open(output, "w", encoding="utf-8") as handle:
+    handle.write(text)
+PY
   cp "$src/sb-menu.ipxe" "$dst/sb-menu.ipxe"
   cp "$src/sb-menu-noshell.ipxe" "$dst/sb-menu-noshell.ipxe"
 }
@@ -254,10 +228,11 @@ render_sbenroll() {
 }
 
 build_variant() {
-  local artifact="$1"
-  local config_arg="$2"
-  local embed="$3"
-  local target="bin-x86_64-efi/${SB_TARGET}.efi"
+  local target_name="$1"
+  local artifact="$2"
+  local config_arg="$3"
+  local embed="$4"
+  local target="bin-x86_64-efi/${target_name}.efi"
 
   log "构建 $target -> $artifact（EMBED 多脚本 + TRUST/CERT=boot CA）"
   rm -f "$SRC_DIR/src/$target"
@@ -276,62 +251,83 @@ build_variant() {
 
 build_and_sign() {
   local embed="embed/secureboot/auto.ipxe,embed/secureboot/sb-boot.ipxe.cfg,embed/secureboot/sb-menu.ipxe"
+  local target
 
   rm -rf "$OUT_DIR"
   mkdir -p "$OUT_DIR/pxe-uefi" "$OUT_DIR/direct-uefi"
-  build_variant "${SB_TARGET}-sb.efi" "" "$embed"
+  for target in snponly ipxe; do
+    build_variant "$target" "${target}-sb.efi" "" "$embed"
+  done
 
   if [[ "$SB_NO_CONSOLE_SHELL" == "1" ]]; then
     local noshell_embed="embed/secureboot/auto-noshell.ipxe,embed/secureboot/sb-boot.ipxe.cfg,embed/secureboot/sb-menu-noshell.ipxe"
     install_noshell_config
-    build_variant "${SB_TARGET}-sb-noshell.efi" "CONFIG=noshell" \
-      "$noshell_embed"
+    for target in snponly ipxe; do
+      build_variant "$target" "${target}-sb-noshell.efi" "CONFIG=noshell" \
+        "$noshell_embed"
+    done
   fi
 }
 
 write_manifest() {
-  local signer ca_fp artifact_sha size
+  local signer ca_fp
   signer="$(openssl x509 -in "$SB_CERT" -noout -subject -nameopt RFC2253 | sed 's/^subject=//')"
   ca_fp="$(openssl x509 -in "$BOOT_CA_CERT" -noout -fingerprint -sha256 | sed 's/^.*=//' | tr -d ':')"
-  artifact_sha="$(sha256sum "$OUT_DIR/${SB_TARGET}-sb.efi" | awk '{print $1}')"
-  size="$(stat -c '%s' "$OUT_DIR/${SB_TARGET}-sb.efi")"
-  local noshell_artifact="" noshell_sha="" noshell_size=""
-  if [[ "$SB_NO_CONSOLE_SHELL" == "1" ]]; then
-    noshell_artifact="${SB_TARGET}-sb-noshell.efi"
-    noshell_sha="$(sha256sum "$OUT_DIR/$noshell_artifact" | awk '{print $1}')"
-    noshell_size="$(stat -c '%s' "$OUT_DIR/$noshell_artifact")"
-  fi
   python3 - "$OUT_DIR" "$UPSTREAM_COMMIT" "$BOOT_HTTPS_PORT" "$CONTROLLER_NORM" \
     "$CONTROLLER_URI_HOST" "$CONTROLLER_SOURCE" "$signer" "$ca_fp" \
-    "$artifact_sha" "$size" "${SB_TARGET}-sb.efi" \
-    "$noshell_artifact" "$noshell_sha" "$noshell_size" <<'PY'
-import datetime, json, os, sys
+    "$SB_NO_CONSOLE_SHELL" <<'PYMAN'
+import datetime, hashlib, json, os, sys
 (out, upstream, port, controller, controller_url_host, controller_source,
- signer, ca_fp, artifact_sha, size, artifact,
- noshell_artifact, noshell_sha, noshell_size) = sys.argv[1:]
+ signer, ca_fp, no_shell) = sys.argv[1:]
+if controller_source not in ("fixed", "dynamic"):
+    raise SystemExit(f"unsupported controller source: {controller_source!r}")
+controller_value = controller if controller_source == "fixed" else None
+controller_url_host_value = (
+    controller_url_host if controller_source == "fixed" else None
+)
+
+
+def artifact(name):
+    path = os.path.join(out, name)
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return {
+        "file": name,
+        "sha256": digest.hexdigest(),
+        "size": os.path.getsize(path),
+    }
+
+
 doc = {
     "profile": "secureboot",
     "upstream_commit": upstream,
     "boot_https_port": int(port),
-    "controller": controller,
-    "controller_url_host": controller_url_host,
     "controller_source": controller_source,
-    "artifact": artifact,
-    "artifact_sha256": artifact_sha,
-    "artifact_size": int(size),
+    "controller": controller_value,
+    "controller_url_host": controller_url_host_value,
+    "artifacts": {
+        "snponly": artifact("snponly-sb.efi"),
+        "ipxe": artifact("ipxe-sb.efi"),
+    },
+    "noshell_artifacts": (
+        {
+            "snponly": artifact("snponly-sb-noshell.efi"),
+            "ipxe": artifact("ipxe-sb-noshell.efi"),
+        }
+        if no_shell == "1"
+        else {}
+    ),
     "signer": signer,
     "boot_ca_sha256": ca_fp,
     "built_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     "tofu": False,
 }
-if noshell_artifact:
-    doc["noshell_artifact"] = noshell_artifact
-    doc["noshell_artifact_sha256"] = noshell_sha
-    doc["noshell_artifact_size"] = int(noshell_size)
 with open(os.path.join(out, "manifest.json"), "w", encoding="utf-8") as fh:
     json.dump(doc, fh, indent=2, sort_keys=True)
     fh.write("\n")
-PY
+PYMAN
   ( cd "$OUT_DIR" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum ) > "$OUT_DIR/SHA256SUMS"
   log "产物: $OUT_DIR"
   cat "$OUT_DIR/SHA256SUMS"

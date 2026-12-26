@@ -168,12 +168,12 @@ else
     bad "sbenroll header validation failed"
 fi
 
-make_efi() { # output path
-    python3 - "$1" <<'PY'
+make_efi() { # output path [payload label]
+    python3 - "$1" "${2:-base}" <<'PY'
 import struct
 import sys
 
-out = sys.argv[1]
+out, label = sys.argv[1:]
 dos = bytearray(0x80)
 dos[0:2] = b"MZ"
 struct.pack_into("<I", dos, 0x3c, 0x80)
@@ -191,7 +191,8 @@ struct.pack_into("<QQQQ", opt, 72, 0x100000, 0x1000, 0x100000, 0x1000)
 struct.pack_into("<II", opt, 104, 0, 16)
 sec = struct.pack("<8sIIIIIIHHI", b".text\0\0\0", 0x200, 0x1000, 0x200, 0x200, 0, 0, 0, 0, 0x60000020)
 hdr = bytes(dos) + b"PE\0\0" + coff + bytes(opt) + sec
-open(out, "wb").write(hdr.ljust(0x200, b"\0") + b"\xc3" * 0x200)
+body = label.encode()[:0x200].ljust(0x200, b"\0")
+open(out, "wb").write(hdr.ljust(0x200, b"\0") + body)
 PY
 }
 
@@ -201,22 +202,32 @@ refresh_sums() { # dir
         > "$dir/SHA256SUMS"
 }
 
-make_valid_out() { # dir
-    local dir=$1
+sign_artifact() { # dir artifact source
+    local dir=$1 artifact=$2 source=$3
+    sbsign --key "$TMP/db.key" --cert "$TMP/db.crt" \
+        --output "$dir/$artifact" "$source" >/dev/null 2>&1
+    cp "$dir/$artifact" "$dir/pxe-uefi/$artifact"
+    cp "$dir/$artifact" "$dir/direct-uefi/$artifact"
+}
+
+make_valid_out() { # dir [noshell]
+    local dir=$1 noshell=${2:-}
     rm -rf "$dir"
-    mkdir -p "$dir"
-    sbsign --key "$TMP/db.key" --cert "$TMP/db.crt" \
-        --output "$dir/snponly-sb.efi" "$TMP/base.efi" >/dev/null 2>&1
-    sbsign --key "$TMP/db.key" --cert "$TMP/db.crt" \
-        --output "$dir/snponly-sb-noshell.efi" "$TMP/base.efi" >/dev/null 2>&1
-    python3 - "$dir" "$TMP/db.crt" "$TMP/bootca.crt" <<'PY'
+    mkdir -p "$dir/pxe-uefi" "$dir/direct-uefi"
+    sign_artifact "$dir" snponly-sb.efi "$TMP/base-snponly.efi"
+    sign_artifact "$dir" ipxe-sb.efi "$TMP/base-ipxe.efi"
+    if [ -n "$noshell" ]; then
+        sign_artifact "$dir" snponly-sb-noshell.efi "$TMP/base-snponly-noshell.efi"
+        sign_artifact "$dir" ipxe-sb-noshell.efi "$TMP/base-ipxe-noshell.efi"
+    fi
+    python3 - "$dir" "$TMP/db.crt" "$TMP/bootca.crt" "$noshell" <<'PY'
 import hashlib
 import json
 import os
 import subprocess
 import sys
 
-directory, cert, ca = sys.argv[1:]
+directory, cert, ca, noshell = sys.argv[1:]
 signer = subprocess.run(
     ["openssl", "x509", "-in", cert, "-noout", "-subject", "-nameopt", "RFC2253"],
     check=True, capture_output=True, text=True).stdout.strip().removeprefix("subject=")
@@ -226,21 +237,37 @@ ca_fp = subprocess.run(
 
 
 def artifact(name):
-    data = open(os.path.join(directory, name), "rb").read()
-    return hashlib.sha256(data).hexdigest(), len(data)
+    path = os.path.join(directory, name)
+    data = open(path, "rb").read()
+    return {
+        "file": name,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "size": len(data),
+    }
 
 
-artifact_sha, artifact_size = artifact("snponly-sb.efi")
-noshell_sha, noshell_size = artifact("snponly-sb-noshell.efi")
 doc = {
-    "artifact": "snponly-sb.efi",
-    "artifact_sha256": artifact_sha,
-    "artifact_size": artifact_size,
-    "noshell_artifact": "snponly-sb-noshell.efi",
-    "noshell_artifact_sha256": noshell_sha,
-    "noshell_artifact_size": noshell_size,
+    "profile": "secureboot",
+    "upstream_commit": "e6e51ccbf17ff40a899c8859fb4e95abd5cfcd57",
+    "boot_https_port": 4443,
+    "controller_source": "dynamic",
+    "controller": None,
+    "controller_url_host": None,
+    "artifacts": {
+        "snponly": artifact("snponly-sb.efi"),
+        "ipxe": artifact("ipxe-sb.efi"),
+    },
+    "noshell_artifacts": (
+        {
+            "snponly": artifact("snponly-sb-noshell.efi"),
+            "ipxe": artifact("ipxe-sb-noshell.efi"),
+        }
+        if noshell
+        else {}
+    ),
     "signer": signer,
     "boot_ca_sha256": ca_fp,
+    "built_at": "2026-12-25T00:00:00+00:00",
     "tofu": False,
 }
 with open(os.path.join(directory, "manifest.json"), "w", encoding="utf-8") as fh:
@@ -280,15 +307,28 @@ expect_fail() { # label pattern command...
     fi
 }
 
-make_efi "$TMP/base.efi"
+make_efi "$TMP/base.efi" base
+make_efi "$TMP/base-snponly.efi" snponly
+make_efi "$TMP/base-ipxe.efi" ipxe
+make_efi "$TMP/base-snponly-noshell.efi" snponly-noshell
+make_efi "$TMP/base-ipxe-noshell.efi" ipxe-noshell
 make_valid_out "$TMP/valid"
+make_valid_out "$TMP/valid-noshell" noshell
 
 if bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$TMP/valid" "$TMP/bootca.crt" \
     >"$TMP/verify.log" 2>&1; then
-    pass "verify-sb.sh accepts signed artifacts, manifest and checksums"
+    pass "verify-sb.sh accepts both required artifacts, manifest and checksums"
 else
     bad "verify-sb.sh rejected a valid output directory"
     cat "$TMP/verify.log" >&2
+fi
+
+if bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$TMP/valid-noshell" "$TMP/bootca.crt" \
+    >"$TMP/verify-noshell.log" 2>&1; then
+    pass "verify-sb.sh accepts optional no-shell artifacts"
+else
+    bad "verify-sb.sh rejected a valid no-shell output directory"
+    cat "$TMP/verify-noshell.log" >&2
 fi
 
 expect_fail "verify-sb rejects a mismatched signing certificate" "signature" \
@@ -327,20 +367,65 @@ expect_fail "verify-sb rejects a manifest signer mismatch" "signer" \
 
 rm -rf "$work"
 cp -a "$TMP/valid" "$work"
-mutate_manifest "$work" 'doc["artifact_sha256"] = "0" * 64'
-expect_fail "verify-sb rejects an artifact_sha256 mismatch" "artifact_sha256" \
+mutate_manifest "$work" 'doc["artifacts"]["snponly"]["sha256"] = "0" * 64'
+expect_fail "verify-sb rejects an artifact hash mismatch" "artifacts.snponly.sha256" \
     bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
 
 rm -rf "$work"
 cp -a "$TMP/valid" "$work"
-mutate_manifest "$work" 'doc["artifact_size"] = 0'
-expect_fail "verify-sb rejects an artifact_size mismatch" "artifact_size" \
+cp "$work/snponly-sb.efi" "$work/pxe-uefi/ipxe-sb.efi"
+refresh_sums "$work"
+expect_fail "verify-sb rejects a pxe-uefi copy that differs from manifest" "does not match manifest" \
     bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
 
 rm -rf "$work"
 cp -a "$TMP/valid" "$work"
-mutate_manifest "$work" 'doc["artifact"] = "../snponly-sb.efi"'
+cp "$work/ipxe-sb.efi" "$work/direct-uefi/snponly-sb.efi"
+refresh_sums "$work"
+expect_fail "verify-sb rejects a direct-uefi copy that differs from manifest" "does not match manifest" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc["artifacts"]["ipxe"]["size"] = 0'
+expect_fail "verify-sb rejects an artifact size mismatch" "artifacts.ipxe.size" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc["artifacts"]["snponly"]["file"] = "../snponly-sb.efi"'
 expect_fail "verify-sb rejects a path in manifest artifact" "plain file name" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc["artifacts"]["snponly"]["file"] = "ipxe-sb.efi"'
+expect_fail "verify-sb rejects an artifact key/file mismatch" "must be snponly-sb.efi" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc["artifacts"].pop("ipxe")'
+expect_fail "verify-sb requires both snponly and ipxe artifacts" "exactly snponly and ipxe" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc["artifacts"]["extra"] = dict(doc["artifacts"]["snponly"])'
+expect_fail "verify-sb rejects an unknown artifact entry" "exactly snponly and ipxe" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc["artifacts"]["ipxe"]["extra"] = "x"'
+expect_fail "verify-sb rejects unknown artifact fields" "unexpected keys" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+rm -f "$work/ipxe-sb.efi"
+refresh_sums "$work"
+expect_fail "verify-sb rejects a missing required artifact file" "manifest artifacts.ipxe file missing" \
     bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
 
 rm -rf "$work"
@@ -348,6 +433,56 @@ cp -a "$TMP/valid" "$work"
 mutate_manifest "$work" 'doc.pop("tofu")'
 expect_fail "verify-sb rejects a manifest missing required keys" "missing keys" \
     bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc.pop("noshell_artifacts")'
+expect_fail "verify-sb requires the noshell_artifacts object" "missing keys" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc["artifact"] = "snponly-sb.efi"'
+expect_fail "verify-sb rejects legacy single-artifact fields" "legacy single-artifact" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+for bad_port in '0' '65536' '"4443"'; do
+    rm -rf "$work"
+    cp -a "$TMP/valid" "$work"
+    mutate_manifest "$work" "doc[\"boot_https_port\"] = $bad_port"
+    expect_fail "verify-sb rejects an invalid manifest boot port $bad_port" "boot_https_port" \
+        bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+done
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc["profile"] = "pxe"'
+expect_fail "verify-sb rejects an unsupported manifest profile" "unsupported manifest profile" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc["upstream_commit"] = ""'
+expect_fail "verify-sb rejects an empty manifest upstream_commit" "upstream_commit" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc["built_at"] = ""'
+expect_fail "verify-sb rejects an empty manifest built_at" "built_at" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc["boot_ca_sha256"] = "zz" * 32'
+expect_fail "verify-sb rejects an invalid manifest boot_ca_sha256 digest" "64-digit hex" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc.pop("boot_ca_sha256")'
+expect_fail "verify-sb requires manifest boot_ca_sha256" "missing keys" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work"
 
 rm -rf "$work"
 cp -a "$TMP/valid" "$work"
@@ -364,9 +499,114 @@ expect_fail "verify-sb rejects a boot CA fingerprint mismatch" "boot_ca_sha256" 
     bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$TMP/valid" "$TMP/pk.crt"
 
 rm -rf "$work"
+cp -a "$TMP/valid-noshell" "$work"
+mutate_manifest "$work" 'doc["noshell_artifacts"]["snponly"]["sha256"] = "0" * 64'
+expect_fail "verify-sb rejects a noshell artifact hash mismatch" "noshell_artifacts.snponly.sha256" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid-noshell" "$work"
+mutate_manifest "$work" 'doc["noshell_artifacts"].pop("ipxe")'
+expect_fail "verify-sb requires both noshell artifacts when present" "noshell_artifacts must contain exactly" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid-noshell" "$work"
+mutate_manifest "$work" 'doc["noshell_artifacts"] = {}'
+expect_fail "verify-sb rejects unlisted no-shell EFI artifacts" "not listed in manifest" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+# Fixed controller manifests must carry a normalized bare address and a
+# matching URI host; dynamic manifests must carry explicit null fields.
+rm -rf "$work"
 cp -a "$TMP/valid" "$work"
-mutate_manifest "$work" 'doc["noshell_artifact_sha256"] = "0" * 64'
-expect_fail "verify-sb rejects a noshell artifact hash mismatch" "noshell_artifact_sha256" \
+mutate_manifest "$work" 'doc.update(controller_source="fixed", controller="2001:db8::1", controller_url_host="[2001:db8::1]")'
+if bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt" \
+    >"$TMP/verify-fixed.log" 2>&1; then
+    pass "verify-sb.sh accepts a consistent fixed IPv6 controller manifest"
+else
+    bad "verify-sb.sh rejected a consistent fixed IPv6 controller manifest"
+    cat "$TMP/verify-fixed.log" >&2
+fi
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc.update(controller_source="fixed", controller="192.0.2.10", controller_url_host="192.0.2.10")'
+if bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt" \
+    >"$TMP/verify-fixed4.log" 2>&1; then
+    pass "verify-sb.sh accepts a consistent fixed IPv4 controller manifest"
+else
+    bad "verify-sb.sh rejected a consistent fixed IPv4 controller manifest"
+    cat "$TMP/verify-fixed4.log" >&2
+fi
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc["controller"] = "192.0.2.10"'
+expect_fail "verify-sb rejects a non-null controller for dynamic source" "controller must be null" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc["controller_url_host"] = "192.0.2.10"'
+expect_fail "verify-sb rejects a non-null controller_url_host for dynamic source" "controller_url_host must be null" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc.update(controller_source="fixed", controller=None, controller_url_host="192.0.2.10")'
+expect_fail "verify-sb rejects a fixed manifest with null controller" "controller must be non-empty" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc.update(controller_source="fixed", controller="192.0.2.10", controller_url_host="")'
+expect_fail "verify-sb rejects a fixed manifest with empty controller_url_host" "controller_url_host must be non-empty" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc.update(controller_source="fixed", controller="2001:db8::1", controller_url_host="[2001:db8::2]")'
+expect_fail "verify-sb rejects a fixed controller/controller_url_host mismatch" "controller_url_host is inconsistent" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc.update(controller_source="fixed", controller="[2001:db8::1]", controller_url_host="[2001:db8::1]")'
+expect_fail "verify-sb rejects a bracketed fixed controller" "controller must be a bare IP literal" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc.update(controller_source="fixed", controller="2001:0db8::1", controller_url_host="[2001:db8::1]")'
+expect_fail "verify-sb rejects a non-normalized fixed controller" "controller must be normalized" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+while IFS='|' read -r bad_controller bad_host bad_pattern; do
+    rm -rf "$work"
+    cp -a "$TMP/valid" "$work"
+    mutate_manifest "$work" "doc.update(controller_source='fixed', controller='$bad_controller', controller_url_host='$bad_host')"
+    expect_fail "verify-sb rejects invalid fixed controller $bad_controller" "$bad_pattern" \
+        bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+done <<'CASES'
+127.0.0.1|127.0.0.1|must not be loopback
+169.254.1.1|169.254.1.1|must not be link-local
+0.0.0.0|0.0.0.0|must not be unspecified
+255.255.255.255|255.255.255.255|must not be broadcast
+224.0.0.1|224.0.0.1|must not be multicast
+fe80::1|[fe80::1]|must not be link-local
+::|[::]|must not be unspecified
+ff02::1|[ff02::1]|must not be multicast
+::1|[::1]|must not be loopback
+::ffff:192.0.2.1|[::ffff:192.0.2.1]|must not be an IPv4-mapped IPv6 address
+fe80::1%eth0|[fe80::1%eth0]|must be a bare IP literal
+2001:db8::1/64|[2001:db8::1]|must be a bare IP literal
+CASES
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mutate_manifest "$work" 'doc["controller_source"] = "unknown"'
+expect_fail "verify-sb rejects an unknown controller_source" "unsupported controller_source" \
     bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
 
 if [ "$fail" -eq 0 ]; then
