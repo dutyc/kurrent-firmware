@@ -80,3 +80,24 @@ qemu_net_args() { # $1 MAC, optional $2 pcap path
         QEMU_NET+=(-object "filter-dump,id=f1,netdev=net0,file=$2")
     fi
 }
+
+# Run one QEMU round under timeout. Both 0 (guest exited) and 124 (the
+# timeout elapsed) are normal round endings; any other status is a real
+# failure and is returned to the caller.
+qemu_run_timeout() { # $1 timeout seconds, remaining args command
+    local limit=$1
+    shift
+    local rc=0
+    if timeout "$limit" "$@"; then
+        rc=0
+    else
+        rc=$?
+    fi
+    case "$rc" in
+    0|124) return 0 ;;
+    *)
+        echo "ERROR: QEMU exited abnormally (status $rc)" >&2
+        return "$rc"
+        ;;
+    esac
+}

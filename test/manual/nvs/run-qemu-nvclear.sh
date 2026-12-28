@@ -36,12 +36,14 @@ command -v mcopy >/dev/null && command -v mkfs.vfat >/dev/null || {
 qemu_require
 
 # Embed the test script (EMBED paths are relative to the iPXE source root)
+rm -f "$D/nvs-build.log"
 cp "$ROOT/test/manual/nvs/nvs-clear.ipxe" "$SRC/embed/nvs-clear.ipxe"
 ( cd "$SRC" && rm -f bin-x86_64-efi/ipxe.efi \
   && make bin-x86_64-efi/ipxe.efi EMBED=embed/nvs-clear.ipxe -j"$(nproc)" ) \
   >"$D/nvs-build.log" 2>&1
 
 # FAT16 ESP, matching the other diag images
+rm -f "$ESP"
 dd if=/dev/zero of="$ESP" bs=1M count=16 status=none
 mkfs.vfat -F 16 -n NVSTEST "$ESP" >/dev/null
 mmd -i "$ESP" ::/EFI ::/EFI/BOOT
@@ -52,14 +54,45 @@ qemu_reset_vars "$VARS"
 
 qemu_std_args "$VARS" 2048
 for n in 1 2 3; do
+        LOG=$D/nvs-boot$n.serial
+        rm -f "$LOG"
+        set +e
         timeout 45 qemu-system-x86_64 \
           "${QEMU_STD[@]}" \
           -drive file="$ESP",format=raw,if=none,id=esp \
           -device ide-hd,drive=esp,bus=ide.0 \
-          -serial file:"$D/nvs-boot$n.serial" \
-          -boot order=c,menu=off -display none -monitor none 2>/dev/null || true
+          -serial file:"$LOG" \
+          -boot order=c,menu=off -display none -monitor none 2>/dev/null
+        rc=$?
+        set -e
+        case "$rc" in
+        0|124) ;;
+        *) echo "ERROR: round $n QEMU exited with status $rc" >&2; exit 1 ;;
+        esac
+        [ -f "$LOG" ] || {
+                echo "ERROR: round $n serial log missing: $LOG" >&2
+                exit 1
+        }
+        grep -qa "NVS TEST BEGIN" "$LOG" && grep -qa "NVS TEST END" "$LOG" || {
+                echo "ERROR: round $n serial log has no test markers" >&2
+                exit 1
+        }
+        case "$n" in
+        1) grep -qa "PHASE1 SET" "$LOG" || {
+                echo "ERROR: round 1 did not run the setup phase" >&2; exit 1
+        } ;;
+        2) grep -qa "PHASE2 BEFORE" "$LOG" && grep -qa "PHASE2 NVCLEAR" "$LOG" || {
+                echo "ERROR: round 2 did not run the clear phase" >&2; exit 1
+        } ;;
+        3) grep -qa "PHASE1 SET" "$LOG" || {
+                echo "ERROR: round 3 did not enter the cleared branch" >&2; exit 1
+        }
+           if grep -qa "PHASE2 BEFORE" "$LOG"; then
+                echo "ERROR: round 3 re-entered the clear branch" >&2; exit 1
+           fi ;;
+        esac
         echo "########## round $n ##########"
-        sed -n '/NVS TEST BEGIN/,/NVS TEST END/p' "$D/nvs-boot$n.serial" | tr -d '\r'
+        sed -n '/NVS TEST BEGIN/,/NVS TEST END/p' "$LOG" | tr -d '\r'
 done
 
 echo

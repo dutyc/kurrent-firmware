@@ -1,24 +1,26 @@
 #!/bin/bash
-# fwtest-nvmet-tls.sh - 本地 nvmet 验收靶：DH-HMAC-CHAP 主机 + TLS 1.3 端口 + PSK
+# fwtest-nvmet-tls.sh - local nvmet validation target: DH-HMAC-CHAP host + TLS 1.3 port + PSK
 #
-# 用法（root）:
+# Usage (root):
 #   bash test/shared/fwtest-nvmet-tls.sh setup <image> <subsysnqn> <hostnqn> <dhhc-secret> [traddr] [trsvcid] [portid]
 #   bash test/shared/fwtest-nvmet-tls.sh teardown <subsysnqn> <hostnqn> <portid>
-#   traddr 支持 IPv4 与 IPv6（裸地址或带方括号）；addr_adrfam 默认按 traddr
-#   是否含冒号自动选择，也可用环境变量 ADDR_ADRFAM=ipv4|ipv6 显式指定。
+#   traddr supports IPv4 and IPv6 (bare address or bracketed); addr_adrfam defaults based on
+#   whether traddr contains a colon, or set explicitly with ADDR_ADRFAM=ipv4|ipv6.
 #
-# 设计要点：
-#   - 端口级 addr_tsas=tls1.3 / addr_treq=required：连接必须 TLS；
-#   - nvmet 从内核全局 .nvme keyring 按 identity "NVMe0R01 <hostnqn> <subnqn>"
-#     取 PSK（description=identity, payload=raw PSK），不做 configfs 密钥配置；
-#   - PSK 由控制面算法派生（HMAC-SHA256(raw DHHC key, "kurrent-nvme-tls-psk-v1")），
-#     与固件 tls_psk / NBCT tls_psk 为同一串十六进制；
-#   - host 必须登记在 allowed_hosts（allow_any_host=0），否则连接被拒。
+# Design notes:
+#   - Port-level addr_tsas=tls1.3 / addr_treq=required: connections must use TLS;
+#   - nvmet looks up the PSK from the kernel global .nvme keyring by identity "NVMe0R01 <hostnqn> <subnqn>"
+#     (description=identity, payload=raw PSK); no configfs key configuration is used;
+#   - The PSK is derived by the control-plane algorithm (HMAC-SHA256(raw DHHC key, "kurrent-nvme-tls-psk-v1")),
+#     matching the firmware tls_psk / NBCT tls_psk hex string;
+#   - All SECRET/PSK values are fake test credentials and must not be used in production;
+#   - PSK/secret values are never written to the terminal or logs;
+#   - The host must be listed in allowed_hosts (allow_any_host=0), otherwise the connection is rejected.
 set -euo pipefail
 
 SYS=/sys/kernel/config/nvmet
-[ "$(id -u)" = 0 ] || { echo "ERROR: 请以 root 运行" >&2; exit 1; }
-command -v keyctl >/dev/null || { echo "ERROR: 缺少 keyctl（keyutils）" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || { echo "ERROR: must be run as root" >&2; exit 1; }
+command -v keyctl >/dev/null || { echo "ERROR: missing keyctl (keyutils)" >&2; exit 1; }
 
 action=${1:?setup|teardown}
 
@@ -31,7 +33,7 @@ print(hmac.new(raw, b'kurrent-nvme-tls-psk-v1', hashlib.sha256).hexdigest())
 PYEOF
 }
 
-# 把 PMK 注入 .nvme keyring（ctypes add_key；容器/宿主均可用，无需 libkeyutils）
+# Inject the PMK into the .nvme keyring (ctypes add_key; works in containers and on the host, no libkeyutils needed)
 inject_psk() {
     python3 - "$1" "$2" <<'PYEOF'
 import ctypes, os, sys
@@ -71,7 +73,7 @@ for line in open('/proc/keys', encoding='utf-8', errors='replace'):
         break
 if keyring is None:
     sys.exit(0)
-# 读取 keyring 内 serial 列表，逐个 DESCRIBE 匹配 identity
+# Read the serial list from the keyring and DESCRIBE each entry to match the identity
 buf = ctypes.create_string_buffer(8192)
 n = libc.syscall(SYS_KEYCTL, KEYCTL_READ, keyring, buf, len(buf))
 if n < 0:
@@ -116,18 +118,18 @@ setup)
     *) echo "ERROR: ADDR_ADRFAM must be ipv4 or ipv6: $ADRFAM" >&2; exit 1 ;;
     esac
     PSK=$(psk_from_secret "$SECRET")
-    echo "==> PSK: $PSK"
+    echo "==> PSK: derived from fake test credential"
 
     modprobe nvmet 2>/dev/null || true
     modprobe nvmet_tcp 2>/dev/null || true
     modprobe nvme-keyring 2>/dev/null || modprobe nvme_keyring 2>/dev/null || true
-    [ -e "$IMG" ] || { echo "ERROR: image 不存在: $IMG" >&2; exit 1; }
-    [ -d "$SYS/ports/$PORTID" ] && { echo "ERROR: port $PORTID 已存在（先 teardown）" >&2; exit 1; }
+    [ -e "$IMG" ] || { echo "ERROR: image not found: $IMG" >&2; exit 1; }
+    [ -d "$SYS/ports/$PORTID" ] && { echo "ERROR: port $PORTID already exists (teardown first)" >&2; exit 1; }
 
     delete_psk "NVMe0R01 $HOSTNQN $NQN"
     inject_psk "NVMe0R01 $HOSTNQN $NQN" "$PSK"
 
-    # 先建 port 并写 TLS 属性（端口一旦 link 子系统即不可再改 addr_tsas）
+    # Create the port and write TLS attributes first (addr_tsas is immutable once the port is linked to a subsystem)
     mkdir -p "$SYS/ports/$PORTID"
     echo "$ADRFAM" > "$SYS/ports/$PORTID/addr_adrfam"
     echo tcp > "$SYS/ports/$PORTID/addr_trtype"
@@ -149,7 +151,7 @@ setup)
 
     ln -sfn "$SYS/subsystems/$NQN" "$SYS/ports/$PORTID/subsystems/$NQN"
 
-    echo "==> 靶场就绪"
+    echo "==> Target ready"
     echo "  port:   $TRADDR:$TRSVCID (${ADRFAM}, tls1.3, treq=required)"
     echo "  subsys: $NQN"
     echo "  host:   $HOSTNQN (allowed_hosts)"
@@ -173,7 +175,7 @@ teardown)
     echo "teardown OK"
     ;;
 *)
-    echo "用法: $0 setup|teardown ..." >&2
+    echo "Usage: $0 setup|teardown ..." >&2
     exit 1
     ;;
 esac

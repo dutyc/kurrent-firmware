@@ -54,7 +54,7 @@ qemu_fat_args "$TMP"
 qemu_net_args "$MAC" "$PCAP"
 
 cd "$D"
-exec timeout 300 qemu-system-x86_64 \
+qemu_run_timeout 300 qemu-system-x86_64 \
   "${QEMU_STD[@]}" \
   "${QEMU_FAT[@]}" \
   -acpitable file="$D/nbft-qemu.bin" \

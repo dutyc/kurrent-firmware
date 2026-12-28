@@ -82,4 +82,4 @@ python3 test/shared/pcap-flows.py diag/x.pcap --port 4422 --secret '<DHHC-1:..>'
 
 通过判据：串口出现 `login:`；目标 dmesg 出现两行
 `nvmet: Created nvm controller … , TLS.`；抓包脚本报告 `ALL_TLS_HANDSHAKE`、
-`plaintext_markers=none`、`packets_to_4420=0`。
+`plaintext_markers=none`、`packets_to_4420=0`、`unclassified_truncated=0`。

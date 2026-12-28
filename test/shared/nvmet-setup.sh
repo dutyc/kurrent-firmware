@@ -5,19 +5,20 @@
 #        sudo AUTH=1 bash test/shared/nvmet-setup.sh   # enable DH-HMAC-CHAP auth
 set -e
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 
 NQN="nqn.2026-07.com.kurrent:test"
-# backing 文件支持环境覆盖（如 VMware 盘作为 target）
+# Default image lives at diag/nvme-boot.img under the repo root (produced by make-debian-san-disk.sh);
+# the backing file can be overridden via the environment (e.g. a VMware disk as target)
 IMG="${IMG:-$ROOT/diag/nvme-boot.img}"
 SYS=/sys/kernel/config/nvmet/subsystems/$NQN
 PORT=/sys/kernel/config/nvmet/ports/1
 
 # DH-HMAC-CHAP authentication (disabled by default)
-# Host NQN must match what iPXE actually sends (QEMU+OVMF has no SMBIOS
-# UUID, so iPXE falls back to the fixed suffix):
+# Host NQN allowed by the target; the manual auth script sets the same
+# explicit hostnqn so the test guest and target always match:
 AUTH="${AUTH:-0}"
-HOSTNQN="nqn.2014-08.org.ipxe:ipxe"
+HOSTNQN="nqn.2026-07.com.kurrent:host.default"
 # DH-HMAC-CHAP key, "DHHC-1:XX:base64" format (NVMe base spec).
 # XX = 01 (SHA256); base64 = 32-byte key + CRC32 little-endian.
 # IMPORTANT: XX MUST be two digits.  Both kernel sides hardcode a 10-byte
@@ -34,6 +35,7 @@ HOSTNQN="nqn.2014-08.org.ipxe:ipxe"
 # Regenerate with: python3 -c 'import zlib,base64; k=b"0123456789abcdef0123456789abcdef"; print("DHHC-1:01:"+base64.b64encode(k+zlib.crc32(k).to_bytes(4,"little")).decode())'
 # The same string is delivered to iPXE via the HTTP credential endpoint
 # (test/manual/auth/cred-server.py) as the sanboot ?secret= parameter.
+# Fake test credential: for the local validation target only, not for production.
 DHHCP_KEY="DHHC-1:01:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYOtVl3"
 
 # Self-check the key before writing it to configfs (set -e aborts on failure).
@@ -48,7 +50,7 @@ raw = base64.b64decode(k[10:])
 assert len(raw) in (36, 68), f"decoded key+CRC {len(raw)}B not in (36, 68)"
 key, crc = raw[:-4], raw[-4:]
 assert int.from_bytes(crc, "little") == zlib.crc32(key), "CRC32 mismatch"
-print(f"  KEY OK: type={k[7:9]} key={len(key)}B")
+print(f"  FAKE TEST KEY OK: type={k[7:9]} key={len(key)}B (value not logged)")
 PYEOF
 
 echo "==> Loading kernel modules"
@@ -129,7 +131,7 @@ cat "$SYS/namespaces/1/device_path"
 cat "$SYS/namespaces/1/enable"
 if [ "$AUTH" = "1" ]; then
 	cat "$SYS/attr_allow_any_host"
-	cat "/sys/kernel/config/nvmet/hosts/$HOSTNQN/dhchap_key"
+	echo "dhchap_key: [redacted]"
 	cat "/sys/kernel/config/nvmet/hosts/$HOSTNQN/dhchap_dhgroup"
 	ls "$SYS/allowed_hosts/"
 fi
