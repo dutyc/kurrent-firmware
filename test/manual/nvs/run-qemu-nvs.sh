@@ -41,7 +41,7 @@ qemu_fat_args "$TMP"
 qemu_net_args 52:54:00:12:34:56
 
 cd "$D"
-exec timeout 120 qemu-system-x86_64 \
+qemu_run_timeout 120 qemu-system-x86_64 \
   "${QEMU_STD[@]}" \
   "${QEMU_FAT[@]}" \
   "${QEMU_NET[@]}" \

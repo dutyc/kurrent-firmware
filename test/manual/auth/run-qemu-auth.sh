@@ -8,8 +8,8 @@
 # - the FAT drive diag/tmp/ must contain the test firmware at
 #   EFI/BOOT/BOOTX64.EFI, e.g. built with
 #   EMBED=test/manual/auth/nvmeof-auth-test.ipxe DEBUG=nvmetcp,nvmetcp_auth:3
-# - note: QEMU+OVMF provides no SMBIOS UUID to iPXE, so the host NQN
-#   falls back to "nqn.2014-08.org.ipxe:ipxe" (see test/shared/nvmet-setup.sh)
+# - note: the target allows "nqn.2026-07.com.kurrent:host.default" and the
+#   test script sets the same hostnqn (see test/shared/nvmet-setup.sh)
 # - run outside sandbox (requires /dev/kvm)
 set -e
 
@@ -29,7 +29,7 @@ qemu_fat_args "$TMP"
 qemu_net_args 52:54:00:12:34:56 "$PCAP"
 
 cd "$D"
-exec timeout 150 qemu-system-x86_64 \
+qemu_run_timeout 150 qemu-system-x86_64 \
   "${QEMU_STD[@]}" \
   "${QEMU_FAT[@]}" \
   "${QEMU_NET[@]}" \

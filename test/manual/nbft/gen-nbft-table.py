@@ -26,7 +26,7 @@ Usage:
     python3 test/manual/nbft/gen-nbft-table.py [--mac 52:54:00:12:34:56] \
         [--traddr 10.0.2.2] [--trsvcid 4420] \
         [--nqn nqn.2026-07.com.kurrent:test] \
-        [--host-nqn nqn.2014-08.org.ipxe:ipxe] \
+        [--host-nqn nqn.2026-07.com.kurrent:host.default] \
         [--out diag/nbft-qemu.bin]
 
 IPv4 and IPv6 literals are accepted for --traddr and --hfi-ip; pass an IPv6
@@ -111,7 +111,7 @@ def host(host_nqn_obj) -> bytes:
     b = bytearray(SZ_HOST)
     b[0] = DESC_HOST
     b[1] = 0x07                 # flags: VALID | HOSTID_CONFIGURED | HOSTNQN_CONFIGURED
-    # Fixed host id (test environment; iPXE in QEMU has no SMBIOS UUID).
+    # Fixed host id for the test NBFT table.
     # First byte MUST NOT be 0x00: nvme-cli's discover_from_nbft() gates the
     # host_id on `*nbft->host.id` (first byte), so 00.. values are treated as
     # "no host id" and the kernel falls back to its default host, which
@@ -208,13 +208,157 @@ def heap_add(heap: bytearray, s: str) -> tuple:
     return off, len(data)
 
 
+def _u16(b: bytes, off: int) -> int:
+    return struct.unpack_from("<H", b, off)[0]
+
+
+def _u32(b: bytes, off: int) -> int:
+    return struct.unpack_from("<I", b, off)[0]
+
+
+def _ip_from16(raw: bytes) -> str:
+    if raw[:12] == b"\x00" * 10 + b"\xff\xff":
+        return socket.inet_ntop(socket.AF_INET, raw[12:])
+    return socket.inet_ntop(socket.AF_INET6, raw)
+
+
+def verify_table(table: bytes, args) -> dict:
+    """Independently re-parse the generated table and validate its descriptors.
+
+    Returns the fields read back from the binary layout (not the input args).
+    """
+    def check(cond, msg):
+        if not cond:
+            sys.exit(f"ERROR: NBFT re-parse failed: {msg}")
+
+    def heap_obj(heap_off, heap_len, off, length, what):
+        check(length > 0, f"{what} length is 0")
+        check(off >= heap_off and off + length <= heap_off + heap_len,
+              f"{what} at {off:#x}+{length} outside heap "
+              f"[{heap_off:#x}, {heap_off + heap_len:#x})")
+        check(off + length <= len(table), f"{what} beyond table end")
+        return table[off:off + length]
+
+    def heap_string(heap_off, heap_len, off, length, what):
+        data = heap_obj(heap_off, heap_len, off, length, what)
+        check(data.endswith(b"\0"), f"{what} is not NUL-terminated")
+        return data[:-1].decode("utf-8")
+
+    check(len(table) >= OFF_STRINGS, "table shorter than descriptor area")
+    check(table[0:4] == b"NBFT", "bad signature")
+    check(_u32(table, 4) == len(table), "header length mismatch")
+    check(table[8] == 1, "unexpected major revision")
+    check(table[9] == 0, "minor revision must be 0")
+    check(sum(table) % 256 == 0, "whole-table checksum is not zero")
+    heap_off = _u32(table, 36)
+    heap_len = _u32(table, 40)
+    check(heap_off == OFF_HEAP, f"heap offset {heap_off:#x} != {OFF_HEAP:#x}")
+    check(heap_off + heap_len == len(table),
+          f"heap length {heap_len} does not cover table tail")
+
+    # Control descriptor
+    check(table[OFF_CONTROL] == DESC_CONTROL, "control descriptor id")
+    check(_u16(table, OFF_CONTROL + 4) == SZ_CONTROL, "control length")
+    check(table[OFF_CONTROL + 6] & 0x01, "control VALID flag")
+    h_off = _u32(table, OFF_CONTROL + 8)
+    h_len = _u16(table, OFF_CONTROL + 12)
+    check(h_off == OFF_HOST and h_len == SZ_HOST,
+          f"host descriptor {h_off:#x}/{h_len} mismatch")
+    hfio = _u32(table, OFF_CONTROL + 16)
+    hfil = _u16(table, OFF_CONTROL + 20)
+    check(table[OFF_CONTROL + 22] == 1 and table[OFF_CONTROL + 23] == 1,
+          "HFI valid/count fields")
+    ssnso = _u32(table, OFF_CONTROL + 24)
+    ssnsl = _u16(table, OFF_CONTROL + 28)
+    check(table[OFF_CONTROL + 30] == 1 and table[OFF_CONTROL + 31] == 1,
+          "SSNS valid/count fields")
+    check(hfio == OFF_HFI and hfil == SZ_HFI,
+          f"HFI descriptor {hfio:#x}/{hfil} mismatch")
+    check(ssnso == OFF_SSNS and ssnsl == SZ_SSNS,
+          f"SSNS descriptor {ssnso:#x}/{ssnsl} mismatch")
+
+    # Host descriptor
+    check(h_off + h_len <= len(table), "host descriptor outside table")
+    check(table[h_off] == DESC_HOST, "host descriptor id")
+    check(table[h_off + 1] & 0x01, "host VALID flag")
+    host_id = table[h_off + 2:h_off + 18]
+    check(host_id.hex() == "123456789abcdef0123456789abcdef0", "host id")
+    host_nqn = heap_string(heap_off, heap_len,
+                           _u32(table, h_off + 18), _u16(table, h_off + 22),
+                           "host_nqn")
+    check(host_nqn == args.host_nqn,
+          f"host_nqn {host_nqn!r} != {args.host_nqn!r}")
+
+    # HFI + TCP transport info
+    check(hfio + hfil <= len(table), "HFI descriptor outside table")
+    check(table[hfio] == DESC_HFI, "HFI descriptor id")
+    check(table[hfio + 2] & 0x01, "HFI VALID flag")
+    check(table[hfio + 3] == TRTYPE_TCP, "HFI trtype")
+    check(table[hfio + 1] == 1, "HFI index")
+    trinfo_off = _u32(table, hfio + 16)
+    trinfo_len = _u16(table, hfio + 20)
+    check(trinfo_len == SZ_HFI_TRINFO, "HFI trinfo length")
+    trinfo = heap_obj(heap_off, heap_len, trinfo_off, trinfo_len, "trinfo")
+    check(trinfo[0] == DESC_HFI_TRINFO, "trinfo descriptor id")
+    check(trinfo[2] == TRTYPE_TCP, "trinfo trtype")
+    check(trinfo[6] & 0x01, "trinfo VALID flag")
+    check(_u16(trinfo, 4) == 1, "trinfo hfi_index")
+    mac_raw = trinfo[11:17]
+    mac = ":".join(f"{b:02x}" for b in mac_raw)
+    check(mac_raw == bytes(int(x, 16) for x in args.mac.split(":")),
+          f"trinfo mac {mac} mismatch")
+    hfi_ip = _ip_from16(trinfo[20:36])
+    check(trinfo[19] == 3, "trinfo ip_origin")
+    check(hfi_ip == args.hfi_ip,
+          f"trinfo hfi_ip {hfi_ip} != {args.hfi_ip!r}")
+
+    # SSNS
+    check(ssnso + ssnsl <= len(table), "SSNS descriptor outside table")
+    ssns = table[ssnso:ssnso + ssnsl]
+    check(ssns[0] == DESC_SSNS, "SSNS descriptor id")
+    check(_u16(ssns, 3) & 0x01, "SSNS VALID flag")
+    check(ssns[5] == TRTYPE_TCP, "SSNS trtype")
+    traddr_raw = heap_obj(heap_off, heap_len,
+                          _u32(ssns, 10), _u16(ssns, 14), "traddr")
+    check(len(traddr_raw) == 16, "traddr length")
+    check(traddr_raw == ip16(args.traddr),
+          f"traddr {_ip_from16(traddr_raw)} != {args.traddr!r}")
+    traddr = _ip_from16(traddr_raw)
+    trsvcid = heap_string(heap_off, heap_len,
+                          _u32(ssns, 16), _u16(ssns, 20), "trsvcid")
+    check(trsvcid == args.trsvcid,
+          f"trsvcid {trsvcid!r} != {args.trsvcid!r}")
+    check(_u32(ssns, 24) == 1, "SSNS nsid")
+    check(ssns[46] == 1, "SSNS primary_hfi_desc_index")
+    sec = heap_obj(heap_off, heap_len,
+                   _u32(ssns, 48), _u16(ssns, 52), "secondary_hfi_assoc")
+    check(sec[0] == 1, "secondary_hfi_assoc content")
+    nqn = heap_string(heap_off, heap_len,
+                      _u32(ssns, 54), _u16(ssns, 58), "subsys_nqn")
+    check(nqn == args.nqn, f"subsys_nqn {nqn!r} != {args.nqn!r}")
+
+    return {
+        "length": _u32(table, 4),
+        "minor": table[9],
+        "heap_offset": heap_off,
+        "heap_length": heap_len,
+        "mac": mac,
+        "traddr": traddr,
+        "trsvcid": trsvcid,
+        "nqn": nqn,
+        "host_nqn": host_nqn,
+        "host_id": host_id.hex(),
+        "hfi_ip": hfi_ip,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--mac", default="52:54:00:12:34:56")
     ap.add_argument("--traddr", default="10.0.2.2")
     ap.add_argument("--trsvcid", default="4420")
     ap.add_argument("--nqn", default="nqn.2026-07.com.kurrent:test")
-    ap.add_argument("--host-nqn", default="nqn.2014-08.org.ipxe:ipxe")
+    ap.add_argument("--host-nqn", default="nqn.2026-07.com.kurrent:host.default")
     ap.add_argument("--hfi-ip", default="10.0.2.15")
     ap.add_argument("--out", default="diag/nbft-qemu.bin")
     args = ap.parse_args()
@@ -272,15 +416,16 @@ def main() -> int:
         f.write(table)
     print(f"NBFT table written: {args.out} ({len(table)} bytes)")
 
-    # Self-verify: re-parse and print the fields that matter
-    assert table[0:4] == b"NBFT"
-    assert sum(table) % 256 == 0, "ACPI checksum invalid"
-    hlen = struct.unpack_from("<I", table, 4)[0]
-    assert hlen == len(table)
-    print(f"  length={hlen} minor_revision=0x{table[9]:02x} (sum mod 256 = {sum(table) % 256})")
-    print(f"  mac={args.mac} traddr={args.traddr}:{args.trsvcid} nqn={args.nqn}")
-    print(f"  host_nqn={args.host_nqn} host_id=12345678-9abc-def0-1234-56789abcdef0")
-    print(f"  hfi_ip={args.hfi_ip} (host_traddr for the NVMe/TCP socket)")
+    # Independent re-parse validation of the written bytes
+    raw = open(args.out, "rb").read()
+    parsed = verify_table(raw, args)
+    print(f"  length={parsed['length']} minor_revision=0x{parsed['minor']:02x} "
+          f"(sum mod 256 = {sum(raw) % 256})")
+    print(f"  heap_offset=0x{parsed['heap_offset']:x} heap_length={parsed['heap_length']}")
+    print(f"  mac={parsed['mac']} traddr={parsed['traddr']}:{parsed['trsvcid']} "
+          f"nqn={parsed['nqn']}")
+    print(f"  host_nqn={parsed['host_nqn']} host_id={parsed['host_id']}")
+    print(f"  hfi_ip={parsed['hfi_ip']} (host_traddr for the NVMe/TCP socket)")
     return 0
 
 

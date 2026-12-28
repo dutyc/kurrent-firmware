@@ -63,18 +63,40 @@ fi
 CERT=$TLS/certA.pem
 KEY=$TLS/keyA.pem
 [ "$ROUND" = 3 ] && { CERT=$TLS/certB.pem; KEY=$TLS/keyB.pem; }
+SRV=""
+cleanup() {
+        if [ -n "$SRV" ]; then
+                kill "$SRV" 2>/dev/null || true
+                wait "$SRV" 2>/dev/null || true
+        fi
+}
+trap cleanup EXIT
 python3 "$ROOT/test/manual/tofu/https-server.py" "$PORT" "$CERT" "$KEY" "$TMP/tlsroot" \
         >"$D/https-server.log" 2>&1 &
 SRV=$!
-trap 'kill $SRV 2>/dev/null || true' EXIT
-sleep 1
+ready=0
+for _ in $(seq 100); do
+        if ! kill -0 "$SRV" 2>/dev/null; then
+                break
+        fi
+        if grep -q "HTTPS server on :$PORT" "$D/https-server.log" 2>/dev/null; then
+                ready=1
+                break
+        fi
+        sleep 0.1
+done
+if [ "$ready" != 1 ]; then
+        echo "ERROR: HTTPS server did not become ready on :$PORT" >&2
+        [ -s "$D/https-server.log" ] && sed 's/^/  /' "$D/https-server.log" >&2
+        exit 1
+fi
 
 qemu_std_args "$VARS" 1024
 qemu_fat_args "$TMP"
 qemu_net_args 52:54:00:12:34:56
 
 cd "$D"
-timeout 120 qemu-system-x86_64 \
+qemu_run_timeout 120 qemu-system-x86_64 \
   "${QEMU_STD[@]}" \
   "${QEMU_FAT[@]}" \
   "${QEMU_NET[@]}" \

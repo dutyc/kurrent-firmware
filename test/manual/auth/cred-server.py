@@ -28,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 # (zlib.crc32); nvmet verifies it in nvme_auth_extract_key() and rejects
 # mismatches with "Failed to setup authentication, dhchap status 2".
 # MUST match DHHCP_KEY in nvmet-setup.sh (both sides share the same key).
+# This is a fake test-only credential; never use it in production.
 SECRET = "DHHC-1:01:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYOtVl3"
 
 

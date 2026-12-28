@@ -11,11 +11,12 @@
 #
 # slirp network: guest 10.0.2.15, host loopback reachable at 10.0.2.2
 
+set hostnqn nqn.2026-07.com.kurrent:host.default
 dhcp || echo DHCP-FAIL
 
 echo === CRED-FETCH begin ===
 chain --autofree http://10.0.2.2:8000/boot-vars?mac=${mac}&hostname=ipxe-auth-test && echo CRED-FETCH-OK || goto cred-failed
-echo "nvmeof-secret = ${nvmeof-secret}"
+echo "nvmeof-secret = <redacted>"
 echo "uuid = ${uuid}"
 echo === CRED-FETCH end ===
 
