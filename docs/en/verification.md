@@ -89,4 +89,4 @@ python3 test/shared/pcap-flows.py diag/x.pcap --port 4422 --secret '<DHHC-1:..>'
 
 Passing criteria: `login:` on the serial console; two
 `nvmet: Created nvm controller … , TLS.` lines in the target dmesg; the capture
-script reports `ALL_TLS_HANDSHAKE`, `plaintext_markers=none`, `packets_to_4420=0`.
+script reports `ALL_TLS_HANDSHAKE`, `plaintext_markers=none`, `packets_to_4420=0` and `unclassified_truncated=0`.

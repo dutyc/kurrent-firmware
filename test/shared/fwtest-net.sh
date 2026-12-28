@@ -1,9 +1,9 @@
 #!/bin/bash
-# fwtest-net.sh - 隔离验收网桥（br-fwtest + tap0fw），供 PXE 冷启动使用
+# fwtest-net.sh - isolated validation bridge (br-fwtest + tap0fw) for PXE cold boot
 #
-# 用法: sudo bash test/shared/fwtest-net.sh setup|teardown
-# 说明: 独立 192.168.81.0/24，不与生产 br0(192.168.80.0/24) 冲突；
-#       tap 归调用用户所有，QEMU 免 root 接入。
+# Usage: sudo bash test/shared/fwtest-net.sh setup|teardown
+# Notes: isolated 192.168.81.0/24, does not collide with production br0 (192.168.80.0/24);
+#        the tap is owned by the calling user so QEMU can attach without root.
 set -euo pipefail
 
 BR=${BR:-br-fwtest}
@@ -11,7 +11,7 @@ TAP=${TAP:-tap0fw}
 HOST_CIDR=${HOST_CIDR:-192.168.81.1/24}
 OWNER=${SUDO_USER:-${OWNER:-lecreate}}
 
-[ "$(id -u)" = 0 ] || { echo "ERROR: 请以 root 运行" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || { echo "ERROR: must be run as root" >&2; exit 1; }
 
 case "${1:-}" in
 setup)
@@ -34,7 +34,7 @@ teardown)
     echo "teardown OK"
     ;;
 *)
-    echo "用法: $0 setup|teardown" >&2
+    echo "Usage: $0 setup|teardown" >&2
     exit 1
     ;;
 esac

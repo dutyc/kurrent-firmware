@@ -24,7 +24,8 @@ command -v "$QEMU_BIN" >/dev/null || {
     exit 1
 }
 
-if [ -z "${OVMF_CODE:-}" ] || [ -z "${OVMF_VARS_TEMPLATE:-}" ]; then
+# Resolve only unset OVMF paths; an explicit user value is never overwritten.
+if [ -z "${OVMF_CODE:-}" ] && [ -z "${OVMF_VARS_TEMPLATE:-}" ]; then
     for pair in \
         "/usr/share/OVMF/OVMF_CODE_4M.fd:/usr/share/OVMF/OVMF_VARS_4M.fd" \
         "/usr/share/OVMF/OVMF_CODE.fd:/usr/share/OVMF/OVMF_VARS.fd" \
@@ -37,6 +38,29 @@ if [ -z "${OVMF_CODE:-}" ] || [ -z "${OVMF_VARS_TEMPLATE:-}" ]; then
             break
         fi
     done
+else
+    if [ -z "${OVMF_CODE:-}" ]; then
+        vars_dir=$(dirname "$OVMF_VARS_TEMPLATE")
+        for cand in "$vars_dir/OVMF_CODE_4M.fd" "$vars_dir/OVMF_CODE.fd" \
+            /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd \
+            /usr/share/edk2/ovmf/OVMF_CODE.fd; do
+            if [ -f "$cand" ]; then
+                OVMF_CODE=$cand
+                break
+            fi
+        done
+    fi
+    if [ -z "${OVMF_VARS_TEMPLATE:-}" ]; then
+        code_dir=$(dirname "$OVMF_CODE")
+        for cand in "$code_dir/OVMF_VARS_4M.fd" "$code_dir/OVMF_VARS.fd" \
+            /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd \
+            /usr/share/edk2/ovmf/OVMF_VARS.fd; do
+            if [ -f "$cand" ]; then
+                OVMF_VARS_TEMPLATE=$cand
+                break
+            fi
+        done
+    fi
 fi
 [ -n "${OVMF_CODE:-}" ] && [ -f "$OVMF_CODE" ] || {
     echo "ERROR: OVMF code firmware not found (set OVMF_CODE)" >&2
