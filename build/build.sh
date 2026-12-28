@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
 #
-# kurrent-firmware 自动化构建流水线
+# kurrent-firmware automated build pipeline
 #
-# 流程：获取上游源码（固定基线）-> 应用补丁 -> 嵌入脚本 -> 构建 -> 归档
+# Flow: fetch upstream source (pinned baseline) -> apply patches -> embed scripts -> build -> archive
 #
-# 用法：
-#   ./build/build.sh                 # 默认配置完整构建
-#   ./build/build.sh --no-console-shell      # 同时构建无控制台 shell 变体
-#   NO_CONSOLE_SHELL=1 ./build/build.sh      # 同上（环境变量形式）
-#   UPSTREAM_COMMIT=<sha> ./build/build.sh   # 指定上游基线
-#   JOBS=8 ./build/build.sh          # 指定并行度
+# Usage:
+#   ./build/build.sh                 # default full build
+#   ./build/build.sh --no-console-shell      # also build the no-console-shell variant
+#   NO_CONSOLE_SHELL=1 ./build/build.sh      # same, via environment variable
+#   UPSTREAM_COMMIT=<sha> ./build/build.sh   # override the upstream baseline
+#   JOBS=8 ./build/build.sh          # set parallelism
 #
-# 产物输出到 dist/，附 SHA256SUMS 校验清单。
+# Artifacts are written to dist/ with a SHA256SUMS manifest.
 
 set -euo pipefail
 
-# ---------------------------------------------------------------- 配置
+# ---------------------------------------------------------------- Configuration
 UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/ipxe/ipxe.git}"
-# 补丁基线：必须与 patches/ 下的补丁匹配；升级基线见 patches/README.md
+# Patch baseline: must match the patches under patches/; see patches/README.md for upgrades
 UPSTREAM_COMMIT="${UPSTREAM_COMMIT:-e6e51ccbf17ff40a899c8859fb4e95abd5cfcd57}"
 
 FERRY_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,9 +26,9 @@ SRC_DIR="${CACHE_DIR}/ipxe-upstream"
 OUT_DIR="${FERRY_ROOT}/dist"
 JOBS="${JOBS:-$(nproc)}"
 
-# 构建清单：输出名|make 目标|make 参数
-# 仅 UEFI 平台（x86_64-efi）；传统 BIOS 目标（ipxe.lkrn/undionly.kpxe/ipxe.usb）不构建
-# 同名目标（bin-x86_64-efi/ipxe.efi）受 EMBED 参数影响，构建前强制删除目标以保证参数生效
+# Build manifest: output name|make target|make arguments
+# UEFI platforms only (x86_64-efi); legacy BIOS targets (ipxe.lkrn/undionly.kpxe/ipxe.usb) are not built
+# The same target (bin-x86_64-efi/ipxe.efi) is affected by EMBED; remove the target before building so the arguments take effect
 BUILD_TARGETS=(
   "pxe-uefi/ipxe.efi|bin-x86_64-efi/ipxe.efi|EMBED=embed/auto.ipxe"
   "pxe-uefi/ipxe-debug.efi|bin-x86_64-efi/ipxe-debug.efi|EMBED=embed/auto.ipxe DEBUG=realtek:3"
@@ -39,8 +39,8 @@ BUILD_TARGETS=(
   "direct-uefi/snponly.efi|bin-x86_64-efi/snponly.efi|EMBED=embed/auto.ipxe"
 )
 
-# 无控制台 shell 变体：CONFIG=noshell 选择 config/local/noshell/general.h，
-# 内嵌脚本改用失败即重启的变体，产物名加 -noshell 后缀。
+# No-console-shell variant: CONFIG=noshell selects config/local/noshell/general.h,
+# the embedded script uses the reboot-on-failure variant, and artifact names carry a -noshell suffix.
 BUILD_TARGETS_NOSHELL=(
   "pxe-uefi/ipxe-noshell.efi|bin-x86_64-efi/ipxe.efi|EMBED=embed/auto-noshell.ipxe CONFIG=noshell"
   "pxe-uefi/ipxe-debug-noshell.efi|bin-x86_64-efi/ipxe-debug.efi|EMBED=embed/auto-noshell.ipxe DEBUG=realtek:3 CONFIG=noshell"
@@ -86,9 +86,9 @@ command -v git  >/dev/null || die "git is not installed"
 command -v make >/dev/null || die "make is not installed"
 command -v gcc  >/dev/null || die "gcc is not installed"
 
-# ------------------------------------------------------------ 1. 上游源码
+# ------------------------------------------------------------ 1. Upstream source
 fetch_source() {
-  # 本地源（file:// 或绝对路径）：全克隆，直接检出基线
+  # Local source (file:// or absolute path): full clone, check out the baseline directly
   local src_is_local=0
   case "${UPSTREAM_URL}" in
     file://*|/*) src_is_local=1 ;;
@@ -119,7 +119,7 @@ fetch_source() {
   git -C "${SRC_DIR}" clean -fdxq
 }
 
-# ------------------------------------------------------------------ 2. 补丁
+# ------------------------------------------------------------------ 2. Patches
 apply_patches() {
   local patch
   for patch in "${FERRY_ROOT}"/patches/*.patch; do
@@ -136,8 +136,8 @@ apply_patches() {
      "${SRC_DIR}/src/embed/auto-noshell.ipxe"
 }
 
-# 生成无控制台 shell 的本地配置覆盖：去掉 shell 命令，并把启动横幅超时
-# 置零，使 Ctrl-B 不再进入交互命令行。
+# Generate the local config override for no-console-shell: remove the shell command
+# and set the boot banner timeout to zero so Ctrl-B no longer enters the interactive shell.
 install_noshell_config() {
   local dir="${SRC_DIR}/src/config/local/noshell"
   mkdir -p "${dir}"
@@ -156,14 +156,14 @@ EOF
   log "Writing no-shell config: src/config/local/noshell/general.h"
 }
 
-# ------------------------------------------------------------------ 3. 构建
+# ------------------------------------------------------------------ 3. Build
 build_list() {
   local entry name target params
 
   for entry in "$@"; do
     IFS='|' read -r name target params <<< "${entry}"
     log "Building ${name} (make ${target} ${params})"
-    # 强制重建：同目标多参数构建时 make 不会因命令行变量变化而重建
+    # Force rebuild: make does not rebuild when only command-line variables change for the same target
     rm -f "${SRC_DIR}/src/${target}"
     ( cd "${SRC_DIR}/src" && make "${target}" ${params} -j"${JOBS}" )
     mkdir -p "${OUT_DIR}/$(dirname "${name}")"
@@ -185,7 +185,7 @@ build_all() {
   fi
 }
 
-# ---------------------------------------------------------------- 4. 校验
+# ---------------------------------------------------------------- 4. Verification
 write_manifest() {
   local entries=("${BUILD_TARGETS[@]}")
   if [[ "${NO_CONSOLE_SHELL}" == "1" ]]; then
@@ -204,7 +204,7 @@ write_manifest() {
   cat "${OUT_DIR}/SHA256SUMS"
 }
 
-# ------------------------------------------------------------------ 入口
+# ------------------------------------------------------------------ Entry point
 fetch_source
 apply_patches
 build_all
