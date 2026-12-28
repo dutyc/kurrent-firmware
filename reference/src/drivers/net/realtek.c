@@ -4,9 +4,9 @@
  * (EEPROM code originally implemented for rtl8139.c)
  *
  * This program is free software; you can redistribute it and/or
- * modify it under the terms of the GNU General Public License as
- * published by the Free Software Foundation; either version 2 of the
- * License, or (at your option) any later version.
+ * modify it under the terms of the GNU General Public License
+ * as published by the Free Software Foundation; version 2 of the
+ * License.
  *
  * This program is distributed in the hope that it will be useful, but
  * WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -18,12 +18,12 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA
  * 02110-1301, USA.
  *
- * You can also choose to distribute this program under the terms of
- * the Unmodified Binary Distribution Licence (as given in the file
- * COPYING.UBDL), provided that you have satisfied its requirements.
+ * RTL8125 and RTL8126 adaptation portions in this file are derived
+ * from GPL-2.0-only sources and are licensed under GPL-2.0 only;
+ * see patches/README.md for details.
  */
 
-FILE_LICENCE ( GPL2_OR_LATER_OR_UBDL );
+FILE_LICENCE ( GPL2_ONLY );
 FILE_SECBOOT ( PERMITTED );
 
 #include <stdint.h>
@@ -329,11 +329,12 @@ static void realtek_gphy_ocp_modify ( struct realtek_nic *rtl, uint32_t reg,
  *
  * @v rtl		Realtek device
  * @v addr		PCI configuration space address
- * @ret value		Data read, or all ones on error
+ * @v value		Data read
+ * @ret rc		Return status code
  */
-static uint32_t realtek_csi_read ( struct realtek_nic *rtl,
-				   unsigned int addr ) {
-	uint32_t value;
+static int realtek_csi_read ( struct realtek_nic *rtl, unsigned int addr,
+			      uint32_t *value ) {
+	uint32_t status;
 	unsigned int i;
 
 	/* Initiate read */
@@ -343,14 +344,16 @@ static uint32_t realtek_csi_read ( struct realtek_nic *rtl,
 
 	/* Wait for read to complete */
 	for ( i = 0 ; i < RTL_MII_MAX_WAIT_US ; i++ ) {
-		value = readl ( rtl->regs + RTL_CSIAR );
-		if ( value & RTL_CSIAR_FLAG )
-			return readl ( rtl->regs + RTL_CSIDR );
+		status = readl ( rtl->regs + RTL_CSIAR );
+		if ( status & RTL_CSIAR_FLAG ) {
+			*value = readl ( rtl->regs + RTL_CSIDR );
+			return 0;
+		}
 		udelay ( 1 );
 	}
 
 	DBGC ( rtl, "REALTEK %p timed out waiting for CSI read\n", rtl );
-	return ~0;
+	return -ETIMEDOUT;
 }
 
 /**
@@ -392,8 +395,11 @@ static void realtek_csi_write ( struct realtek_nic *rtl, unsigned int addr,
 static void realtek_csi_modify ( struct realtek_nic *rtl, unsigned int addr,
 				 uint32_t clear, uint32_t set ) {
 	uint32_t value;
+	int rc;
 
-	value = realtek_csi_read ( rtl, addr );
+	rc = realtek_csi_read ( rtl, addr, &value );
+	if ( rc != 0 )
+		return;
 	value &= ~clear;
 	value |= set;
 	realtek_csi_write ( rtl, addr, value );
@@ -518,7 +524,7 @@ static struct mii_operations realtek_mii_operations = {
 struct realtek_ephy_init {
 	/** Register address */
 	unsigned int reg;
-	/** Mask of bits to preserve */
+	/** Mask of bits to modify */
 	unsigned int mask;
 	/** Value to write */
 	unsigned int value;
@@ -666,6 +672,33 @@ static void realtek_mac_ocp_modify ( struct realtek_nic *rtl, uint32_t reg,
 }
 
 /**
+ * Read from EPHY register
+ *
+ * @v rtl		Realtek device
+ * @v reg		Register address
+ * @ret value		Data read, or negative error
+ */
+static int realtek_ephy_read ( struct realtek_nic *rtl, unsigned int reg ) {
+	uint32_t value;
+	unsigned int i;
+
+	/* Initiate read */
+	writel ( ( ( reg & RTL_EPHYAR_REG_MASK ) << RTL_EPHYAR_REG_SHIFT ),
+		 rtl->regs + RTL_EPHYAR );
+
+	/* Wait for read to complete */
+	for ( i = 0 ; i < RTL_MII_MAX_WAIT_US ; i++ ) {
+		value = readl ( rtl->regs + RTL_EPHYAR );
+		if ( value & RTL_EPHYAR_FLAG )
+			return ( value & RTL_EPHYAR_DATA_MASK );
+		udelay ( 1 );
+	}
+
+	DBGC ( rtl, "REALTEK %p timed out waiting for EPHY read\n", rtl );
+	return -ETIMEDOUT;
+}
+
+/**
  * Write to EPHY register
  *
  * @v rtl		Realtek device
@@ -689,6 +722,26 @@ static void realtek_ephy_write ( struct realtek_nic *rtl, unsigned int reg,
 	}
 
 	DBGC ( rtl, "REALTEK %p timed out waiting for EPHY write\n", rtl );
+}
+
+/**
+ * Modify EPHY register
+ *
+ * @v rtl		Realtek device
+ * @v reg		Register address
+ * @v mask		Bits to modify
+ * @v value		Value to set in modified bits
+ */
+static void realtek_ephy_modify ( struct realtek_nic *rtl, unsigned int reg,
+				  unsigned int mask, unsigned int value ) {
+	int data;
+
+	data = realtek_ephy_read ( rtl, reg );
+	if ( data < 0 )
+		return;
+	data &= ~mask;
+	data |= ( value & mask );
+	realtek_ephy_write ( rtl, reg, data );
 }
 
 /**
@@ -716,8 +769,15 @@ static void realtek_hw_start_8125 ( struct realtek_nic *rtl ) {
 	default:
 		break;
 	}
-	for ( i = 0 ; i < count ; i++ )
-		realtek_ephy_write ( rtl, ephy[i].reg, ephy[i].value );
+	for ( i = 0 ; i < count ; i++ ) {
+		if ( ephy[i].mask == 0xffff ) {
+			realtek_ephy_write ( rtl, ephy[i].reg,
+					     ephy[i].value );
+		} else {
+			realtek_ephy_modify ( rtl, ephy[i].reg, ephy[i].mask,
+					      ephy[i].value );
+		}
+	}
 
 	/* Disable L2/L3 power state (work around an issue when a PCI
 	 * reset occurs during L2/L3 state)
