@@ -177,6 +177,7 @@ gate_embed() {
 
 gate_regress() {
     bash test/shared/test-golden-script-regressions.sh
+    bash test/shared/test-boot-chain-regressions.sh
     bash test/shared/test-secureboot-build.sh
     bash test/shared/test-secureboot-tools.sh
     bash test/test-nvmeof-connect.sh
