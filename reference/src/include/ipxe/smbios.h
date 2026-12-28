@@ -195,7 +195,7 @@ struct smbios_memory_device {
 	uint16_t total_width;
 	/** Data width (bits) */
 	uint16_t data_width;
-	/** Size (bit 15: 0=MB, 1=GB; 0x7FFF: use extended_size) */
+	/** Size (bit 15: 0=MB, 1=KB; 0x7FFF: use extended_size) */
 	uint16_t size;
 	/** Form factor */
 	uint8_t form_factor;
@@ -227,6 +227,11 @@ struct smbios_memory_device {
 
 /** SMBIOS memory device structure type */
 #define SMBIOS_TYPE_MEMORY_DEVICE 17
+
+extern int smbios_memory_device_installed (
+	const struct smbios_memory_device *memdev );
+extern int smbios_memory_device_size_kb (
+	const struct smbios_memory_device *memdev, uint64_t *size_kb );
 
 /** SMBIOS OEM strings structure type */
 #define SMBIOS_TYPE_OEM_STRINGS 11
