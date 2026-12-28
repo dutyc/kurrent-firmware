@@ -1,52 +1,51 @@
 #!/bin/bash
 # shellcheck disable=SC2034,SC1090 # variables shared with golden-common; dynamic library path
-# golden-image-setup-leap16.sh - 一键母盘定制（openSUSE Leap 16.0 / SUSE 系 → NVMe-oF SAN 引导母盘）
+# golden-image-setup-leap16.sh - one-shot golden image customization (openSUSE Leap 16.0 / SUSE family -> NVMe-oF SAN boot golden image)
 #
-# 对应 docs/zh/distributions.md 的 A-F 六阶段：
-#   A. 系统与内核   自带内核 6.12（CONFIG_NVME_AUTH=m / CONFIG_NVME_TCP_TLS=y）
-#   B. initramfs     dracut 95nvmeof（NBCT 凭据消费 + 内核段 TLS）；网络由
-#                    NetworkManager（nm-initrd-generator + ip=dhcp）承担
-#   C. 系统配置     fstab（/ 用 UUID、注释 /boot/efi）、hostname 去标识
-#   D. GRUB 启动参数（net.ifnames=0 ip=dhcp rd.neednet=1 nvmeof_auto）
-#   E. 磁盘格式     4K 原生 GPT + 4K FAT32 ESP + GRUB 2.14（SAN 形态，交互确认）
-#   F. 无状态校验   盘内零身份硬编码 + 验收清单
+# Implements the A-F stages described in docs/en/distributions.md:
+#   A. System and kernel   bundled kernel 6.12 (CONFIG_NVME_AUTH=m / CONFIG_NVME_TCP_TLS=y)
+#   B. initramfs           dracut 95nvmeof (NBCT credentials + kernel-stage TLS); network via
+#                          NetworkManager (nm-initrd-generator + ip=dhcp)
+#   C. System configuration  fstab (root by UUID, /boot/efi commented), hostname de-identified
+#   D. GRUB boot parameters  (net.ifnames=0 ip=dhcp rd.neednet=1 nvmeof_auto)
+#   E. Disk layout           4K-native GPT + 4K FAT32 ESP + GRUB 2.14 (SAN form, interactive confirmation)
+#   F. Statelessness check   no identity hard-coded on disk + acceptance checklist
 #
-# SUSE 系（openSUSE Leap 16.0 实测）适配要点：
-#   - dracut 059+suse：initrd 网络由 NetworkManager 承担（35network-manager +
-#     nm-initrd-generator）；原生 95nvmf 只做无凭据的 `nvme connect-all --nbft`，
-#     不携带 DH-HMAC-CHAP 密钥与 TLS-PSK，构建时显式 --omit，改由 95nvmeof 逐条连接；
-#   - 内核段 TLS：tlshd（ktls-utils）与 keyctl 进 initrd，连接带 --tls；
-#   - initrd 路径 /boot/initrd-<ver>（dracut 默认命名；拷入 ESP 时改名
-#     initramfs-<ver>，与 grub.cfg 一致），GRUB 工具同 RHEL 系；
-#   - zypper 源切换到 TUNA 镜像（$releasever 由发行版 repo 文件保留）。
+# SUSE-family notes (measured on openSUSE Leap 16.0):
+#   - dracut 059+suse: initrd networking is owned by NetworkManager (35network-manager +
+#     nm-initrd-generator); the native 95nvmf only runs a credential-less `nvme connect-all --nbft`,
+#     carrying no DH-HMAC-CHAP key or TLS-PSK, so omit it explicitly at build time and let 95nvmeof connect each target;
+#   - kernel-stage TLS: tlshd (ktls-utils) and keyctl enter the initrd, connections use --tls;
+#   - initrd path is /boot/initrd-<ver> (dracut default name; renamed to initramfs-<ver> when
+#     copied to the ESP to match grub.cfg), GRUB tools match the RHEL family;
+#   - zypper sources switch to the TUNA mirror ($releasever is preserved by the distro repo files).
 #
-# 用法（在母盘系统内以 root 运行）：
+# Usage (inside the golden image, as root):
 #   sudo bash golden/opensuse-leap16/golden-image-setup-leap16.sh
 #   sudo bash golden/opensuse-leap16/golden-image-setup-leap16.sh --skip-disk --yes
 #
-# 选项：
-#   -d DIR        initramfs-nvmeof 组件目录（默认脚本同仓库的 ../../initramfs-nvmeof;
-#                 仓库组件不可用时自动释放脚本内嵌组件，单文件即可分发到母盘运行）
-#   -k VER        内核版本（默认 uname -r）
-#   --skip-disk   跳过 E 的 GPT/ESP 重建（仍刷新 ESP 内容与 grub.cfg）
-#   --no-serial   grub.cfg 不加 console=ttyS0,115200（无串口场景）
-#   --yes         跳过 E 阶段交互确认
-#   --grub-efi F  注入宿主预构建 BOOTX64.EFI（跳过母盘内 grub2-mkimage）
-#   --mirror URL  zypper 镜像（默认 https://mirrors.tuna.tsinghua.edu.cn/opensuse）
-#   --keep-sources 保留母盘原 zypper 源（不切镜像）
-#   -h, --help    显示帮助
+# Options:
+#   -d DIR        initramfs-nvmeof component directory (default: ../../initramfs-nvmeof
+#                 next to the script; falls back to the embedded copies for single-file distribution)
+#   -k VER        kernel version (default: uname -r)
+#   --skip-disk   skip the GPT/ESP rebuild in stage E (ESP content and grub.cfg are still refreshed)
+#   --no-serial   do not add console=ttyS0,115200 to grub.cfg
+#   --yes         skip the stage E confirmation
+#   --grub-efi F  inject a host-built BOOTX64.EFI (skips grub2-mkimage inside the image)
+#   --mirror URL  zypper mirror (default: https://mirrors.tuna.tsinghua.edu.cn/opensuse)
+#   --keep-sources  keep the image's zypper sources (do not switch mirrors)
+#   -h, --help    show this help
 # ==== END USAGE ====
 #
-# 幂等：重复运行安全（已处理的步骤自动跳过；E 阶段重跑会刷新 ESP 内容）。
-# 注意：E 阶段把盘转为 4K 语义后，512 逻辑块环境不再可读，仅 SAN（nvmet 4K 块）
-#       或 4Kn 环境可引导——这是母盘 SAN 形态的预期结果。
+# Idempotent: rerunning is safe (finished steps are skipped; stage E refreshes the ESP content).
+# Note: stage E converts the disk to 4K semantics, after which 512-byte logical-block environments
+#       are no longer readable; only SAN (nvmet 4K blocks) or 4Kn environments can boot, which is the intended golden-image SAN form.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# COMPONENT_DIR 在参数解析后推导：-d 必须优先于默认值生效
+# COMPONENT_DIR is derived after option parsing: -d must take precedence over the default
 KVER=$(uname -r)
-ESP_VOLID=855B91DF
-ESP_UUID=855B-91DF
+ESP_VOLID=${ESP_VOLID:-855B91DF}
 CONSOLE=console=ttyS0,115200
 GRUB_ARGS="net.ifnames=0 biosdevname=0 ip=dhcp rd.neednet=1 nvmeof_auto systemd.mask=NetworkManager.service"
 DO_DISK=1
@@ -58,12 +57,12 @@ MENU_LABEL="openSUSE Leap 16.0"
 INITRD_SRC_TEMPLATE="/boot/initrd-@KVER@"
 INITRD_ESP_NAME_TEMPLATE="initramfs-@KVER@"
 IDENTITY_DIRS=(/etc/NetworkManager/system-connections)
-NVMEOF_SHELL=bash   # 发行版基础仓库无 dash；nvmeof-connect 显式剥离 NUL，bash 语义已验证
+NVMEOF_SHELL=bash   # the base distribution repo has no dash; nvmeof-connect strips NUL explicitly, bash semantics verified
 SB_GRUB_ALIAS=grub.efi
 
 # ==== EMBEDDED initramfs-nvmeof components ====
-# 由 golden/shared/embed-components.py 从仓库 initramfs-nvmeof/ 生成(勿手改);
-# 仓库组件目录不可用时释放到临时目录使用,使本脚本可单文件分发到母盘运行。
+# Generated by golden/shared/embed-components.py from initramfs-nvmeof/ (do not edit by hand);
+# the embedded copies are extracted to a temporary directory when the repository tree is unavailable, so this script can be distributed as a single file.
 EMBED_B64_CONNECT=''
 EMBED_B64_RUNTIME=''
 EMBED_B64_HOOK=''
@@ -94,31 +93,31 @@ golden_init "$@"
 
 # ---------------------------------------------------------------- A ----------
 phase_a() {
-    log "[A] 系统与内核（自带 6.12 内核，NVMe/TCP TLS 已启用）"
+    log "[A] system and kernel (bundled 6.12 kernel, NVMe/TCP TLS enabled)"
     apply_sources
     zypper --non-interactive install nvme-cli jq grub2 dosfstools dracut NetworkManager \
         iproute2 python3 tar xz xfsprogs e2fsprogs keyutils ktls-utils lvm2
-    # 内核段 TLS 工具链（缺一即失败，不静默退回明文）
+    # Kernel-stage TLS toolchain (missing either fails closed; no unencrypted fallback)
     [ -x /usr/sbin/tlshd ] || { echo "ERROR: ktls-utils/tlshd not installed; kernel-stage TLS unavailable"; exit 1; }
     [ -x /usr/bin/keyctl ] || { echo "ERROR: keyutils/keyctl not installed; TLS-PSK injection unavailable"; exit 1; }
     CONF="/boot/config-${KVER}"
     [ -f "$CONF" ] || CONF="/usr/lib/modules/${KVER}/config"
-    [ -f "$CONF" ] || { echo "ERROR: 内核配置 $CONF 不存在"; exit 1; }
-    grep -q '^CONFIG_NVME_AUTH=m' "$CONF" || { echo "ERROR: $CONF 中 CONFIG_NVME_AUTH 不是 =m"; exit 1; }
-    grep -q '^CONFIG_NVME_TCP_TLS=y' "$CONF" || { echo "ERROR: $CONF 中 CONFIG_NVME_TCP_TLS 不是 =y"; exit 1; }
+    [ -f "$CONF" ] || { echo "ERROR: kernel config $CONF does not exist"; exit 1; }
+    grep -q '^CONFIG_NVME_AUTH=m' "$CONF" || { echo "ERROR: CONFIG_NVME_AUTH is not =m in $CONF"; exit 1; }
+    grep -q '^CONFIG_NVME_TCP_TLS=y' "$CONF" || { echo "ERROR: CONFIG_NVME_TCP_TLS is not =y in $CONF"; exit 1; }
     echo "    CONFIG_NVME_AUTH=m / CONFIG_NVME_TCP_TLS=y OK"
 }
 
 apply_sources() {
     if [ "$KEEP_SOURCES" = 1 ]; then
-        echo "    保留母盘原 zypper 源(--keep-sources)"
+        echo "    keeping the image's zypper sources (--keep-sources)"
         return
     fi
     local m=${MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/opensuse}
-    echo "    切换 zypper 源 -> $m"
+    echo "    switching zypper sources -> $m"
     local f
-    # Leap 16 的仓库由 ZYpp 服务从本地 RIS 生成；refresh 会按 cdn 地址重写
-    # repos.d。先禁用服务，使下面的镜像替换成为唯一来源。
+    # Leap 16 repos are generated by ZYpp services from the local RIS; refresh rewrites
+    # repos.d from the cdn URLs. Disable the services first so the mirror replacement below is the only source.
     for f in /etc/zypp/services.d/*.service; do
         [ -f "$f" ] || continue
         cp -n "$f" "$f.golden-bak" 2>/dev/null || true
