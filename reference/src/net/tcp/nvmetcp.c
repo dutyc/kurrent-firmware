@@ -1,10 +1,10 @@
 /*
- * Copyright (C) 2026 kurrent-firmware contributors.
+ * Copyright (C) 2026 kurrent-firmware project contributors.
  *
  * This program is free software; you can redistribute it and/or
- * modify it under the terms of the GNU General Public License as
- * published by the Free Software Foundation; either version 2 of the
- * License, or (at your option) any later version.
+ * modify it under the terms of the GNU General Public License
+ * as published by the Free Software Foundation; version 2 of the
+ * License.
  *
  * This program is distributed in the hope that it will be useful, but
  * WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -48,8 +48,8 @@ FILE_LICENCE ( GPL2_ONLY );
 #include <ipxe/nbct.h>
 #include <ipxe/tls13.h>
 
-/** Default host NQN prefix (uuid suffix appended) */
-#define NVMETCP_DEFAULT_HOST_NQN "nqn.2014-08.org.ipxe:"
+/** Default host NQN prefix (UUID or fixed suffix appended) */
+#define NVMETCP_DEFAULT_HOST_NQN "nqn.2026-07.com.kurrent:host."
 
 /* Disambiguate the various error causes */
 #define EINVAL_NO_ROOT_PATH \
@@ -328,7 +328,7 @@ static int nvmetcp_tx_connect ( struct nvmetcp_session *nvmetcp,
 	/* Construct Connect data */
 	memset ( &data, 0, sizeof ( data ) );
 	data.cntlid = cpu_to_le16 ( qid ? nvmetcp->cntlid : 0xffff );
-	if ( fetch_uuid_setting ( NULL, &uuid_setting, &uuid ) == 0 )
+	if ( fetch_uuid_setting ( NULL, &uuid_setting, &uuid ) > 0 )
 		memcpy ( data.hostid, &uuid, sizeof ( uuid ) );
 	strncpy ( data.subsysnqn, nvmetcp->subsystem_nqn,
 		  sizeof ( data.subsysnqn ) - 1 );
@@ -445,6 +445,23 @@ static int nvmetcp_tx_h2cdata ( struct nvmetcp_session *nvmetcp,
 }
 
 /**
+ * Send a deferred H2CData PDU
+ *
+ * @v nvmetcp		NVMe/TCP session
+ * @ret rc		Return status code
+ */
+static int nvmetcp_tx_pending_r2t ( struct nvmetcp_session *nvmetcp ) {
+	int rc;
+
+	if ( ! nvmetcp->r2t_pending )
+		return 0;
+	rc = nvmetcp_tx_h2cdata ( nvmetcp, &nvmetcp->pending_r2t );
+	if ( rc == 0 )
+		nvmetcp->r2t_pending = 0;
+	return rc;
+}
+
+/**
  * Process received PDU header
  *
  * @v nvmetcp		NVMe/TCP session
@@ -485,6 +502,18 @@ static int nvmetcp_rx_header ( struct nvmetcp_session *nvmetcp,
 		rx->hdr_expect = sizeof ( struct nvmetcp_rsp_pdu );
 		break;
 	case NVMETCP_PDU_C2HDATA:
+		if ( hdr->hlen != sizeof ( struct nvmetcp_data_pdu ) ) {
+			DBGC ( nvmetcp, "invalid C2HDATA PDU header length "
+			       "%d\n", hdr->hlen );
+			return -EPROTO;
+		}
+		if ( ( hdr->pdo != hdr->hlen ) ||
+		     ( le32_to_cpu ( hdr->plen ) < hdr->hlen ) ) {
+			DBGC ( nvmetcp, "invalid C2HDATA PDU offset/length "
+			       "%d/%d\n", hdr->pdo,
+			       le32_to_cpu ( hdr->plen ) );
+			return -EPROTO;
+		}
 		rx->hdr_expect = sizeof ( struct nvmetcp_data_pdu );
 		break;
 	case NVMETCP_PDU_R2T:
@@ -568,10 +597,6 @@ static int nvmetcp_rx_pdu ( struct nvmetcp_session *nvmetcp,
 	case NVMETCP_PDU_C2HDATA:
 		/* Set up data receive */
 		data_len = plen - sizeof ( struct nvmetcp_data_pdu );
-		if ( data_len > NVMETCP_MAX_CMD_DATA ) {
-			DBGC ( nvmetcp, "oversized data PDU (%zd)\n", data_len );
-			return -EPROTO;
-		}
 		if ( le32_to_cpu ( data->data_offset ) !=
 		     nvmetcp->cmd_data_offset ) {
 			DBGC ( nvmetcp, "unexpected data offset %d (have %zd)\n",
@@ -579,18 +604,35 @@ static int nvmetcp_rx_pdu ( struct nvmetcp_session *nvmetcp,
 			       nvmetcp->cmd_data_offset );
 			return -EPROTO;
 		}
-		/* Use the actual data length (the amount of returned data is
-		 * not known in advance for variable-length commands such as
-		 * authentication) */
-		nvmetcp->cmd_data_len = nvmetcp->cmd_data_offset + data_len;
+		if ( ( nvmetcp->cmd_data_offset > nvmetcp->cmd_data_len ) ||
+		     ( data_len > ( nvmetcp->cmd_data_len -
+				    nvmetcp->cmd_data_offset ) ) ) {
+			DBGC ( nvmetcp, "oversized data PDU (offset %zd "
+			       "length %zd)\n", nvmetcp->cmd_data_offset,
+			       data_len );
+			return -EPROTO;
+		}
 		rx->data_expect = data_len;
 		return 0;
 	case NVMETCP_PDU_R2T: {
 		struct nvmetcp_r2t_pdu *r2t =
 			( struct nvmetcp_r2t_pdu * ) rx->hdr;
+		int rc;
 
-		/* Write data requested: send H2CData */
-		return nvmetcp_tx_h2cdata ( nvmetcp, r2t );
+		if ( nvmetcp->r2t_pending ) {
+			DBGC ( nvmetcp, "unexpected R2T while one is pending\n" );
+			return -EPROTO;
+		}
+		/* Write data requested: send H2CData, or defer it until the
+		 * TCP transmit window is available */
+		rc = nvmetcp_tx_h2cdata ( nvmetcp, r2t );
+		if ( rc == -EAGAIN ) {
+			memcpy ( &nvmetcp->pending_r2t, r2t, sizeof ( *r2t ) );
+			nvmetcp->r2t_pending = 1;
+			DBGC ( nvmetcp, "deferred H2CData until window opens\n" );
+			return 0;
+		}
+		return rc;
 	}
 	default:
 		break;
@@ -621,9 +663,9 @@ static int nvmetcp_rx_pdu_complete ( struct nvmetcp_session *nvmetcp,
 			return rc;
 		break;
 	case NVMETCP_PDU_C2HDATA:
-		/* Data received (possibly fragmentary) */
-		if ( nvmetcp->cmd_data_offset < nvmetcp->cmd_data_len )
-			break; /* wait for more data PDUs */
+		/* Data received: only the last PDU completes the transfer */
+		if ( ! ( hdr->flags & NVMETCP_F_DATA_LAST ) )
+			break;
 		if ( ( rc = nvmetcp_rx_data ( nvmetcp ) ) != 0 )
 			return rc;
 		break;
@@ -799,10 +841,20 @@ static int nvmetcp_rx_data ( struct nvmetcp_session *nvmetcp ) {
 			process_add ( &nvmetcp->process );
 		return 0;
 	case NVMETCP_PHASE_IDENTIFY_CTRL:
+		if ( nvmetcp->cmd_data_offset != NVME_IDENTIFY_DATA_SIZE ) {
+			DBGC ( nvmetcp, "short Identify Controller data (%zd)\n",
+			       nvmetcp->cmd_data_offset );
+			return -EPROTO;
+		}
 		DBGC ( nvmetcp, "controller identified\n" );
 		/* Completion will advance the state machine */
 		return 0;
 	case NVMETCP_PHASE_IDENTIFY_NS:
+		if ( nvmetcp->cmd_data_offset != NVME_IDENTIFY_DATA_SIZE ) {
+			DBGC ( nvmetcp, "short Identify Namespace data (%zd)\n",
+			       nvmetcp->cmd_data_offset );
+			return -EPROTO;
+		}
 		/* Parse Identify Namespace data */
 		if ( ( rc = nvmetcp_identify_ns ( data,
 						   &nvmetcp->capacity ) ) != 0 ) {
@@ -817,6 +869,12 @@ static int nvmetcp_rx_data ( struct nvmetcp_session *nvmetcp ) {
 	case NVMETCP_PHASE_READY:
 		/* Block read data complete */
 		if ( nvmetcp->block_data && ! nvmetcp->block_writing ) {
+			if ( nvmetcp->cmd_data_offset != nvmetcp->block_len ) {
+				DBGC ( nvmetcp, "short read data (%zd, expected %zd)\n",
+				       nvmetcp->cmd_data_offset,
+				       nvmetcp->block_len );
+				return -EPROTO;
+			}
 			memcpy ( nvmetcp->block_buffer, nvmetcp->cmd_buf,
 				 nvmetcp->block_len );
 			nvmetcp->block_data = NULL;
@@ -1014,7 +1072,8 @@ static int nvmetcp_socket_deliver ( struct nvmetcp_session *nvmetcp,
 		/* Receive PDU data */
 		len = rx->data_expect - rx->data_len;
 		len = ( len < avail ) ? len : avail;
-		memcpy ( &nvmetcp->cmd_buf[rx->data_len], iobuf->data, len );
+		memcpy ( &nvmetcp->cmd_buf[nvmetcp->cmd_data_offset],
+			 iobuf->data, len );
 		rx->data_len += len;
 		nvmetcp->cmd_data_offset += len;
 		iob_pull ( iobuf, len );
@@ -1143,6 +1202,21 @@ static void nvmetcp_step ( struct nvmetcp_session *nvmetcp ) {
  * @v nvmetcp		NVMe/TCP session
  */
 static void nvmetcp_tx_resume ( struct nvmetcp_session *nvmetcp ) {
+	int rc;
+
+	/* Retry any deferred H2CData once the transmit window is available */
+	if ( nvmetcp->r2t_pending ) {
+		rc = nvmetcp_tx_pending_r2t ( nvmetcp );
+		if ( rc == -EAGAIN )
+			return;
+		if ( rc != 0 ) {
+			nvmetcp->r2t_pending = 0;
+			DBGC ( nvmetcp, "could not send deferred H2CData: %s\n",
+			       strerror ( rc ) );
+			nvmetcp_close ( nvmetcp, rc );
+			return;
+		}
+	}
 
 	/* Do not resume while a command is in flight: the TCP window may
 	 * change (e.g. when the last fragment of a large PDU is
@@ -1154,6 +1228,11 @@ static void nvmetcp_tx_resume ( struct nvmetcp_session *nvmetcp ) {
 
 	DBGC ( nvmetcp, "resume\n" );
 	process_add ( &nvmetcp->process );
+}
+
+/* Test-only forwarder onto the transmit resume path */
+void nvmetcp_test_tx_resume ( struct nvmetcp_session *nvmetcp ) {
+	nvmetcp_tx_resume ( nvmetcp );
 }
 
 /**
@@ -1225,6 +1304,27 @@ static struct interface_descriptor nvmetcp_data_desc =
 	INTF_DESC ( struct nvmetcp_session, data, nvmetcp_data_operations );
 
 /**
+ * Build a URI safe for device-path publication
+ *
+ * @v nvmetcp		NVMe/TCP session
+ * @v uri		Sanitized URI
+ *
+ * Query parameters carry the DH-HMAC-CHAP secret and TLS PSK, so they
+ * must never appear in the EFI device path exposed to firmware/OS
+ * consumers or in debug output.
+ */
+static void nvmetcp_device_uri ( const struct nvmetcp_session *nvmetcp,
+				 struct uri *uri ) {
+
+	*uri = *nvmetcp->uri;
+	uri->user = NULL;
+	uri->password = NULL;
+	uri->equery = NULL;
+	uri->efragment = NULL;
+	uri->params = NULL;
+}
+
+/**
  * Get NVMe/TCP EFI device path
  *
  * @v nvmetcp		NVMe/TCP session
@@ -1232,8 +1332,19 @@ static struct interface_descriptor nvmetcp_data_desc =
  */
 static EFI_DEVICE_PATH_PROTOCOL *
 nvmetcp_describe ( struct nvmetcp_session *nvmetcp ) {
+	struct uri uri;
 
-	return efi_uri_path ( nvmetcp->uri );
+	nvmetcp_device_uri ( nvmetcp, &uri );
+	return efi_uri_path ( &uri );
+}
+
+/* Test-only formatter for the sanitized device-path URI */
+size_t nvmetcp_test_device_uri ( const struct nvmetcp_session *nvmetcp,
+				 char *buf, size_t len ) {
+	struct uri uri;
+
+	nvmetcp_device_uri ( nvmetcp, &uri );
+	return format_uri ( &uri, buf, len );
 }
 
 /**
@@ -1403,8 +1514,7 @@ static int nvmetcp_parse_root_path ( struct nvmetcp_session *nvmetcp,
 
 	/* Target address */
 	if ( ! uri->host ) {
-		DBGC ( nvmetcp, "no target address supplied in %s\n",
-		       uri->opaque ? uri->opaque : "" );
+		DBGC ( nvmetcp, "no target address supplied\n" );
 		return -EINVAL_NO_TARGET;
 	}
 	if ( ( rc = nvmetcp_parse_host ( nvmetcp, uri->host,
@@ -1414,16 +1524,15 @@ static int nvmetcp_parse_root_path ( struct nvmetcp_session *nvmetcp,
 	/* Target port */
 	nvmetcp->target_port = uri_port ( uri, NVMETCP_DEFAULT_PORT );
 
-	/* Subsystem NQN (from URI path, e.g. "/nqn.2014-08.org...") */
+	/* Subsystem NQN (from URI path, e.g. "/nqn.2026-07.com.kurrent:disk0") */
 	if ( ! uri->path || ( uri->path[0] != '/' ) ) {
-		DBGC ( nvmetcp, "no subsystem NQN supplied in %s\n",
-		       uri->opaque ? uri->opaque : "" );
+		DBGC ( nvmetcp, "no subsystem NQN supplied\n" );
 		return -EINVAL_NO_SUBSYSTEM_NQN;
 	}
 	nqn = &uri->path[1];
 	nqn_len = strlen ( nqn );
 	if ( ( nqn_len == 0 ) || ( nqn_len >= NVMF_NQN_FIELD_LEN ) ) {
-		DBGC ( nvmetcp, "invalid subsystem NQN in %s\n", uri->opaque );
+		DBGC ( nvmetcp, "invalid subsystem NQN\n" );
 		return -EINVAL_NO_SUBSYSTEM_NQN;
 	}
 	nvmetcp->subsystem_nqn = strdup ( nqn );
@@ -1444,7 +1553,7 @@ int nvmetcp_test_parse_root_path ( struct nvmetcp_session *nvmetcp,
 	return nvmetcp_parse_root_path ( nvmetcp, uri );
 }
 
-/** NVMe host NQN setting (overrides the UUID-derived default) */
+/** NVMe host NQN setting (overrides the generated default) */
 static struct setting hostnqn_setting __setting ( SETTING_HOST_EXTRA,
 						  hostnqn ) = {
 	.name = "hostnqn",
@@ -1458,9 +1567,9 @@ static struct setting hostnqn_setting __setting ( SETTING_HOST_EXTRA,
  * @v nvmetcp		NVMe/TCP session
  * @ret rc		Return status code
  *
- * Prefer the explicitly configured host NQN (e.g. injected by the
- * boot server per MAC address), falling back to the UUID-derived
- * default so plain nvme:// URIs stay self-contained.
+ * Prefer explicit host NQN (e.g. injected by the boot server per
+ * MAC address); otherwise use a project-domain UUID-derived host
+ * NQN, or the fixed "default" suffix without a usable UUID.
  */
 static int nvmetcp_set_host_nqn ( struct nvmetcp_session *nvmetcp ) {
 	union uuid uuid;
@@ -1470,19 +1579,24 @@ static int nvmetcp_set_host_nqn ( struct nvmetcp_session *nvmetcp ) {
 	nqn = NULL;
 	fetch_string_setting_copy ( NULL, &hostnqn_setting, &nqn );
 	if ( nqn ) {
+		if ( strlen ( nqn ) >= NVMF_NQN_FIELD_LEN ) {
+			DBGC ( nvmetcp, "host NQN too long\n" );
+			free ( nqn );
+			return -EINVAL;
+		}
 		nvmetcp->host_nqn = nqn;
 		return 0;
 	}
 
 	len = ( sizeof ( NVMETCP_DEFAULT_HOST_NQN ) - 1 +
-		sizeof ( uuid ) * 2 );
+		sizeof ( "00000000-0000-0000-0000-000000000000" ) );
 	nqn = zalloc ( len );
 	if ( ! nqn )
 		return -ENOMEM;
 
-	if ( fetch_uuid_setting ( NULL, &uuid_setting, &uuid ) != 0 ) {
-		/* No system UUID: use a fixed suffix */
-		snprintf ( nqn, len, "%sipxe", NVMETCP_DEFAULT_HOST_NQN );
+	if ( fetch_uuid_setting ( NULL, &uuid_setting, &uuid ) < 0 ) {
+		/* No usable UUID: use a fixed suffix */
+		snprintf ( nqn, len, "%sdefault", NVMETCP_DEFAULT_HOST_NQN );
 	} else {
 		snprintf ( nqn, len, "%s%s", NVMETCP_DEFAULT_HOST_NQN,
 			   uuid_ntoa ( &uuid ) );
@@ -1750,3 +1864,14 @@ struct uri_opener nvmetcp_uri_opener __uri_opener = {
 	.scheme = "nvme",
 	.open = nvmetcp_open,
 };
+
+/* Test-only forwarder for host NQN construction */
+int nvmetcp_test_set_host_nqn ( struct nvmetcp_session *nvmetcp ) {
+	return nvmetcp_set_host_nqn ( nvmetcp );
+}
+
+/* Test-only forwarder for Connect transmission */
+int nvmetcp_test_tx_connect ( struct nvmetcp_session *nvmetcp,
+			      struct interface *socket, unsigned int qid ) {
+	return nvmetcp_tx_connect ( nvmetcp, socket, qid );
+}

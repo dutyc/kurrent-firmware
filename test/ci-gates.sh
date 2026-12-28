@@ -305,7 +305,14 @@ gate_replay() {
         git -C "$src" apply "$patch"
     done
     echo "replay: $(ls "$ROOT"/patches/*.patch | wc -l) patches applied"
-    local n=0
+    local n=0 rel
+    while IFS= read -r rel; do
+        [ -f "$ROOT/reference/$rel" ] || {
+            echo "ERROR: reference/$rel missing for a patch target" >&2
+            exit 1
+        }
+    done < <(grep -h '^+++ b/' "$ROOT"/patches/*.patch |
+             sed 's|^+++ b/||' | LC_ALL=C sort -u)
     while IFS= read -r -d '' ref; do
         rel=${ref#reference/}
         cmp -s "$ref" "$src/$rel" || {

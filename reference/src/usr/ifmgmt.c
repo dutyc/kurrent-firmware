@@ -308,6 +308,7 @@ int ifconf_any ( struct net_device *netdev, unsigned long timeout ) {
 	if ( ( rc = netdev_configure_all ( netdev ) ) != 0 ) {
 		printf ( "Could not configure %s: %s\n",
 			 netdev->name, strerror ( rc ) );
+		netdev_configure_cancel ( netdev );
 		return rc;
 	}
 
@@ -315,8 +316,7 @@ int ifconf_any ( struct net_device *netdev, unsigned long timeout ) {
 	printf ( "Configuring %s (%s)", netdev->name,
 		 netdev->ll_protocol->ntoa ( netdev->ll_addr ) );
 	rc = ifpoller_wait ( netdev, NULL, timeout, ifconf_any_progress );
-	if ( rc == 0 )
-		netdev_configure_cancel ( netdev );
+	netdev_configure_cancel ( netdev );
 
 	return rc;
 }

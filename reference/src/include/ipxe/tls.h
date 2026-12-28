@@ -647,6 +647,7 @@ extern void tls13_binder ( struct digest_algorithm *digest,
 extern void tls13_finished ( struct digest_algorithm *digest,
 			     const void *secret, const void *transcript,
 			     size_t transcript_len, void *out );
+extern size_t tls13_client_hello_len ( size_t identity_len );
 extern size_t tls13_client_hello ( void *buf, size_t max_len,
 				   const void *random, const void *public_key,
 				   const void *psk, size_t psk_len,

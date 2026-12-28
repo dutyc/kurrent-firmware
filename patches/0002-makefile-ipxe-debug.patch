@@ -1,6 +1,6 @@
 # kurrent-firmware 0002: debug build fix
 #
-# Copyright (C) 2026 LECREATE <lecreate@foxmail.com>
+# Copyright (C) 2026 kurrent-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # Modifications to iPXE src/Makefile inherit the upstream licence
