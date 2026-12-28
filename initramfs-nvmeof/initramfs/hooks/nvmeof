@@ -1,7 +1,7 @@
 #!/bin/sh
 # initramfs-tools hook for the NBFT (NVMe Boot Firmware Table) consumer.
 # Seed implementation; mirrors open-iscsi's hooks/iscsi packaging so it
-# can be adopted by nvme-cli packaging (see initramfs-nvmeof/README).
+# can be adopted by nvme-cli packaging (see initramfs-nvmeof/README.md).
 
 PREREQ="udev"
 
@@ -52,24 +52,30 @@ fi
 
 # nvme-cli provides `nbft show` (parse) and `connect-all --nbft` (connect)
 NVME_BIN="$(command -v nvme 2>/dev/null || echo /usr/sbin/nvme)"
-if [ -x "$NVME_BIN" ] ; then
-	copy_exec "$NVME_BIN" "${NVME_BIN%/*}/"
+if [ ! -x "$NVME_BIN" ] ; then
+	echo "nvmeof hook: nvme binary not found" >&2
+	exit 1
 fi
+copy_exec "$NVME_BIN" "${NVME_BIN%/*}/"
 
 # jq is required to parse `nvme nbft show -o json`
 JQ_BIN="$(command -v jq 2>/dev/null || echo /usr/bin/jq)"
-if [ -x "$JQ_BIN" ] ; then
-	copy_exec "$JQ_BIN" "${JQ_BIN%/*}/"
+if [ ! -x "$JQ_BIN" ] ; then
+	echo "nvmeof hook: jq not found" >&2
+	exit 1
 fi
+copy_exec "$JQ_BIN" "${JQ_BIN%/*}/"
 
 # iproute2 `ip` is required for family-specific static NBFT configuration and
 # IPv6 readiness checks; initramfs-tools does not guarantee a full ip binary.
 IP_BIN="$(command -v ip 2>/dev/null || echo /usr/sbin/ip)"
-if [ -x "$IP_BIN" ] ; then
-	copy_exec "$IP_BIN" "${IP_BIN%/*}/"
+if [ ! -x "$IP_BIN" ] ; then
+	echo "nvmeof hook: ip binary not found" >&2
+	exit 1
 fi
+copy_exec "$IP_BIN" "${IP_BIN%/*}/"
 
-for x in ipv6 nvme_fabrics nvme_tcp; do
+for x in ipv6 nvme_fabrics nvme_tcp nvme-auth; do
 	manual_add_modules ${x}
 done
 
@@ -95,21 +101,21 @@ done
 # a generic-netlink upcall to tlshd (ktls-utils), so it must be present and
 # running in the initramfs.
 TLSHD_BIN="$(command -v tlshd 2>/dev/null || echo /usr/sbin/tlshd)"
-if [ -x "$TLSHD_BIN" ] ; then
-	copy_exec "$TLSHD_BIN" "${TLSHD_BIN%/*}/"
-	# tlshd exits immediately when its config file is absent, which leaves
-	# the kernel handshake upcall with no netlink listener (nvme connect
-	# then fails with "failed to start TLS: -3").  The packaged default is
-	# all-defaults, so ship the host file if present and otherwise create an
-	# empty one -- the file must merely exist.
-	mkdir -p "${DESTDIR}/etc/tlshd"
-	if [ -r /etc/tlshd/config ] ; then
-		cp -a /etc/tlshd/config "${DESTDIR}/etc/tlshd/config"
-	else
-		: > "${DESTDIR}/etc/tlshd/config"
-	fi
+if [ ! -x "$TLSHD_BIN" ] ; then
+	echo "nvmeof hook: tlshd not found" >&2
+	exit 1
+fi
+copy_exec "$TLSHD_BIN" "${TLSHD_BIN%/*}/"
+# tlshd exits immediately when its config file is absent, which leaves
+# the kernel handshake upcall with no netlink listener (nvme connect
+# then fails with "failed to start TLS: -3").  The packaged default is
+# all-defaults, so ship the host file if present and otherwise create an
+# empty one -- the file must merely exist.
+mkdir -p "${DESTDIR}/etc/tlshd" || exit 1
+if [ -r /etc/tlshd/config ] ; then
+	cp -a /etc/tlshd/config "${DESTDIR}/etc/tlshd/config" || exit 1
 else
-	echo "nvmeof hook: tlshd not found, TLS sessions will fail" >&2
+	: > "${DESTDIR}/etc/tlshd/config" || exit 1
 fi
 
 # tlshd reverse-resolves the target address with getnameinfo(NI_NAMEREQD)
@@ -119,9 +125,11 @@ fi
 # nsswitch.conf; nvmeof-connect pins each TLS target in /etc/hosts.
 for lib in libnss_files.so.2 libnss_dns.so.2; do
 	libpath="$(ldconfig -p 2>/dev/null | awk -v l="$lib" '$1 == l { print $NF; exit }')"
-	if [ -n "$libpath" ] ; then
-		copy_exec "$libpath" "${libpath%/*}/"
+	if [ -z "$libpath" ] ; then
+		echo "nvmeof hook: $lib not found" >&2
+		exit 1
 	fi
+	copy_exec "$libpath" "${libpath%/*}/"
 done
 if [ ! -e "${DESTDIR}/etc/nsswitch.conf" ] ; then
 	mkdir -p "${DESTDIR}/etc"
@@ -130,11 +138,11 @@ fi
 
 # keyctl injects the NBCT-carried PSK into the .nvme keyring before connect.
 KEYCTL_BIN="$(command -v keyctl 2>/dev/null || echo /usr/bin/keyctl)"
-if [ -x "$KEYCTL_BIN" ] ; then
-	copy_exec "$KEYCTL_BIN" "${KEYCTL_BIN%/*}/"
-else
-	echo "nvmeof hook: keyctl not found, TLS PSK injection will fail" >&2
+if [ ! -x "$KEYCTL_BIN" ] ; then
+	echo "nvmeof hook: keyctl not found" >&2
+	exit 1
 fi
+copy_exec "$KEYCTL_BIN" "${KEYCTL_BIN%/*}/"
 
 # IPv6 DHCP in the initramfs: initramfs-tools configure_networking only
 # supports IPv4 (klibc ipconfig), so the local-top hook drives dhcpcd itself.

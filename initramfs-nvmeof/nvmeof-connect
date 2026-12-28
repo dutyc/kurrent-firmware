@@ -39,6 +39,7 @@ log() {
 }
 
 warn() {
+    [ "${QUIET:-0}" -eq 1 ] && return 0
     echo "nvmeof-connect: WARNING: $*" >&2
 }
 
@@ -74,7 +75,7 @@ detect_nbft() {
 #     +404  256   hostnqn
 #     +660  320   secret (empty if unauthenticated)
 #     +980  16    tls_trsvcid (kernel-segment TLS port; empty = no TLS)
-#     +996  128   tls_psk (TLS pre-shared key, hex; empty = no key)
+#     +996  132   tls_psk (TLS pre-shared key, hex; empty = no key)
 
 NBCT_ENTRY_LEN=1152
 NBCT_BODY_OFF=40        # first entry (ACPI header 36 + nbct_header 4)
@@ -92,7 +93,7 @@ NBCT_SECRET_LEN=320
 NBCT_TLS_TRSVCID_OFF=980
 NBCT_TLS_TRSVCID_LEN=16
 NBCT_TLS_PSK_OFF=996
-NBCT_TLS_PSK_LEN=128
+NBCT_TLS_PSK_LEN=132
 
 # Detect the NBCT credentials table exported by the kernel.
 detect_nbct() {
@@ -105,13 +106,71 @@ detect_nbct() {
     [ "$found" -eq 1 ]
 }
 
+# Read one byte of $1 at offset $2 as a decimal value.  Fails when the
+# offset is past EOF so short/truncated tables are rejected instead of being
+# mistaken for zero padding.  dd prints "N+0 records in" for all supported
+# implementations (klibc, busybox, GNU) under the C locale.
+nbct_read_byte() {
+    local file="$1" off="$2" stats val
+    stats=$(LC_ALL=C dd if="$file" bs=1 skip="$off" count=1 of=/dev/null 2>&1) || return 1
+    case "$stats" in
+    *'1+0 records in'*) ;;
+    *) return 1 ;;
+    esac
+    val=$( { dd if="$file" bs=1 skip="$off" count=1 2>/dev/null; printf x; } | tr -d '\000' )
+    val=${val%x}
+    if [ -z "$val" ]; then
+        printf '0\n'
+        return 0
+    fi
+    LC_ALL=C printf '%d\n' "'$val"
+}
+
 # Extract one NUL-terminated field from NBCT entry $2 of table $1.
-# Fields are fixed-width, NUL-padded ASCII; strip the padding explicitly
-# so the result is identical under dash, busybox ash and bash (bash drops
-# NULs with a warning and would otherwise concatenate across padding).
+# Fields are fixed-width, NUL-padded ASCII strings.  Non-printable or
+# non-ASCII bytes anywhere in the field are rejected; otherwise the value is
+# cut at the first NUL so data after the terminator can never be concatenated
+# onto the string under any shell.
 nbct_field() {
-    dd if="$1" bs=1 skip=$(( NBCT_BODY_OFF + $2 * NBCT_ENTRY_LEN + $3 )) \
-       count="$4" 2>/dev/null | tr -d '\000'
+    local file="$1" entry="$2" off="$3" len="$4" bad raw
+    bad=$( { dd if="$file" bs=1 \
+        skip=$(( NBCT_BODY_OFF + entry * NBCT_ENTRY_LEN + off )) \
+        count="$len" 2>/dev/null | tr -d '\000' | tr -d ' -~'; printf x; } )
+    bad=${bad%x}
+    if [ -n "$bad" ]; then
+        warn "NBCT entry $entry has a non-printable field at offset $off"
+        return 1
+    fi
+    raw=$( dd if="$file" bs=1 \
+        skip=$(( NBCT_BODY_OFF + entry * NBCT_ENTRY_LEN + off )) \
+        count="$len" 2>/dev/null | tr '\000' '\n' )
+    if [ "${#raw}" -ge "$len" ]; then
+        warn "NBCT entry $entry has an unterminated field at offset $off"
+        return 1
+    fi
+    raw=${raw%%'
+'*}
+    printf '%s\n' "$raw"
+}
+
+# Read all fields of NBCT entry $2 of table $1 into NBCT_* variables.
+nbct_read_entry() {
+    local file="$1" entry="$2"
+    NBCT_TRADDR=
+    NBCT_TRSVCID=
+    NBCT_NQN=
+    NBCT_HOSTNQN=
+    NBCT_SECRET=
+    NBCT_TLS_TRSVCID=
+    NBCT_TLS_PSK=
+    NBCT_TRADDR="$(nbct_field "$file" "$entry" "$NBCT_TRADDR_OFF" "$NBCT_TRADDR_LEN")" || return 1
+    NBCT_TRSVCID="$(nbct_field "$file" "$entry" "$NBCT_TRSVCID_OFF" "$NBCT_TRSVCID_LEN")" || return 1
+    NBCT_NQN="$(nbct_field "$file" "$entry" "$NBCT_NQN_OFF" "$NBCT_NQN_LEN")" || return 1
+    NBCT_HOSTNQN="$(nbct_field "$file" "$entry" "$NBCT_HOSTNQN_OFF" "$NBCT_HOSTNQN_LEN")" || return 1
+    NBCT_SECRET="$(nbct_field "$file" "$entry" "$NBCT_SECRET_OFF" "$NBCT_SECRET_LEN")" || return 1
+    NBCT_TLS_TRSVCID="$(nbct_field "$file" "$entry" "$NBCT_TLS_TRSVCID_OFF" "$NBCT_TLS_TRSVCID_LEN")" || return 1
+    NBCT_TLS_PSK="$(nbct_field "$file" "$entry" "$NBCT_TLS_PSK_OFF" "$NBCT_TLS_PSK_LEN")" || return 1
+    return 0
 }
 
 # Strip URI-style brackets from an IPv6 literal; leave IPv4 unchanged.
@@ -225,6 +284,7 @@ valid_ip_literal() {
     local a="$1"
     case "$a" in
     ''|*[!0-9A-Fa-f:.]*) return 1 ;;
+    0.0.0.0|::) return 1 ;;
     esac
     case "$a" in
     *:*) valid_ipv6 "$a" ;;
@@ -232,17 +292,60 @@ valid_ip_literal() {
     esac
 }
 
-# Number of entries in an NBCT table, from nbct_header.count.
+valid_nqn() {
+    case "$1" in
+    nqn.?*) ;;
+    *) return 1 ;;
+    esac
+    [ "${#1}" -le 223 ] || return 1
+    case "$1" in
+    *[!A-Za-z0-9._:-]*) return 1 ;;
+    esac
+    return 0
+}
+
+valid_dhchap_secret() {
+    [ -n "$1" ] || return 1
+    case "$1" in
+    *[![:print:]]*) return 1 ;;
+    esac
+    return 0
+}
+
+# Number of entries in a validated NBCT table.  Rejects a bad signature,
+# inconsistent ACPI length or a file shorter than its declared length; a
+# structurally valid table with count 0 is returned as 0.
 nbct_count() {
-    local count
-    # Klibc-only initramfs images ship no wc/od/stat.  Append a sentinel so a
-    # trailing newline (count 10) survives command substitution; strip NUL
-    # explicitly so bash 4.4+ does not warn before returning empty for zero.
-    count=$( { dd if="$1" bs=1 skip=$NBCT_HDR_OFF count=1 2>/dev/null
-               printf x; } | tr -d '\000' 2>/dev/null )
-    count=${count%x}
-    [ -n "$count" ] || { printf '%s\n' 0; return 0; }
-    printf '%d\n' "'$count" 2>/dev/null || printf '%s\n' 0
+    local file="$1" sig len=0 mult=1 b i count
+    sig=$( { dd if="$file" bs=1 count=4 2>/dev/null; printf x; } | tr -d '\000' )
+    sig=${sig%x}
+    if [ "$sig" != "NBCT" ]; then
+        warn "NBCT table ${file##*/} has an invalid signature"
+        return 1
+    fi
+    i=0
+    while [ "$i" -lt 4 ]; do
+        b="$(nbct_read_byte "$file" $(( 4 + i )))" || {
+            warn "NBCT table ${file##*/} is truncated (missing ACPI length)"
+            return 1
+        }
+        len=$(( len + b * mult ))
+        mult=$(( mult * 256 ))
+        i=$((i + 1))
+    done
+    count="$(nbct_read_byte "$file" "$NBCT_HDR_OFF")" || {
+        warn "NBCT table ${file##*/} is truncated (missing entry count)"
+        return 1
+    }
+    if [ "$len" -ne $(( NBCT_BODY_OFF + count * NBCT_ENTRY_LEN )) ]; then
+        warn "NBCT table ${file##*/} has inconsistent ACPI length $len for $count entries"
+        return 1
+    fi
+    nbct_read_byte "$file" $(( len - 1 )) >/dev/null || {
+        warn "NBCT table ${file##*/} is truncated (declared length $len)"
+        return 1
+    }
+    printf '%d\n' "$count"
 }
 
 # --- TLS-PSK injection (kernel global .nvme keyring) ------------------------
@@ -273,7 +376,10 @@ pin_hosts_entry() {
         return 1
     fi
     if ! grep -Fxq -- "$addr nvmeof-target" "$HOSTS_FILE" 2>/dev/null; then
-        printf "%s %s\n" "$addr" "nvmeof-target" >> "$HOSTS_FILE"
+        printf "%s %s\n" "$addr" "nvmeof-target" >> "$HOSTS_FILE" || {
+            warn "failed to write target address to hosts file"
+            return 1
+        }
     fi
 }
 
@@ -319,10 +425,68 @@ inject_tls_psk() {
         warn "kernel .nvme keyring not found in /proc/keys"
         return 1
     }
-    "$KEYCTL" link "$kr" @s >/dev/null 2>&1 || \
+    if ! "$KEYCTL" link "$kr" @s >/dev/null 2>&1; then
         warn "failed to link kernel .nvme keyring into the session"
-    hex_to_raw "$hex" | "$KEYCTL" padd psk \
-        "NVMe0R01 ${hostnqn} ${subnqn}" "$kr" >/dev/null 2>&1
+        return 1
+    fi
+    if ! hex_to_raw "$hex" | "$KEYCTL" padd psk \
+        "NVMe0R01 ${hostnqn} ${subnqn}" "$kr" >/dev/null 2>&1; then
+        warn "failed to add TLS PSK to the kernel .nvme keyring"
+        return 1
+    fi
+}
+
+# Escape a validated printable string for embedding in JSON.  Only quote and
+# backslash can occur after validation; escaping uses shell builtins so the
+# secret never reaches an external command argument.
+json_escape_string() {
+    local s="$1" out='' c bs='\' q='"'
+    while [ -n "$s" ]; do
+        c=${s%"${s#?}"}
+        s=${s#?}
+        case "$c" in
+        '\') out="${out}${bs}${bs}" ;;
+        '"') out="${out}${bs}${q}" ;;
+        *) out="${out}${c}" ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+# Create the secret-bearing nvme-cli config exclusively (noclobber, 0600).
+# Keeping the DH-HMAC-CHAP key out of nvme's argv avoids /proc/*/cmdline
+# exposure; callers fail closed when no temporary file can be created.
+try_write_secret_config() {
+    local dir="$1" json="$2" path
+    [ -d "$dir" ] || return 1
+    path="$dir/nvmeof-connect.$$.json"
+    ( umask 077; set -C; printf '%s\n' "$json" > "$path" ) 2>/dev/null || return 1
+    SECRET_CONFIG_FILE="$path"
+}
+
+write_secret_config() { # hostnqn hostid nqn traddr trsvcid secret
+    local hostnqn="$1" hostid="$2" nqn="$3" traddr="$4" trsvcid="$5"
+    local secret="$6" hqn hid nq ad pr sc json
+    SECRET_CONFIG_FILE=''
+    hqn="$(json_escape_string "$hostnqn")"
+    nq="$(json_escape_string "$nqn")"
+    ad="$(json_escape_string "$traddr")"
+    pr="$(json_escape_string "$trsvcid")"
+    sc="$(json_escape_string "$secret")"
+    if [ -n "$hostid" ]; then
+        hid="$(json_escape_string "$hostid")"
+        json="{\"hosts\":[{\"hostnqn\":\"$hqn\",\"hostid\":\"$hid\",\"dhchap_key\":\"$sc\",\"subsystems\":[{\"nqn\":\"$nq\",\"ports\":[{\"transport\":\"tcp\",\"traddr\":\"$ad\",\"trsvcid\":\"$pr\"}]}]}]}"
+    else
+        json="{\"hosts\":[{\"hostnqn\":\"$hqn\",\"dhchap_key\":\"$sc\",\"subsystems\":[{\"nqn\":\"$nq\",\"ports\":[{\"transport\":\"tcp\",\"traddr\":\"$ad\",\"trsvcid\":\"$pr\"}]}]}]}"
+    fi
+    if [ -n "${TMPDIR:-}" ]; then
+        try_write_secret_config "$TMPDIR" "$json" && return 0
+    else
+        try_write_secret_config /run "$json" && return 0
+        try_write_secret_config /tmp "$json" && return 0
+    fi
+    warn "failed to create temporary nvme config for DH-HMAC-CHAP secret"
+    return 1
 }
 
 # Connect the sessions recorded in the NBCT table, attaching the
@@ -330,119 +494,161 @@ inject_tls_psk() {
 # transport address or subsystem NQN; continues on per-entry failure so
 # one bad record cannot block the rest.
 nbct_connect() {
-    local tbl f i count traddr trsvcid nqn hostnqn secret rc=0
-    local tls_trsvcid tls_psk tls
+    local f traddr trsvcid nqn hostnqn secret rc=0
+    local tls_trsvcid tls_psk tls any=0 cmd_rc
+    local NBCT_TRADDR NBCT_TRSVCID NBCT_NQN NBCT_HOSTNQN NBCT_SECRET
+    local NBCT_TLS_TRSVCID NBCT_TLS_PSK
+    local i count
 
-    tbl=
     for f in "${NVMEOF_SYSFS_PATH}"/NBCT*; do
         [ -e "$f" ] || continue
-        tbl="$f"
-        break
-    done
-    [ -n "$tbl" ] || return 1
+        any=1
+        if ! count="$(nbct_count "$f")"; then
+            rc=1
+            continue
+        fi
+        [ "$count" -gt 0 ] 2>/dev/null || continue
 
-    count="$(nbct_count "$tbl")"
-    [ "$count" -gt 0 ] 2>/dev/null || return 0
-
-    i=0
-    while [ "$i" -lt "$count" ]; do
-        traddr="$(nbct_field "$tbl" "$i" $NBCT_TRADDR_OFF $NBCT_TRADDR_LEN)"
-        trsvcid="$(nbct_field "$tbl" "$i" $NBCT_TRSVCID_OFF $NBCT_TRSVCID_LEN)"
-        nqn="$(nbct_field "$tbl" "$i" $NBCT_NQN_OFF $NBCT_NQN_LEN)"
-        hostnqn="$(nbct_field "$tbl" "$i" $NBCT_HOSTNQN_OFF $NBCT_HOSTNQN_LEN)"
-        secret="$(nbct_field "$tbl" "$i" $NBCT_SECRET_OFF $NBCT_SECRET_LEN)"
-        tls_trsvcid="$(nbct_field "$tbl" "$i" $NBCT_TLS_TRSVCID_OFF $NBCT_TLS_TRSVCID_LEN)"
-        tls_psk="$(nbct_field "$tbl" "$i" $NBCT_TLS_PSK_OFF $NBCT_TLS_PSK_LEN)"
-        traddr="$(normalize_addr "$traddr")"
-
-        if [ -z "$traddr" ] || [ -z "$nqn" ]; then
-            warn "NBCT entry $i incomplete (traddr='${traddr}' nqn='${nqn}')"
-            rc=1
-            i=$((i + 1))
-            continue
-        fi
-        if ! valid_ip_literal "$traddr"; then
-            warn "NBCT entry $i has invalid traddr (expected IPv4/IPv6 literal)"
-            rc=1
-            i=$((i + 1))
-            continue
-        fi
-        [ -n "$trsvcid" ] || trsvcid=4420
-        if ! valid_port "$trsvcid"; then
-            warn "NBCT entry $i has invalid trsvcid"
-            rc=1
-            i=$((i + 1))
-            continue
-        fi
-        if [ -n "$tls_trsvcid" ] && ! valid_port "$tls_trsvcid"; then
-            warn "NBCT entry $i has invalid tls_trsvcid"
-            rc=1
-            i=$((i + 1))
-            continue
-        fi
-        if [ -n "$tls_psk" ] && ! valid_hex "$tls_psk"; then
-            warn "NBCT entry $i has invalid tls_psk (expected even-length hex)"
-            rc=1
-            i=$((i + 1))
-            continue
-        fi
-
-        # Kernel-segment TLS: a non-empty tls_trsvcid marks the session for
-        # TLS and switches the connection to that port; a non-empty tls_psk
-        # seeds the kernel keyring first.  The PSK authenticates the session
-        # itself, so DH-HMAC-CHAP is not requested alongside it.
-        tls=0
-        if [ -n "$tls_trsvcid" ]; then
-            # tlshd reverse-resolves the target address with
-            # getnameinfo(NI_NAMEREQD) before starting the handshake.  An
-            # initramfs has no NSS data or PTR records, so the lookup would
-            # fail and tlshd would abort the upcall (the kernel then reports
-            # a handshake timeout).  Pin the bare address locally instead.
-            if ! pin_hosts_entry "$traddr"; then
-                warn "NBCT entry $i could not pin its target address"
+        i=0
+        while [ "$i" -lt "$count" ]; do
+            if ! nbct_read_entry "$f" "$i"; then
+                warn "NBCT entry $i malformed; skipping"
                 rc=1
                 i=$((i + 1))
                 continue
             fi
-            if [ -z "$hostnqn" ]; then
-                warn "NBCT entry $i requests TLS but carries no hostnqn"
+            traddr=$NBCT_TRADDR
+            trsvcid=$NBCT_TRSVCID
+            nqn=$NBCT_NQN
+            hostnqn=$NBCT_HOSTNQN
+            secret=$NBCT_SECRET
+            tls_trsvcid=$NBCT_TLS_TRSVCID
+            tls_psk=$NBCT_TLS_PSK
+            traddr="$(normalize_addr "$traddr")"
+
+            if [ -z "$traddr" ] || [ -z "$nqn" ]; then
+                warn "NBCT entry $i incomplete (traddr='${traddr}' nqn='${nqn}')"
                 rc=1
                 i=$((i + 1))
                 continue
             fi
-            if [ -n "$tls_psk" ]; then
-                if inject_tls_psk "$hostnqn" "$nqn" "$tls_psk"; then
-                    log "injected TLS PSK for ${nqn}"
-                else
-                    warn "TLS PSK injection failed for ${nqn}"
+            if ! valid_ip_literal "$traddr"; then
+                warn "NBCT entry $i has invalid traddr (expected IPv4/IPv6 literal)"
+                rc=1
+                i=$((i + 1))
+                continue
+            fi
+            if ! valid_nqn "$nqn"; then
+                warn "NBCT entry $i has invalid nqn"
+                rc=1
+                i=$((i + 1))
+                continue
+            fi
+            if [ -n "$hostnqn" ] && ! valid_nqn "$hostnqn"; then
+                warn "NBCT entry $i has invalid hostnqn"
+                rc=1
+                i=$((i + 1))
+                continue
+            fi
+            if [ -n "$secret" ] && ! valid_dhchap_secret "$secret"; then
+                warn "NBCT entry $i has invalid secret"
+                rc=1
+                i=$((i + 1))
+                continue
+            fi
+            [ -n "$trsvcid" ] || trsvcid=4420
+            if ! valid_port "$trsvcid"; then
+                warn "NBCT entry $i has invalid trsvcid"
+                rc=1
+                i=$((i + 1))
+                continue
+            fi
+            if [ -n "$tls_trsvcid" ] && ! valid_port "$tls_trsvcid"; then
+                warn "NBCT entry $i has invalid tls_trsvcid"
+                rc=1
+                i=$((i + 1))
+                continue
+            fi
+            if [ -n "$tls_psk" ] && ! valid_hex "$tls_psk"; then
+                warn "NBCT entry $i has invalid tls_psk (expected even-length hex)"
+                rc=1
+                i=$((i + 1))
+                continue
+            fi
+
+            # Kernel-segment TLS: a non-empty tls_trsvcid marks the session for
+            # TLS and switches the connection to that port; a non-empty tls_psk
+            # seeds the kernel keyring first.  The PSK authenticates the session
+            # itself, so DH-HMAC-CHAP is not requested alongside it.
+            tls=0
+            if [ -n "$tls_trsvcid" ]; then
+                # tlshd reverse-resolves the target address with
+                # getnameinfo(NI_NAMEREQD) before starting the handshake.  An
+                # initramfs has no NSS data or PTR records, so the lookup would
+                # fail and tlshd would abort the upcall (the kernel then reports
+                # a handshake timeout).  Pin the bare address locally instead.
+                if ! pin_hosts_entry "$traddr"; then
+                    warn "NBCT entry $i could not pin its target address"
                     rc=1
                     i=$((i + 1))
                     continue
                 fi
+                if [ -z "$hostnqn" ]; then
+                    warn "NBCT entry $i requests TLS but carries no hostnqn"
+                    rc=1
+                    i=$((i + 1))
+                    continue
+                fi
+                if [ -n "$tls_psk" ]; then
+                    if inject_tls_psk "$hostnqn" "$nqn" "$tls_psk"; then
+                        log "injected TLS PSK for ${nqn}"
+                    else
+                        warn "TLS PSK injection failed for ${nqn}"
+                        rc=1
+                        i=$((i + 1))
+                        continue
+                    fi
+                fi
+                trsvcid="$tls_trsvcid"
+                tls=1
             fi
-            trsvcid="$tls_trsvcid"
-            tls=1
-        fi
 
-        # Build the argv directly: fields never pass through the shell
-        # parser, so quotes and other metacharacters stay literal.
-        set -- "$NVME" connect -t tcp -a "$traddr" -s "$trsvcid" -n "$nqn"
-        [ -n "$hostnqn" ] && set -- "$@" -q "$hostnqn"
-        [ -n "$HOSTID" ] && set -- "$@" --hostid "$HOSTID"
-        [ "$tls" -eq 1 ] && set -- "$@" --tls
-        log "running: $*"
-        if [ "$tls" -eq 0 ] && [ -n "$secret" ]; then
-            log "  --dhchap-secret <redacted>"
-            set -- "$@" --dhchap-secret "$secret"
-        fi
-        if "$@"; then
-            log "connected ${nqn} @ ${traddr}:${trsvcid}"
-        else
-            warn "connect failed for ${nqn} @ ${traddr}:${trsvcid} (rc=$?)"
-            rc=1
-        fi
-        i=$((i + 1))
+            # Build the argv directly: fields never pass through the shell
+            # parser, so quotes and other metacharacters stay literal.
+            set -- "$NVME" connect -t tcp -a "$traddr" -s "$trsvcid" -n "$nqn"
+            [ -n "$hostnqn" ] && set -- "$@" -q "$hostnqn"
+            [ -n "$HOSTID" ] && set -- "$@" --hostid "$HOSTID"
+            [ "$tls" -eq 1 ] && set -- "$@" --tls
+            if [ "$tls" -eq 0 ] && [ -n "$secret" ]; then
+                if ! write_secret_config "$hostnqn" "$HOSTID" "$nqn" \
+                    "$traddr" "$trsvcid" "$secret"; then
+                    warn "NBCT entry $i could not prepare DH-HMAC-CHAP authentication"
+                    rc=1
+                    i=$((i + 1))
+                    continue
+                fi
+                set -- "$@" --config "$SECRET_CONFIG_FILE"
+            fi
+            log "running: $*"
+            if [ "$tls" -eq 0 ] && [ -n "$secret" ]; then
+                log "  DH-HMAC-CHAP secret <redacted>"
+            fi
+            cmd_rc=0
+            "$@" || cmd_rc=$?
+            if [ -n "${SECRET_CONFIG_FILE:-}" ]; then
+                rm -f "$SECRET_CONFIG_FILE"
+                SECRET_CONFIG_FILE=''
+            fi
+            if [ "$cmd_rc" -eq 0 ]; then
+                log "connected ${nqn} @ ${traddr}:${trsvcid}"
+            else
+                warn "connect failed for ${nqn} @ ${traddr}:${trsvcid} (rc=$cmd_rc)"
+                rc=1
+            fi
+            i=$((i + 1))
+        done
     done
+    [ "$any" -eq 1 ] || return 1
     return "$rc"
 }
 
@@ -486,14 +692,14 @@ valid_iface() {
 
 valid_vlan() {
     case "$1" in
-    ''|*[!0-9]*) return 1 ;;
+    ''|*[!0-9]*|0?*) return 1 ;;
     esac
     [ "${#1}" -le 4 ] && [ "$1" -ge 1 ] 2>/dev/null && [ "$1" -le 4094 ] 2>/dev/null
 }
 
 valid_port() {
     case "$1" in
-    ''|*[!0-9]*) return 1 ;;
+    ''|*[!0-9]*|0?*) return 1 ;;
     esac
     [ "${#1}" -le 5 ] && [ "$1" -ge 1 ] 2>/dev/null && [ "$1" -le 65535 ] 2>/dev/null
 }
@@ -501,7 +707,7 @@ valid_port() {
 valid_prefix() {
     local p="$1" max=$2
     case "$p" in
-    ''|*[!0-9]*) return 1 ;;
+    ''|*[!0-9]*|0?*) return 1 ;;
     esac
     [ "${#p}" -le 3 ] && [ "$p" -ge 0 ] 2>/dev/null && [ "$p" -le "$max" ] 2>/dev/null
 }
@@ -529,8 +735,7 @@ ifname_by_mac() {
 # Convert a CIDR prefix to a dotted-quad netmask (IPv4 only).
 prefix_to_netmask() {
     local prefix="$1" mask="" i
-    [ "$prefix" -ge 0 ] 2>/dev/null || return 1
-    [ "$prefix" -le 32 ] 2>/dev/null || return 1
+    valid_prefix "$prefix" 32 || return 1
     for i in 1 2 3 4; do
         if [ "$prefix" -ge 8 ]; then
             mask="${mask}255"
@@ -600,6 +805,15 @@ selftest() {
     valid_port 4420 || { echo "FAIL valid_port accepted" >&2; fail=1; }
     ! valid_port '4420;rm' || { echo "FAIL invalid port accepted" >&2; fail=1; }
     ! valid_port 70000 || { echo "FAIL out-of-range port accepted" >&2; fail=1; }
+    ! valid_port 04420 || { echo "FAIL leading-zero port accepted" >&2; fail=1; }
+    ! valid_vlan 0100 || { echo "FAIL leading-zero vlan accepted" >&2; fail=1; }
+    ! valid_prefix 024 32 || { echo "FAIL leading-zero prefix accepted" >&2; fail=1; }
+    ! prefix_to_netmask 024 >/dev/null 2>&1 || { echo "FAIL prefix_to_netmask accepted leading zero" >&2; fail=1; }
+    valid_nqn 'nqn.2026-08.test:disk0' || { echo "FAIL valid_nqn rejected" >&2; fail=1; }
+    ! valid_nqn "nqn.2026-08.test:disk0;rm" || { echo "FAIL invalid nqn accepted" >&2; fail=1; }
+    ! valid_nqn 'not-an-nqn' || { echo "FAIL non-NQN accepted" >&2; fail=1; }
+    valid_dhchap_secret "abc';echo x;'" || { echo "FAIL printable secret rejected" >&2; fail=1; }
+    ! valid_dhchap_secret "$(printf 'bad\001secret')" || { echo "FAIL control secret accepted" >&2; fail=1; }
     valid_hex 'aabbcc' || { echo "FAIL valid_hex accepted" >&2; fail=1; }
     ! valid_hex 'aabbc' || { echo "FAIL odd hex accepted" >&2; fail=1; }
     ! valid_hex 'zz' || { echo "FAIL non-hex accepted" >&2; fail=1; }
@@ -642,14 +856,12 @@ selftest() {
 selftest_nbct() {
     local dir fail=0 got tbl
     local psk0='aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899'
-    dir="${TMPDIR:-/tmp}/nbct-selftest.$$"
-    rm -rf "$dir"
-    mkdir -p "$dir" || return 1
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/nbct-selftest.XXXXXX")" || return 1
     tbl="$dir/NBCT"
 
     # Standard ACPI header (36 bytes).
     printf 'NBCT' > "$tbl"
-    printf '\050\010\000\000' >> "$tbl"   # length 2088 (le32)
+    printf '\050\011\000\000' >> "$tbl"   # length 2344 (le32)
     printf '\001\000' >> "$tbl"             # revision 1, checksum 0
     printf 'IPXE00' >> "$tbl"                # oem_id
     printf 'NBCTTEST' >> "$tbl"              # oem_table_id
@@ -695,6 +907,9 @@ selftest_nbct() {
     got="$(nbct_field "$tbl" 1 $NBCT_TLS_PSK_OFF $NBCT_TLS_PSK_LEN)"
     [ -z "$got" ] || { echo "FAIL entry1 tls_psk (should be empty)" >&2; fail=1; }
 
+    got="$(nbct_count "$tbl")" || got=error
+    [ "$got" = "2" ] || { echo "FAIL nbct_count: $got" >&2; fail=1; }
+
     # Table format sanity: 40 bytes of headers + N * NBCT_ENTRY_LEN (host-side
     # check; the klibc initramfs path derives the count from the header
     # byte instead, see nbct_connect).
@@ -717,9 +932,7 @@ selftest_nbct() {
 # the /etc/hosts pin used by tlshd.
 selftest_nbct_ipv6() {
     local dir fail=0 got log mock hosts rc=0 saved_nvme
-    dir="${TMPDIR:-/tmp}/nbct-selftest-ipv6.$$"
-    rm -rf "$dir"
-    mkdir -p "$dir" || return 1
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/nbct-selftest-ipv6.XXXXXX")" || return 1
     log="$dir/connect.log"
     hosts="$dir/hosts"
     mock="$dir/nvme"
@@ -791,14 +1004,14 @@ EOF
 # bracketed URI forms (normalization strips brackets first).
 selftest_ip_literals() {
     local fail=0 addr
-    for addr in 192.0.2.1 0.0.0.0 255.255.255.255 \
-        2001:db8::1 :: ::1 1:2:3:4:5:6:7:8 '::ffff:192.0.2.1'; do
+    for addr in 192.0.2.1 255.255.255.255 \
+        2001:db8::1 ::1 1:2:3:4:5:6:7:8 '::ffff:192.0.2.1'; do
         if ! valid_ip_literal "$addr"; then
             echo "FAIL valid IP rejected: $addr" >&2
             fail=1
         fi
     done
-    for addr in '' 192.0.2 192.0.2.256 01.2.3.4 '192.0.2.1 ' \
+    for addr in '' 0.0.0.0 :: 192.0.2 192.0.2.256 01.2.3.4 '192.0.2.1 ' \
         'fe80::1%eth0' '2001:db8:::1' '::1::2' '1:2:3:4:5:6:7:8:9' \
         '2001:db8::g' '[2001:db8::1]'; do
         if valid_ip_literal "$addr"; then
@@ -814,9 +1027,7 @@ selftest_ip_literals() {
 # all-same-family table still reports that family.
 selftest_target_adrfam() {
     local dir fail=0 got rc saved_nvme
-    dir="${TMPDIR:-/tmp}/nbct-selftest-adrfam.$$"
-    rm -rf "$dir"
-    mkdir -p "$dir" || return 1
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/nbct-selftest-adrfam.XXXXXX")" || return 1
     saved_nvme=$NVME
     NVME=/bin/false
     NVMEOF_SYSFS_PATH="$dir"
@@ -859,6 +1070,28 @@ selftest_target_adrfam() {
     [ "$rc" -eq 0 ] || { echo "FAIL same-family target_adrfam rc: $rc" >&2; fail=1; }
     [ "$got" = "ipv4" ] || { echo "FAIL same-family target_adrfam: $got" >&2; fail=1; }
 
+    # A structurally valid empty NBCT table means no sessions: no target
+    # family (rc=1), not a mixed-family error.
+    printf 'NBCT' > "$dir/NBCT"
+    printf '\050\000\000\000' >> "$dir/NBCT"
+    printf '\001\000' >> "$dir/NBCT"
+    printf 'IPXE00' >> "$dir/NBCT"
+    printf 'NBCTTEST' >> "$dir/NBCT"
+    printf '\001\000\000\000' >> "$dir/NBCT"
+    printf 'IPXE' >> "$dir/NBCT"
+    printf '\001\000\000\000' >> "$dir/NBCT"
+    printf '\000\000\000\000' >> "$dir/NBCT"
+    rc=0
+    got="$(target_adrfam 2>"$dir/err")" || rc=$?
+    [ "$rc" -eq 1 ] || { echo "FAIL empty NBCT target_adrfam rc: $rc" >&2; fail=1; }
+    [ -z "$got" ] || { echo "FAIL empty NBCT target_adrfam output: $got" >&2; fail=1; }
+
+    # A malformed NBCT table is an error (rc=3), distinct from empty.
+    printf 'BAD!' > "$dir/NBCT"
+    rc=0
+    got="$(target_adrfam 2>"$dir/err")" || rc=$?
+    [ "$rc" -eq 3 ] || { echo "FAIL invalid NBCT target_adrfam rc: $rc" >&2; fail=1; }
+
     NVME=$saved_nvme
     rm -rf "$dir"
     return "$fail"
@@ -889,9 +1122,9 @@ build_nbct_entry() {
     printf '%s' "$8" >> "$1"
     i=$(( NBCT_TLS_PSK_LEN - ${#8} ))
     while [ "$i" -gt 0 ]; do printf '\000' >> "$1"; i=$((i - 1)); done
-    # The packed entry body is 1124 bytes; the firmware strides entries
+    # The packed entry body is 1128 bytes; the firmware strides entries
     # by NBCT_ENTRY_LEN (1152), so pad the remainder.
-    i=$(( NBCT_ENTRY_LEN - 1124 ))
+    i=$(( NBCT_ENTRY_LEN - 1128 ))
     while [ "$i" -gt 0 ]; do printf '\000' >> "$1"; i=$((i - 1)); done
 }
 
@@ -902,7 +1135,7 @@ build_nbct_entry() {
 # Fields are validated and sanitized here; adapters parse the records with
 # IFS='|' read and never evaluate them as shell code.
 print_entries() {
-    local json
+    local json rc=0
     json="$("${NVME}" nbft show -H -o json)" || {
         warn "nvme nbft show failed (rc=$?)"
         return 1
@@ -926,10 +1159,23 @@ EOF
     local ip_origin dhcp_override is_dhcp max_prefix
     while [ "$i" -lt "$count" ]; do
         local entry
-        entry="$("${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i]" <<EOF
+        if ! entry="$("${JQ}" -r "[ .[] | .hfi[] | select(. != null) ][$i]" <<EOF
 $json
 EOF
-)" || entry=
+)"; then
+            warn "cannot parse NBFT entry $i; skipping"
+            rc=1
+            i=$((i + 1))
+            continue
+        fi
+        case "$entry" in
+        ''|null)
+            warn "cannot parse NBFT entry $i; skipping"
+            rc=1
+            i=$((i + 1))
+            continue
+            ;;
+        esac
         mac="$("${JQ}" -r '.mac_addr // empty' <<EOF
 $entry
 EOF
@@ -1012,7 +1258,9 @@ EOF
         *)
             if ! valid_vlan "$vlan"; then
                 warn "invalid vlan on entry $i; skipping entry"
-                vlan=invalid
+                rc=1
+                i=$((i + 1))
+                continue
             fi
             ;;
         esac
@@ -1075,44 +1323,55 @@ EOF
             "$prefix" "$netmask" "$gateway" "$dns1" "$dns2"
         i=$((i + 1))
     done
+    return "$rc"
 }
 
 # Print the address families of all usable boot targets: every non-empty
 # NBCT traddr and every NBFT HFI record.  Emits one ipv4/ipv6 token per entry
 # so the caller can detect mixed IPv4/IPv6 targets before configuring network.
 nbct_target_families() {
-    local f tbl='' i=0 count traddr trsvcid nqn hostnqn tls_trsvcid tls_psk found=0
+    local f traddr trsvcid nqn hostnqn tls_trsvcid tls_psk found=0 any=0
+    local NBCT_TRADDR NBCT_TRSVCID NBCT_NQN NBCT_HOSTNQN NBCT_SECRET
+    local NBCT_TLS_TRSVCID NBCT_TLS_PSK
+    local i count
     for f in "${NVMEOF_SYSFS_PATH}"/NBCT*; do
         [ -e "$f" ] || continue
-        tbl="$f"
-        break
+        any=1
+        count="$(nbct_count "$f")" || continue
+        [ "$count" -gt 0 ] 2>/dev/null || continue
+        i=0
+        while [ "$i" -lt "$count" ]; do
+            if ! nbct_read_entry "$f" "$i"; then
+                i=$((i + 1))
+                continue
+            fi
+            traddr=$NBCT_TRADDR
+            trsvcid=$NBCT_TRSVCID
+            nqn=$NBCT_NQN
+            hostnqn=$NBCT_HOSTNQN
+            tls_trsvcid=$NBCT_TLS_TRSVCID
+            tls_psk=$NBCT_TLS_PSK
+            traddr="$(normalize_addr "$traddr")"
+            [ -n "$trsvcid" ] || trsvcid=4420
+            # Mirror nbct_connect: only entries it would attempt contribute a
+            # target family, so an incomplete or malformed TLS entry cannot cause
+            # a false mixed-family refusal.
+            if [ -n "$traddr" ] && [ -n "$nqn" ] &&
+               valid_ip_literal "$traddr" &&
+               valid_nqn "$nqn" &&
+               { [ -z "$hostnqn" ] || valid_nqn "$hostnqn"; } &&
+               { [ -z "$NBCT_SECRET" ] || valid_dhchap_secret "$NBCT_SECRET"; } &&
+               [ -n "$trsvcid" ] && valid_port "$trsvcid" &&
+               ! { [ -n "$tls_trsvcid" ] && ! valid_port "$tls_trsvcid"; } &&
+               ! { [ -n "$tls_psk" ] && ! valid_hex "$tls_psk"; } &&
+               ! { [ -n "$tls_trsvcid" ] && [ -z "$hostnqn" ]; }; then
+                addr_family "$traddr"
+                found=1
+            fi
+            i=$((i + 1))
+        done
     done
-    [ -n "$tbl" ] || return 1
-    count="$(nbct_count "$tbl")"
-    [ "$count" -gt 0 ] 2>/dev/null || return 1
-    while [ "$i" -lt "$count" ]; do
-        traddr="$(nbct_field "$tbl" "$i" $NBCT_TRADDR_OFF $NBCT_TRADDR_LEN)"
-        trsvcid="$(nbct_field "$tbl" "$i" $NBCT_TRSVCID_OFF $NBCT_TRSVCID_LEN)"
-        nqn="$(nbct_field "$tbl" "$i" $NBCT_NQN_OFF $NBCT_NQN_LEN)"
-        hostnqn="$(nbct_field "$tbl" "$i" $NBCT_HOSTNQN_OFF $NBCT_HOSTNQN_LEN)"
-        tls_trsvcid="$(nbct_field "$tbl" "$i" $NBCT_TLS_TRSVCID_OFF $NBCT_TLS_TRSVCID_LEN)"
-        tls_psk="$(nbct_field "$tbl" "$i" $NBCT_TLS_PSK_OFF $NBCT_TLS_PSK_LEN)"
-        traddr="$(normalize_addr "$traddr")"
-        [ -n "$trsvcid" ] || trsvcid=4420
-        # Mirror nbct_connect: only entries it would attempt contribute a
-        # target family, so an incomplete or malformed TLS entry cannot cause
-        # a false mixed-family refusal.
-        if [ -n "$traddr" ] && [ -n "$nqn" ] &&
-           [ -n "$trsvcid" ] && valid_port "$trsvcid" &&
-           ! { [ -n "$tls_trsvcid" ] && ! valid_port "$tls_trsvcid"; } &&
-           ! { [ -n "$tls_psk" ] && ! valid_hex "$tls_psk"; } &&
-           ! { [ -n "$tls_trsvcid" ] && [ -z "$hostnqn" ]; } &&
-           valid_ip_literal "$traddr"; then
-            addr_family "$traddr"
-            found=1
-        fi
-        i=$((i + 1))
-    done
+    [ "$any" -eq 1 ] || return 1
     [ "$found" -eq 1 ]
 }
 
@@ -1162,6 +1421,13 @@ nbft_target_families() {
 # one family because the other target cannot be reached on a single-stack boot.
 target_adrfam() {
     local families f has4=0 has6=0
+    for f in "${NVMEOF_SYSFS_PATH}"/NBCT*; do
+        [ -e "$f" ] || continue
+        if ! nbct_count "$f" >/dev/null 2>&1; then
+            echo "nvmeof-connect: ERROR: invalid NBCT table ${f##*/}" >&2
+            return 3
+        fi
+    done
     families="$(
         nbct_target_families 2>/dev/null || true
         nbft_target_families 2>/dev/null || true
@@ -1183,6 +1449,10 @@ target_adrfam() {
     if [ "$has6" -eq 1 ]; then
         printf '%s\n' ipv6
         return 0
+    fi
+    if detect_nbft; then
+        echo "nvmeof-connect: ERROR: NBFT has no usable target address" >&2
+        return 3
     fi
     return 1
 }
@@ -1242,8 +1512,7 @@ Environment:
                      kernel "same hostid but different hostnqn" rejection)
 
 Note: POSIX sh; runs under dash, busybox ash and bash. NBCT fixed-width
-fields are stripped explicitly with tr -d '\000' instead of relying on
-command-substitution NUL truncation.
+fields are validated as printable ASCII and cut at their first NUL.
 EOF
 }
 
@@ -1281,13 +1550,8 @@ json)
 target_adrfam)
     rc=0
     family="$(target_adrfam)" || rc=$?
-    if [ "$rc" -eq 0 ]; then
-        printf '%s\n' "$family"
-    elif [ "$rc" -eq 1 ]; then
-        printf '%s\n' ipv4
-    else
-        exit "$rc"
-    fi
+    [ "$rc" -eq 0 ] || exit "$rc"
+    printf '%s\n' "$family"
     ;;
 connect)
     do_connect

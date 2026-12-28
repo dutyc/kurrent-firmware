@@ -1,52 +1,51 @@
 #!/bin/bash
 # shellcheck disable=SC2034,SC1090 # variables shared with golden-common; dynamic library path
-# golden-image-setup-fedora44.sh - 一键母盘定制（Fedora 44 → NVMe-oF SAN 引导母盘）
+# golden-image-setup-fedora44.sh - one-shot golden image customization (Fedora 44 -> NVMe-oF SAN boot golden image)
 #
-# 对应 docs/zh/distributions.md 的 A-F 六阶段：
-#   A. 系统与内核   自带内核(NVME_AUTH 已启用)（CONFIG_NVME_AUTH 已启用，免换内核）
-#   B. initramfs 种子模块（dracut 95nvmeof：NBFT/NBCT 消费，hostid 修复）
-#   C. 系统配置     fstab（root UUID 写死 + 注释 /boot/efi）、DHCP、hostname 占位
-#   D. GRUB 启动参数（net.ifnames=0 ip=dhcp rd.neednet=1 nvmeof_auto systemd.mask 防断链）
-#   E. 磁盘格式     4K 原生 GPT + 4K FAT32 ESP + GRUB（SAN 形态，交互确认）
-#   F. 无状态校验   盘内零身份硬编码 + 验收清单
+# Implements the A-F stages described in docs/en/distributions.md:
+#   A. System and kernel   bundled kernel (CONFIG_NVME_AUTH enabled, no kernel swap)
+#   B. initramfs seed module (dracut 95nvmeof: NBFT/NBCT consumer, hostid fix)
+#   C. System configuration  fstab (root UUID pinned, /boot/efi commented), DHCP, hostname placeholder
+#   D. GRUB boot parameters  (net.ifnames=0 ip=dhcp rd.neednet=1 nvmeof_auto, systemd.mask prevents broken links)
+#   E. Disk format           4K-native GPT + 4K FAT32 ESP + GRUB (SAN form, interactive confirmation)
+#   F. Statelessness check   no identity hard-coded on disk + acceptance checklist
 #
-# Fedora 44 适配要点（与 Debian/Ubuntu 变体的差异）：
-#   - initramfs 用 dracut 构建（非 initramfs-tools）：95nvmeof 模块 + systemd-networkd。
-#     dracut-108 已无 network-legacy，initrd 内 DHCP 由 networkd 承担；
-#   - initrd 文件名为 initramfs-<KVER>.img；GRUB 工具为 grub2-mkimage / grub2-mkconfig；
-#   - root 位于 LVM（anaconda 默认布局）→ 内核参数需 rd.lvm.lv=<VG>/<LV>；
-#   - initrd 以 --no-hostonly 构建（显式有线网卡与存储/加密驱动白名单）。
+# Fedora 44 notes (differences from the Debian/Ubuntu variants):
+#   - initramfs is built with dracut (not initramfs-tools): 95nvmeof module + systemd-networkd.
+#     dracut-108 no longer has network-legacy, so DHCP in the initrd is owned by networkd;
+#   - initrd file name is initramfs-<KVER>.img; GRUB tools are grub2-mkimage / grub2-mkconfig;
+#   - root lives on LVM (anaconda default layout) -> kernel parameter rd.lvm.lv=<VG>/<LV>;
+#   - initrd is built with --no-hostonly (explicit wired NIC and storage/encryption driver whitelist).
 #
-# 用法（在母盘系统内以 root 运行）：
+# Usage (inside the golden image, as root):
 #   sudo bash golden/fedora44/golden-image-setup-fedora44.sh
 #   sudo bash golden/fedora44/golden-image-setup-fedora44.sh --skip-disk --yes
 #
-# 选项：
-#   -d DIR        initramfs-nvmeof 组件目录（默认脚本同仓库的 ../../initramfs-nvmeof;
-#                 仓库组件不可用时自动释放脚本内嵌组件，单文件即可分发到母盘运行）
-#   -k VER        内核版本（默认 uname -r；Fedora 44 自带内核已含 NVME_AUTH）
-#   --skip-disk   跳过 E 的 GPT/ESP 重建（仍刷新 ESP 内容与 grub.cfg）
-#   --no-serial   grub.cfg 不加 console=ttyS0,115200（无串口场景）
-#   --yes         跳过 E 阶段交互确认
-#   --grub-efi F  注入宿主预构建 BOOTX64.EFI（跳过母盘内 grub2-mkimage）。
-#                 低版本 grub 产物在 SAN 引导路径实测卡死（Debian 12 grub 2.06，
-#                 2026-09-04，见 docs/zh/distributions.md），需 2.12+；
-#                 默认注入脚本内嵌的 GRUB 2.14 产物（零宿主依赖）。
-#   --mirror URL  dnf 镜像（默认 http://mirrors.aliyun.com/fedora）
-#   --keep-sources 保留母盘原 dnf 源（不切镜像）
-#   -h, --help    显示帮助
+# Options:
+#   -d DIR        initramfs-nvmeof component directory (default: ../../initramfs-nvmeof
+#                 next to the script; falls back to the embedded copies for single-file distribution)
+#   -k VER        kernel version (default: uname -r; Fedora 44's bundled kernel already has NVME_AUTH)
+#   --skip-disk   skip the GPT/ESP rebuild in stage E (ESP content and grub.cfg are still refreshed)
+#   --no-serial   do not add console=ttyS0,115200 to grub.cfg
+#   --yes         skip the stage E confirmation
+#   --grub-efi F  inject a host-built BOOTX64.EFI (skips grub2-mkimage inside the image).
+#                 Lower grub versions hang on the SAN boot path (Debian 12 grub 2.06,
+#                 2026-09-04, see docs/en/distributions.md); 2.12+ is required;
+#                 the default injects the embedded GRUB 2.14 image (zero host dependencies).
+#   --mirror URL  dnf mirror (default: http://mirrors.aliyun.com/fedora)
+#   --keep-sources  keep the image's dnf sources (do not switch mirrors)
+#   -h, --help    show this help
 # ==== END USAGE ====
 #
-# 幂等：重复运行安全（已处理的步骤自动跳过；E 阶段重跑会刷新 ESP 内容）。
-# 注意：E 阶段把盘转为 4K 语义后，512 逻辑块环境（VMware/QEMU 默认）不再可读，
-#       仅 SAN（nvmet 4K 块）或 4Kn 环境可引导——这是母盘 SAN 形态的预期结果。
+# Idempotent: rerunning is safe (finished steps are skipped; stage E refreshes the ESP content).
+# Note: stage E converts the disk to 4K semantics; 512-byte logical-block environments (VMware/QEMU default)
+#       can no longer read it, and only SAN (nvmet 4K blocks) or 4Kn environments can boot, which is the intended golden-image SAN form.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# COMPONENT_DIR 在参数解析后推导：-d 必须优先于默认值生效
-KVER=$(uname -r)   # Fedora 44 自带内核（6.19，已含 CONFIG_NVME_AUTH）
-ESP_VOLID=855B91DF
-ESP_UUID=855B-91DF
+# COMPONENT_DIR is derived after option parsing: -d must take precedence over the default
+KVER=$(uname -r)   # Fedora 44 bundled kernel (6.19, already has CONFIG_NVME_AUTH)
+ESP_VOLID=${ESP_VOLID:-855B91DF}
 CONSOLE=console=ttyS0,115200
 GRUB_ARGS="net.ifnames=0 biosdevname=0 ip=dhcp rd.neednet=1 nvmeof_auto systemd.mask=NetworkManager.service systemd.mask=systemd-networkd.service"
 DO_DISK=1
@@ -62,8 +61,8 @@ PHASE_C_NETWORKD=1
 NVMEOF_SHELL=dash   # Fedora installs dash; nvmeof-connect is POSIX sh and also runs under bash
 
 # ==== EMBEDDED initramfs-nvmeof components ====
-# 由 golden/shared/embed-components.py 从仓库 initramfs-nvmeof/ 生成(勿手改);
-# 仓库组件目录不可用时释放到临时目录使用,使本脚本可单文件分发到母盘运行。
+# Generated by golden/shared/embed-components.py from initramfs-nvmeof/ (do not edit by hand);
+# the embedded copies are extracted to a temporary directory when the repository tree is unavailable, so this script can be distributed as a single file.
 EMBED_B64_CONNECT=''
 EMBED_B64_RUNTIME=''
 EMBED_B64_HOOK=''
@@ -95,9 +94,9 @@ golden_init "$@"
 # ---------------------------------------------------------------- A ----------
 # ---------------------------------------------------------------- A ----------
 phase_a() {
-    log "[A] 系统与内核（自带内核，免换内核）"
+    log "[A] system and kernel (bundled kernel, no kernel swap)"
     apply_sources
-    # 禁用安装介质残留 repo（无光驱环境 dnf 会因 baseurl 不可达报错）
+    # Disable repo remnants from the installation media (without an optical drive dnf fails on the unreachable baseurl)
     for rf in /etc/yum.repos.d/*.repo; do
         [ -f "$rf" ] || continue
         if grep -qE 'InstallMedia|^baseurl=.*cdrom:|^baseurl="cdrom:' "$rf" 2>/dev/null; then
@@ -105,28 +104,28 @@ phase_a() {
             echo "    disabled media repo: $rf"
         fi
     done
-    # dracut-network：initrd 网络模块（11systemd-networkd/40network 等，基础 dracut 不含）
-    # systemd-networkd：networkd 二进制包（11systemd-networkd 模块 require_binaries 依赖）
+    # dracut-network: initrd network modules (11systemd-networkd/40network etc., absent from base dracut)
+    # systemd-networkd: networkd binary package (required by the 11systemd-networkd module's require_binaries)
     dnf install -y nvme-cli dash jq grub2-tools dosfstools dracut-network systemd-networkd \
         iproute python3 tar xz xfsprogs e2fsprogs keyutils ktls-utils
-    # 内核段 TLS 工具链（缺一即失败，不静默退回明文）
+    # Kernel-stage TLS toolchain (missing either fails closed; no unencrypted fallback)
     [ -x /usr/sbin/tlshd ] || { echo "ERROR: ktls-utils/tlshd not installed; kernel-stage TLS unavailable"; exit 1; }
     [ -x /usr/bin/keyctl ] || { echo "ERROR: keyutils/keyctl not installed; TLS-PSK injection unavailable"; exit 1; }
-    # 内核 NVME_AUTH 校验（Fedora 44 自带内核，无需换内核）
+    # Kernel NVME_AUTH check (Fedora 44 bundled kernel, no kernel swap needed)
     CONF="/boot/config-${KVER}"
-    [ -f "$CONF" ] || { echo "ERROR: $CONF 不存在"; exit 1; }
-    grep -q '^CONFIG_NVME_AUTH=m' "$CONF" || { echo "ERROR: $CONF 中 CONFIG_NVME_AUTH 不是 =m"; exit 1; }
+    [ -f "$CONF" ] || { echo "ERROR: $CONF does not exist"; exit 1; }
+    grep -q '^CONFIG_NVME_AUTH=m' "$CONF" || { echo "ERROR: CONFIG_NVME_AUTH is not =m in $CONF"; exit 1; }
     echo "    CONFIG_NVME_AUTH=m OK"
 }
 
 apply_sources() {
     if [ "$KEEP_SOURCES" = 1 ]; then
-        echo "    保留母盘原 dnf 源(--keep-sources)"
+        echo "    keeping the image's dnf sources (--keep-sources)"
         return
     fi
     local m=${MIRROR:-http://mirrors.aliyun.com/fedora}
-    echo "    切换 dnf 源 -> $m(fedora + updates)"
-    # 官方 repo 的 metalink 换为镜像 baseurl（$releasever/$basearch 保留，由 dnf 展开）
+    echo "    switching dnf sources -> $m (fedora + updates)"
+    # Replace the official repos' metalink with the mirror baseurl ($releasever/$basearch are kept for dnf to expand)
     local rf base
     for rf in /etc/yum.repos.d/fedora.repo /etc/yum.repos.d/fedora-updates.repo; do
         [ -f "$rf" ] || continue
@@ -138,8 +137,8 @@ apply_sources() {
         sed -i "s|^metalink=|#metalink=|; s|^#baseurl=http://download.example/pub/fedora/linux/[^ ]*|baseurl=$base|" "$rf"
         echo "    switched: $rf"
     done
-    # 其余 repo（cisco-openh264 / updates-testing 等）统一置停：避免 metalink 依赖，
-    # 与 Debian 变体把 sources.list.d 移走的处理等价。
+    # Disable all other repos (cisco-openh264 / updates-testing etc.): avoids metalink dependency,
+    # equivalent to the Debian variants moving sources.list.d aside.
     local of
     for of in /etc/yum.repos.d/*.repo; do
         case "$of" in
@@ -161,10 +160,10 @@ phase_b() {
     install_dracut_module
     # --no-hostonly keeps the image portable; --drivers replaces its full
     # driver set with the shared wired NIC and storage/crypto whitelist.
-    # --omit nvmf：发行版原生 95nvmf 只做无凭据的 connect-all --nbft，与本模块的
-    # NBCT 带凭据连接互斥，必须排除以免先发明文/无认证握手。
-    # --omit drm plymouth：initrd 只用串口控制台，drm 会拉入 amdgpu 等 GPU
-    # 驱动，plymouth 依赖 drm，必须一并排除以保持模块闭包一致。
+    # --omit nvmf: the distro's native 95nvmf only runs a credential-less connect-all --nbft,
+    # which conflicts with this module's credential-bearing NBCT connections; omit it to avoid an unauthenticated handshake first.
+    # --omit drm plymouth: the initrd uses only the serial console; drm pulls in GPU drivers such as amdgpu,
+    # and plymouth depends on drm, so omit both to keep the module closure consistent.
     local drivers img=$INITRD_SRC list nvmeof_count netd_count tls_count
     drivers=$(golden_dracut_wired_drivers)
     [ -n "$drivers" ] || { echo "ERROR: no wired dracut drivers available"; exit 1; }
@@ -180,9 +179,9 @@ phase_b() {
     nvmeof_count=$(grep -c 'nvmeof' "$list" || true)
     netd_count=$(grep -c 'systemd-networkd' "$list" || true)
     tls_count=$(grep -c 'tlshd' "$list" || true)
-    [ "$nvmeof_count" -gt 0 ] || { echo "ERROR: $img 中未找到 nvmeof 组件"; exit 1; }
-    [ "$netd_count" -gt 0 ] || { echo "ERROR: $img 中未找到 systemd-networkd（initrd DHCP 承担者）"; exit 1; }
-    [ "$tls_count" -gt 0 ] || { echo "ERROR: $img 中未找到 tlshd（内核段 TLS 必需）"; exit 1; }
+    [ "$nvmeof_count" -gt 0 ] || { echo "ERROR: no nvmeof component found in $img"; exit 1; }
+    [ "$netd_count" -gt 0 ] || { echo "ERROR: no systemd-networkd found in $img (initrd DHCP owner)"; exit 1; }
+    [ "$tls_count" -gt 0 ] || { echo "ERROR: no tlshd found in $img (required for kernel-stage TLS)"; exit 1; }
     golden_verify_initramfs "$img" "$list" "$KVER" "dracut"
     rm -f "$list"
     echo "    $img already carries nvmeof ($nvmeof_count items), systemd-networkd ($netd_count items), tlshd ($tls_count items)"
@@ -202,12 +201,18 @@ install_dracut_module() {
 check() { [ -x /usr/libexec/nvmeof-connect ] || return 1; return 0; }
 depends() { echo "rootfs-block systemd-network-management"; }
 install() {
-    # dd extracts the fixed-width NBCT fields; keyctl/tlshd are required for
-    # kernel-side TLS; dash runs nvmeof-connect (see the hook header).
-    inst_multiple -o nvme dash jq ip udevadm modprobe grep awk sed cut tr dd head wc od stat keyctl tlshd
+    # dd extracts the fixed-width NBCT fields; keyctl/tlshd and jq/ip are
+    # required for kernel-side TLS; dash runs nvmeof-connect (see the hook
+    # header).  Required components are not optional and fail the build.
+    inst_multiple nvme dash jq ip udevadm modprobe grep awk sed cut tr dd head wc od stat rm keyctl tlshd
     inst_simple /usr/libexec/nvmeof-connect
     inst_simple /usr/libexec/nvmeof-runtime
-    inst_multiple -o /etc/tlshd.conf /etc/tlshd/config
+    inst_simple /etc/tlshd/config
+    inst_multiple -o /etc/tlshd.conf
+    # tlshd reverse-resolves the target address through NSS before the TLS
+    # handshake; ship files/dns NSS modules and nsswitch.conf in the image.
+    inst_libdir_file "libnss_files.so.2" "libnss_dns.so.2"
+    inst_simple /etc/nsswitch.conf
     # GnuTLS @SYSTEM priority comes from crypto-policies; without it tlshd exits
     # with gnutls -50 (EINVAL) and kernel TLS fails.
     if [ -e /etc/crypto-policies/back-ends/gnutls.config ]; then
@@ -215,6 +220,9 @@ install() {
             /etc/crypto-policies/back-ends/gnutls.config
     fi
     instmods nvme_fabrics nvme_tcp nvme_auth tls nvme-keyring
+    # kTLS installs the negotiated TLS 1.3 cipher after the handshake; without
+    # these modules the session completes in tlshd but nvme reports EIO.
+    instmods gcm ccm chacha20poly1305 ghash_generic aesni_intel ghash_clmulni_intel
     # Two hook phases: initqueue/settled runs when a root wait stays, pre-mount
     # runs when there is no queue; /run/nvmeof-done makes them idempotent.
     inst_hook initqueue/settled 30 "$moddir/nvmeof.sh"

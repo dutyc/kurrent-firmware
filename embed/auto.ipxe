@@ -1,22 +1,28 @@
 #!ipxe
 
-# 自动网络引导脚本（EMBED）
+# Automatic network boot script (EMBED)
 #
-# 用法：
+# Usage:
 #   BIOS:  GRUB2  linux16 /boot/ipxe.lkrn
 #   UEFI:  GRUB2  chainloader /EFI/ipxe/ipxe.efi
-#          （或 UEFI 固件直接引导 ipxe.efi）
+#          (or boot ipxe.efi directly from UEFI firmware)
 #
-# 引导链：并发地址族初始化 -> next-server TFTP 或 DHCPv6 option 59 URL
-#         -> boot.ipxe.cfg（变量 + 控制面 /boot-vars）
+# Boot chain: concurrent address-family initialization -> next-server TFTP or DHCPv6 option 59 URL
+#         -> boot.ipxe.cfg (variables + control-plane /boot-vars)
 #         -> menu.ipxe -> sanboot
 
-# ifconf 的 --timeout 单位为毫秒。并发配置 IPv6 与 DHCPv4，首个成功即返回并
-# 取消另一地址族，避免等待缺失地址族的超时。失败行必须以 || 结束，否则 iPXE
-# 会终止整个脚本；失败的 ifconf 会关闭网卡，ifopen 恢复设备状态。
-# DHCPv6 option 59 仅在派生 bootfile-host（严格 https 与字面量主机）存在时
-# 视为可用引导信息；IPv4 已配置但没有 next-server 时尝试 IPv6 获取 option 59；
-# IPv6 仅有地址/路由器通告而没有可用 option 59 时回退 DHCPv4 next-server。
+# ifconf's --timeout is in milliseconds. IPv6 and DHCPv4 are configured concurrently; the first
+# to succeed returns and cancels the other address family, avoiding a timeout for a missing family.
+# Failing lines must end with ||; otherwise iPXE aborts the entire script. A failed ifconf closes
+# the NIC and ifopen restores the device state.
+# DHCPv6 option 59 counts as usable boot information only when the derived bootfile-host
+# (strict https and a literal host) exists. When IPv4 is configured but has no next-server, try
+# IPv6 for option 59. When IPv6 has only an address/router advertisement and no usable option 59,
+# fall back to the DHCPv4 next-server.
+# If the next-server TFTP path fails and concurrent initialization cancelled DHCPv6 (no option 59
+# yet), rerun IPv6 configuration once on demand before falling back to option 59; use its URL
+# once a usable option 59 is obtained, otherwise enter the failure path. The retry runs only once
+# to avoid looping between the two failure branches.
 ifconf --any --timeout 3500 || goto network-failed
 isset ${next-server} && goto network-ready ||
 isset ${netX.dhcpv6/bootfile-host} && goto network-ready ||
@@ -24,25 +30,39 @@ isset ${ip} && goto try-ipv6 ||
 ifconf -c dhcp --timeout 3500 || goto network-failed
 goto network-ready
 :try-ipv6
+set ipv6-fetched 1
 ifconf -c ipv6 --timeout 3500 || goto network-failed
+isset ${option59-retry} && goto boot-option59-ready ||
 goto network-ready
 :network-failed
 ifopen ||
+isset ${option59-retry} && goto failed ||
 :network-ready
 
-# 选择引导来源：next-server 优先；其次 DHCPv6 option 59 的绝对 URL；
-# 两者都不存在时进入诊断失败路径，不静默回落。
+# Select the boot source: next-server first, falling back to the DHCPv6 option 59 absolute URL
+# on failure; if neither is available, enter the diagnostic failure path instead of falling back silently.
 isset ${next-server} && goto boot-tftp ||
+goto boot-option59
+
+:boot-tftp
+# next-server comes from DHCP and is the control-plane IP in a co-located deployment; try option 59 on failure.
+chain --autofree tftp://${next-server}/boot.ipxe || goto boot-option59
+exit
+
+:boot-option59
+isset ${netX.dhcpv6/bootfile-host} && goto boot-option59-ready ||
+isset ${ipv6-fetched} && goto failed ||
+isset ${option59-retry} && goto failed ||
+isset ${ip} || goto failed ||
+set option59-retry 1
+goto try-ipv6
+
+:boot-option59-ready
 isset ${netX.dhcpv6/bootfile-host} && set dhcpv6-url ${netX.dhcpv6/filename} && goto boot-url ||
 goto failed
 
-:boot-tftp
-# next-server 由 DHCP 提供，同机部署时即控制面 IP。
-chain --autofree tftp://${next-server}/boot.ipxe || goto failed
-exit
-
 :boot-url
-# DHCPv6 option 59 对 iPXE user-class 下发绝对 URL。
+# DHCPv6 option 59 delivers an absolute URL for the iPXE user-class.
 chain --autofree ${dhcpv6-url} || goto failed
 exit
 

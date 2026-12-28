@@ -51,14 +51,14 @@ SB_NO_CONSOLE_SHELL="${KURRENT_SB_NO_CONSOLE_SHELL:-0}"
 log() { echo -e "\033[1;32m[secureboot]\033[0m $*"; }
 die() { echo -e "\033[1;31m[secureboot] ERROR: $*" >&2; exit 1; }
 
-command -v git >/dev/null || die "缺少 git"
-command -v make >/dev/null || die "缺少 make"
-command -v gcc >/dev/null || die "缺少 gcc"
-command -v sbsign >/dev/null || die "缺少 sbsign（sbsigntool）"
-command -v sbverify >/dev/null || die "缺少 sbverify（sbsigntool）"
-command -v openssl >/dev/null || die "缺少 openssl"
-command -v python3 >/dev/null || die "缺少 python3"
-command -v realpath >/dev/null || die "缺少 realpath（coreutils）"
+command -v git >/dev/null || die "missing git"
+command -v make >/dev/null || die "missing make"
+command -v gcc >/dev/null || die "missing gcc"
+command -v sbsign >/dev/null || die "missing sbsign (sbsigntool)"
+command -v sbverify >/dev/null || die "missing sbverify (sbsigntool)"
+command -v openssl >/dev/null || die "missing openssl"
+command -v python3 >/dev/null || die "missing python3"
+command -v realpath >/dev/null || die "missing realpath (coreutils)"
 
 case "$SB_NO_CONSOLE_SHELL" in
   0|1) ;;
@@ -112,8 +112,14 @@ if [[ -n "$CONTROLLER_IP" ]]; then
     die "$controller_out"
   fi
   read -r CONTROLLER_NORM CONTROLLER_URI_HOST <<<"$controller_out"
+  if [[ "$CONTROLLER_NORM" == *:* ]]; then
+    CONTROLLER_ADRFAM="ipv6"
+  else
+    CONTROLLER_ADRFAM="ipv4"
+  fi
   CONTROLLER_OVERRIDE="set controller_ip $CONTROLLER_NORM
 set controller_uri_host $CONTROLLER_URI_HOST
+set controller_adrfam $CONTROLLER_ADRFAM
 goto controller-ready"
   CONTROLLER_SOURCE="fixed"
   CONTROLLER_DESC="$CONTROLLER_NORM (fixed)"
@@ -141,28 +147,28 @@ fi
 
 prepare_source() {
   if [[ -d "$SRC_DIR/.git" ]]; then
-    log "复用上游源码缓存: $SRC_DIR"
+    log "Reusing cached upstream source: $SRC_DIR"
   else
-    log "获取上游源码: $UPSTREAM_URL"
+    log "Fetching upstream source: $UPSTREAM_URL"
     mkdir -p "$(dirname "$SRC_DIR")"
     git clone --filter=blob:none --no-checkout "$UPSTREAM_URL" "$SRC_DIR"
   fi
-  log "检出基线: $UPSTREAM_COMMIT"
+  log "Checking out baseline: $UPSTREAM_COMMIT"
   git -C "$SRC_DIR" fetch --depth 1 "$UPSTREAM_URL" "$UPSTREAM_COMMIT" >/dev/null 2>&1 \
     || git -C "$SRC_DIR" cat-file -e "$UPSTREAM_COMMIT^{commit}" \
-    || die "无法获取基线 $UPSTREAM_COMMIT"
+    || die "Cannot fetch baseline $UPSTREAM_COMMIT"
   git -C "$SRC_DIR" checkout --force "$UPSTREAM_COMMIT"
   git -C "$SRC_DIR" clean -fdxq
 
   local patch
   for patch in "$FERRY_ROOT"/patches/*.patch; do
-    log "应用补丁: $(basename "$patch")"
-    git -C "$SRC_DIR" apply --check "$patch" || die "补丁无法应用: $(basename "$patch")"
+    log "Applying patch: $(basename "$patch")"
+    git -C "$SRC_DIR" apply --check "$patch" || die "Patch failed to apply: $(basename "$patch")"
     git -C "$SRC_DIR" apply "$patch"
   done
   for patch in "$FERRY_ROOT"/patches/secureboot/*.patch; do
-    log "应用 Secure Boot 叠加补丁: $(basename "$patch")"
-    git -C "$SRC_DIR" apply --check "$patch" || die "补丁无法应用: $(basename "$patch")"
+    log "Applying Secure Boot overlay patch: $(basename "$patch")"
+    git -C "$SRC_DIR" apply --check "$patch" || die "Patch failed to apply: $(basename "$patch")"
     git -C "$SRC_DIR" apply "$patch"
   done
 }
@@ -210,16 +216,16 @@ install_noshell_config() {
 
 #endif /* CONFIG_LOCAL_NOSHELL_GENERAL_H */
 EOF
-  log "生成无 shell 配置: src/config/local/noshell/general.h"
+  log "Writing no-shell config: src/config/local/noshell/general.h"
 }
 
 render_sbenroll() {
   local header="$SRC_DIR/src/include/ipxe/sbenroll_data.h"
   if (( sbenroll_vars == 0 )); then
-    log "未设置 SB_PK_KEY/SB_PK_CERT/SB_KEK_KEY/SB_KEK_CERT，sbenroll 不含注册数据"
+    log "SB_PK_KEY/SB_PK_CERT/SB_KEK_KEY/SB_KEK_CERT not set; sbenroll has no enrollment data"
     return
   fi
-  log "生成 sbenroll 注册描述符（PK/KEK/db）"
+  log "Generating sbenroll enrollment descriptors (PK/KEK/db)"
   python3 "$FERRY_ROOT/build/sbenroll-gen.py" \
     --pk-key "$SB_PK_KEY" --pk-cert "$SB_PK_CERT" \
     --kek-key "$SB_KEK_KEY" --kek-cert "$SB_KEK_CERT" \
@@ -234,7 +240,7 @@ build_variant() {
   local embed="$4"
   local target="bin-x86_64-efi/${target_name}.efi"
 
-  log "构建 $target -> $artifact（EMBED 多脚本 + TRUST/CERT=boot CA）"
+  log "Building $target -> $artifact (EMBED multiple scripts + TRUST/CERT=boot CA)"
   rm -f "$SRC_DIR/src/$target"
   # TRUST pins the CA fingerprint; CERT embeds the CA certificate so the chain
   # can be built even though TLS servers normally omit the root certificate.
@@ -329,7 +335,7 @@ with open(os.path.join(out, "manifest.json"), "w", encoding="utf-8") as fh:
     fh.write("\n")
 PYMAN
   ( cd "$OUT_DIR" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum ) > "$OUT_DIR/SHA256SUMS"
-  log "产物: $OUT_DIR"
+  log "Artifacts: $OUT_DIR"
   cat "$OUT_DIR/SHA256SUMS"
 }
 
@@ -338,4 +344,4 @@ render_embed
 render_sbenroll
 build_and_sign
 write_manifest
-log "Secure Boot 构建完成 ✓（port=$BOOT_HTTPS_PORT, controller=$CONTROLLER_DESC）"
+log "Secure Boot build complete ✓ (port=$BOOT_HTTPS_PORT, controller=$CONTROLLER_DESC)"

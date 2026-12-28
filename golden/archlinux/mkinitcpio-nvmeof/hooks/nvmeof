@@ -9,7 +9,7 @@
 log() {
     local line="nvmeof: $*"
     [ -w /dev/kmsg ] && echo "$line" > /dev/kmsg 2>/dev/null
-    [ -w /dev/ttyS0 ] && echo "$line" > /dev/ttyS0 2>/dev/null
+    [ -w /dev/ttyS0 ] && echo "$line" >> /dev/ttyS0 2>/dev/null
     return 0
 }
 warn() { log "WARNING: $*"; }
@@ -36,18 +36,18 @@ cmdline_has() {
 }
 
 target_adrfam() {
-    local family
-    family="$(nvmeof_run_connect --target-adrfam)" || return 1
+    local family rc=0
+    family="$(nvmeof_run_connect --target-adrfam)" || rc=$?
+    [ "$rc" -eq 0 ] || return "$rc"
     case "$family" in
     ipv4|ipv6) printf '%s\n' "$family" ;;
-    *) return 1 ;;
+    *) return 3 ;;
     esac
 }
 
 have_ipv4() { nvmeof_have_ipv4; }
 have_ipv6() { nvmeof_have_ipv6; }
 wait_net() { nvmeof_wait_net "$@"; }
-start_tlshd() { nvmeof_start_tlshd; }
 apply_static_nbft() { nvmeof_apply_static_nbft; }
 nbft_needs_dhcp() { nvmeof_nbft_needs_dhcp; }
 
@@ -95,10 +95,16 @@ dhcp_candidates() {
 }
 
 run_dhcp() {
-    local ifaces iface tried=0 family="${1:-}" dhcp_arg=-4 got=0
+    local ifaces iface tried=0 family="${1:-}" dhcp_arg=-4 got=0 out rc
     if [ -z "$family" ]; then
-        if ! family="$(target_adrfam)"; then
-            warn "cannot determine a single target address family (mixed IPv4/IPv6 targets unsupported)"
+        rc=0
+        family="$(target_adrfam)" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            if [ "$rc" -eq 2 ]; then
+                warn "cannot determine a single target address family (mixed IPv4/IPv6 targets unsupported)"
+            else
+                warn "cannot determine target address family (rc=$rc)"
+            fi
             return 1
         fi
     fi
@@ -120,7 +126,13 @@ run_dhcp() {
     for iface in $ifaces; do
         tried=$((tried + 1))
         log "DHCP attempt $tried on $iface (carrier=$(iface_carrier "$iface"))"
-        /usr/bin/dhcpcd "$dhcp_arg" -1 -t 30 "$iface" >/dev/ttyS0 2>&1 || \
+        # Use the serial console only when it can be opened; headless/VM
+        # environments without ttyS0 must still run dhcpcd.
+        out=/dev/null
+        if ( : >> /dev/ttyS0 ) 2>/dev/null; then
+            out=/dev/ttyS0
+        fi
+        /usr/bin/dhcpcd "$dhcp_arg" -1 -t 30 "$iface" >>"$out" 2>&1 || \
             warn "dhcpcd failed on $iface"
         if [ "$family" = "ipv6" ]; then
             if have_ipv6; then
@@ -146,40 +158,24 @@ run_dhcp() {
     [ "$got" -eq 1 ]
 }
 
-# Connect under one session keyring. The initramfs has no login session, so a
-# bare keyctl call gets a throwaway session: the PSK injected by nvmeof-connect
-# would never be possessed and newer kernels hand tlshd a key serial it is not
-# allowed to read. tlshd and the connect step therefore share one session.
+# Run tlshd and the connect step in the shared session keyring provided by
+# nvmeof-runtime, preserving the connect status for run_hook.
 connect_session() {
-    local out=/run/nvmeof-connect.out rc line
+    local out=/run/nvmeof-connect.out rc=0 line
     rm -f "$out" /run/nvmeof-connect.rc
-    if [ -x /usr/sbin/tlshd ] && command -v keyctl >/dev/null 2>&1; then
-        keyctl session - sh -c '
-            /usr/sbin/tlshd -c /etc/tlshd/config >/dev/kmsg 2>&1 &
-            sleep 1
-            /bin/sh /usr/local/sbin/nvmeof-connect --connect --verbose
-            echo $? > /run/nvmeof-connect.rc
-        ' > "$out" 2>&1 || true
-    else
-        [ -x /usr/sbin/tlshd ] || warn "tlshd missing, kernel TLS will fail"
-        /bin/sh /usr/local/sbin/nvmeof-connect --connect --verbose > "$out" 2>&1
-        echo $? > /run/nvmeof-connect.rc
-    fi
-    rc=$(cat /run/nvmeof-connect.rc 2>/dev/null || echo unknown)
+    nvmeof_connect_session --connect --verbose > "$out" 2>&1 || rc=$?
+    echo "$rc" > /run/nvmeof-connect.rc
     if [ -s "$out" ]; then
         while IFS= read -r line; do
             [ -n "$line" ] && log "$line"
         done < "$out"
     fi
     log "nvmeof-connect --connect rc=$rc"
-    case "$rc" in
-    ''|*[!0-9]*) return 1 ;;
-    esac
-    [ "$rc" -eq 0 ]
+    return "$rc"
 }
 
 run_hook() {
-    local tbl family
+    local tbl family rc
     log "enter; cmdline: $(cat /proc/cmdline 2>/dev/null)"
     [ -e /run/nvmeof-done ] && return 0
     if ! cmdline_has nvmeof_auto; then
@@ -190,7 +186,7 @@ run_hook() {
 
     tbl=/sys/firmware/acpi/tables
     log "acpi tables: $(ls "$tbl" 2>/dev/null | tr '\n' ' ')"
-    if [ ! -e "$tbl/NBFT" ] && ! ls "$tbl"/NBCT* >/dev/null 2>&1; then
+    if ! ls "$tbl"/NBFT* >/dev/null 2>&1 && ! ls "$tbl"/NBCT* >/dev/null 2>&1; then
         log "no NBFT/NBCT table; skipping"
         : > /run/nvmeof-done
         return 0
@@ -213,10 +209,24 @@ run_hook() {
     modprobe -q tls 2>/dev/null || true
     modprobe -q nvme_keyring 2>/dev/null || true
 
-    if ! family="$(target_adrfam)"; then
+    rc=0
+    family="$(target_adrfam)" || rc=$?
+    case "$rc" in
+    0) ;;
+    1)
+        log "no NVMe-oF target in NBFT/NBCT; skipping"
+        : > /run/nvmeof-done
+        return 0
+        ;;
+    2)
         log "ERROR: cannot determine a single target address family (mixed IPv4/IPv6 targets unsupported); refusing to boot"
         return 1
-    fi
+        ;;
+    *)
+        log "ERROR: invalid NBFT/NBCT table; refusing to boot"
+        return 1
+        ;;
+    esac
     log "target address family: $family"
     if ! nvmeof_load_nbft_entries; then
         log "ERROR: NBFT parse failed"
@@ -231,7 +241,10 @@ run_hook() {
     else
         log "static NBFT config; skip DHCP"
     fi
-    nvmeof_apply_static_nbft
+    if ! nvmeof_apply_static_nbft; then
+        log "ERROR: static NBFT configuration failed"
+        return 1
+    fi
 
     log "waiting for $family"
     if ! nvmeof_wait_net "$family"; then
