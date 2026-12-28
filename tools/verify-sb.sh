@@ -9,16 +9,16 @@
 # Checks:
 #   - every *.efi in output-dir is named *-sb.efi (no unsigned artifact mixed in)
 #   - every *-sb.efi carries a valid signature from the signing certificate
-#   - SHA256SUMS matches the files on disk
+#   - SHA256SUMS matches the files on disk and lists exactly the expected set
 #   - manifest.json carries the frozen multi-artifact shape:
 #     artifacts.snponly and artifacts.ipxe with file/sha256/size,
 #     noshell_artifacts (empty or both no-shell artifacts), signer,
 #     boot_ca_sha256, boot_https_port, tofu=false, built_at and
 #     controller_source=dynamic (controller fields null) or fixed (consistent
 #     normalized usable address and URI host); no legacy single-artifact fields
-#   - every EFI copy under pxe-uefi/ and direct-uefi/ matches the manifest
-#     artifact bytes and size
-#   - no private key or PEM material is present in output-dir
+#   - every listed artifact exists under pxe-uefi/ and direct-uefi/ and matches
+#     the manifest bytes and size; no file outside that expected set is present
+#   - no private key or PEM private-key material is present in output-dir
 set -euo pipefail
 
 usage() {
@@ -68,10 +68,38 @@ done
 [[ -f "$DIR/SHA256SUMS" ]] || { echo "verify-sb: missing SHA256SUMS" >&2; exit 1; }
 ( cd "$DIR" && sha256sum -c SHA256SUMS )
 
-if find "$DIR" -type f \( -name '*.key' -o -name '*.pem' \) | grep -q .; then
-  echo "verify-sb: private key material found in output directory" >&2
-  exit 1
-fi
+python3 - "$DIR" <<'PYSECRET'
+import os
+import re
+import sys
+
+directory = sys.argv[1]
+private_pem = re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+matches = []
+for root, _dirs, files in os.walk(directory):
+    for name in sorted(files):
+        path = os.path.join(root, name)
+        rel = os.path.relpath(path, directory)
+        if name.lower().endswith((".key", ".pem")):
+            matches.append(f"{rel} (key/PEM extension)")
+            continue
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read()
+        except OSError as exc:
+            print(f"verify-sb: cannot read {rel}: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if private_pem.search(data):
+            matches.append(f"{rel} (PEM private key content)")
+if matches:
+    for item in matches[:10]:
+        print(f"verify-sb: {item}", file=sys.stderr)
+    if len(matches) > 10:
+        print(f"verify-sb: ... and {len(matches) - 10} more", file=sys.stderr)
+    print("verify-sb: private key material found in output directory",
+          file=sys.stderr)
+    sys.exit(1)
+PYSECRET
 
 expected_signer="$(openssl x509 -in "$CERT" -noout -subject -nameopt RFC2253 | sed 's/^subject=//')"
 expected_ca_fp=""
@@ -286,15 +314,34 @@ checked += validate_artifact_map("noshell_artifacts", NOSHELL_ARTIFACT_FILES)
 manifest_files = {filename: (label, sha, size)
                   for label, filename, sha, size in checked}
 
+copy_dirs = ("pxe-uefi", "direct-uefi")
+expected_files = {"manifest.json", "SHA256SUMS"}
+expected_files.update(manifest_files)
+for copy_dir in copy_dirs:
+    for filename in manifest_files:
+        expected_files.add(f"{copy_dir}/{filename}")
+
+present = set()
 for root, _dirs, files in os.walk(directory):
     for filename in files:
         rel = os.path.relpath(os.path.join(root, filename), directory)
-        if not filename.lower().endswith(".efi"):
-            continue
-        if filename not in manifest_files:
-            fail(f"EFI artifact not listed in manifest: {rel}")
-        path = os.path.join(root, filename)
-        label, expected_sha, expected_size = manifest_files[filename]
+        present.add(rel.replace(os.sep, "/"))
+
+for rel in sorted(present):
+    base = rel.rsplit("/", 1)[-1]
+    if base.lower().endswith(".efi") and base not in manifest_files:
+        fail(f"EFI artifact not listed in manifest: {rel}")
+
+for rel in sorted(expected_files - present):
+    if "/" in rel:
+        fail(f"missing required copy: {rel}")
+    fail(f"missing required output file: {rel}")
+
+for copy_dir in copy_dirs:
+    for filename, (label, expected_sha, expected_size) in sorted(
+            manifest_files.items()):
+        rel = f"{copy_dir}/{filename}"
+        path = os.path.join(directory, copy_dir, filename)
         actual_sha = sha256_file(path)
         actual_size = os.path.getsize(path)
         if actual_sha != expected_sha or actual_size != expected_size:
@@ -302,6 +349,40 @@ for root, _dirs, files in os.walk(directory):
                 f"{rel} does not match manifest {label}: "
                 f"sha256={actual_sha!r} size={actual_size!r}"
             )
+
+unexpected = sorted(present - expected_files)
+if unexpected:
+    fail("unexpected file(s) in output directory: " + ", ".join(unexpected))
+
+sums_path = os.path.join(directory, "SHA256SUMS")
+sums_entries = {}
+with open(sums_path, encoding="utf-8") as handle:
+    for lineno, raw in enumerate(handle, 1):
+        line = raw.rstrip("\n")
+        if not line:
+            continue
+        match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](.+)", line)
+        if not match:
+            fail(f"SHA256SUMS line {lineno} is malformed")
+        digest, listed = match.groups()
+        if listed.startswith("./"):
+            listed = listed[2:]
+        if listed in sums_entries:
+            fail(f"SHA256SUMS lists {listed} more than once")
+        sums_entries[listed] = digest.lower()
+
+expected_sums = expected_files - {"SHA256SUMS"}
+missing_sums = sorted(expected_sums - set(sums_entries))
+unexpected_sums = sorted(set(sums_entries) - expected_sums)
+if missing_sums or unexpected_sums:
+    fail(
+        "SHA256SUMS does not match the output file set: "
+        f"missing={missing_sums} unexpected={unexpected_sums}"
+    )
+for rel, digest in sorted(sums_entries.items()):
+    actual_sha = sha256_file(os.path.join(directory, rel))
+    if digest != actual_sha:
+        fail(f"SHA256SUMS mismatch for {rel}: {digest!r} != {actual_sha!r}")
 
 print(
     "verify-sb: manifest OK ("

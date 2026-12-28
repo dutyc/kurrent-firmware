@@ -127,7 +127,19 @@ while IFS='|' read -r distro kind pkg_name url pkg_sha member efi_sha; do
         [ -f "$pkg" ] || die "package not found: $pkg"
     else
         pkg=$CACHE/$pkg_name
-        [ -f "$pkg" ] || fetch "$url" "$pkg"
+        if [ ! -f "$pkg" ]; then
+            tmp_pkg=$(mktemp "${CACHE}/.${pkg_name}.XXXXXX") ||
+                die "cannot create temporary file for $pkg_name"
+            trap 'rm -f "$tmp_pkg"' EXIT
+            fetch "$url" "$tmp_pkg"
+            got=$(sha256 "$tmp_pkg")
+            [ "$got" = "$pkg_sha" ] ||
+                die "$pkg_name sha256 $got, expected $pkg_sha"
+            chmod 0644 "$tmp_pkg"
+            mv -f "$tmp_pkg" "$pkg"
+            tmp_pkg=
+            trap - EXIT
+        fi
     fi
     got=$(sha256 "$pkg")
     [ "$got" = "$pkg_sha" ] ||

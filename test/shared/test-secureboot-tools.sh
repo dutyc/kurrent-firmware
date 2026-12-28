@@ -98,6 +98,8 @@ expected = {
     "sbenroll_pk_esl": esl([pk_cert], owner),
     "sbenroll_kek_esl": esl([kek_cert], owner),
     "sbenroll_db_esl": esl([db_cert, ms_cert], owner),
+    "sbenroll_db_cert_esl": esl([db_cert], owner),
+    "sbenroll_db_ms_ca_esl": esl([ms_cert], owner),
 }
 for name, data in expected.items():
     if arrays.get(name) != data:
@@ -107,13 +109,18 @@ pkcs7_guid = uuid.UUID("4aafd29d-68df-49ee-8aa9-347d375665a7").bytes_le
 global_guid = uuid.UUID("8be4df61-93ca-11d2-aa0d-00e098032b8c").bytes_le
 db_guid = uuid.UUID("d719b2cb-3d3a-4596-a3bc-dad00e67656f").bytes_le
 attrs = 0x27  # NV | BS | RT | TIME_BASED_AUTHENTICATED_WRITE_ACCESS
+append_attrs = 0x67  # attrs | APPEND_WRITE
 
 specs = (
-    ("pk_auth", "PK", global_guid, pk_cert, "pk_esl"),
-    ("kek_auth", "KEK", global_guid, pk_cert, "kek_esl"),
-    ("db_auth", "db", db_guid, kek_cert, "db_esl"),
+    ("pk_auth", "PK", global_guid, pk_cert, "pk_esl", attrs),
+    ("kek_auth", "KEK", global_guid, pk_cert, "kek_esl", attrs),
+    ("kek_append_auth", "KEK", global_guid, pk_cert, "kek_esl", append_attrs),
+    ("db_auth", "db", db_guid, kek_cert, "db_esl", attrs),
+    ("db_append_auth", "db", db_guid, kek_cert, "db_esl", append_attrs),
+    ("db_cert_append_auth", "db", db_guid, kek_cert, "db_cert_esl", append_attrs),
+    ("db_ms_ca_append_auth", "db", db_guid, kek_cert, "db_ms_ca_esl", append_attrs),
 )
-for name, var_name, vendor_guid, signer_cert, esl_name in specs:
+for name, var_name, vendor_guid, signer_cert, esl_name, spec_attrs in specs:
     blob = arrays.get("sbenroll_" + name)
     if blob is None or len(blob) < 40:
         fail(f"sbenroll_{name} missing or truncated")
@@ -134,7 +141,7 @@ for name, var_name, vendor_guid, signer_cert, esl_name in specs:
         fail(f"sbenroll_{name} payload differs from sbenroll_{esl_name}")
     if der(signer_cert) not in p7:
         fail(f"sbenroll_{name} does not carry the expected signer certificate")
-    content = var_name.encode("utf-16le") + vendor_guid + struct.pack("<I", attrs)
+    content = var_name.encode("utf-16le") + vendor_guid + struct.pack("<I", spec_attrs)
     content += timestamp + payload
     def der_length(value):
         if value < 0x80:
@@ -607,6 +614,57 @@ rm -rf "$work"
 cp -a "$TMP/valid" "$work"
 mutate_manifest "$work" 'doc["controller_source"] = "unknown"'
 expect_fail "verify-sb rejects an unknown controller_source" "unsupported controller_source" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+printf '%s\n' '-----BEGIN PRIVATE KEY-----' 'ZmFrZQ==' '-----END PRIVATE KEY-----' \
+    > "$work/notes.txt"
+expect_fail "verify-sb rejects PEM private-key content without a key extension" "key material" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mkdir -p "$work/many/nested"
+for i in $(seq 1 2000); do
+    printf 'fake\n' > "$work/many/nested/leak-$(printf '%04d' "$i").pem"
+    printf '%s\n' '-----BEGIN EC PRIVATE KEY-----' 'ZmFrZQ==' \
+        '-----END EC PRIVATE KEY-----' > "$work/many/nested/secret-$(printf '%04d' "$i").txt"
+done
+expect_fail "verify-sb rejects many key hits without losing the pipefail result" "key material" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+printf 'stray\n' > "$work/stray.txt"
+expect_fail "verify-sb rejects an extra file not listed in the manifest" "unexpected file" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+printf 'stray\n' > "$work/pxe-uefi/stray.txt"
+expect_fail "verify-sb rejects an extra file inside pxe-uefi/" "unexpected file" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+rm -f "$work/pxe-uefi/snponly-sb.efi"
+refresh_sums "$work"
+expect_fail "verify-sb requires the pxe-uefi copy to exist" "missing required copy" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+rm -f "$work/direct-uefi/ipxe-sb.efi"
+refresh_sums "$work"
+expect_fail "verify-sb requires the direct-uefi copy to exist" "missing required copy" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+grep -Fv '  ./manifest.json' "$work/SHA256SUMS" > "$TMP/sums-short"
+mv "$TMP/sums-short" "$work/SHA256SUMS"
+expect_fail "verify-sb requires SHA256SUMS to list every output file" "SHA256SUMS does not match" \
     bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
 
 if [ "$fail" -eq 0 ]; then
