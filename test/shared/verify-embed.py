@@ -6,7 +6,9 @@ the shared golden-common library, and either the Secure Boot shim/GRUB pair or
 the generic GRUB BOOTX64 image so it can run as a single file on the golden
 image. A stale copy silently ships an old component, so check the decoded
 SHA-256 against the repository sources, the verified dist/sb payloads, and the
-pinned generic EFI image.
+pinned generic EFI image. Secure Boot components are also verified against the
+EFI SHA-256 values in sb-components.lock and the component SHA256SUMS manifest,
+so a lock or asset mismatch fails verification.
 
 Usage: python3 test/shared/verify-embed.py [--dir DIR] [--efi FILE] [--sb-dir DIR]
 
@@ -24,7 +26,7 @@ import sys
 
 repo = pathlib.Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(repo / "golden" / "shared"))
-from sb_lock import distros  # noqa: E402
+from sb_lock import check_components, distros  # noqa: E402
 
 templates = sorted(repo.glob("golden/*/golden-image-setup-*.sh"))
 
@@ -89,14 +91,24 @@ def main():
     )
     args = parser.parse_args()
 
+    failed = False
+    if SB_DISTROS:
+        errors = check_components(args.sb_dir)
+        if errors:
+            for error in errors:
+                print(f"FAIL {error}")
+            failed = True
+        else:
+            print(f"ok   {args.sb_dir}: components match lock and SHA256SUMS")
+
     efi = args.efi
     if not efi.is_file():
         sys.exit(f"ERROR: GRUB EFI missing: {efi}")
     got = hashlib.sha256(efi.read_bytes()).hexdigest()
     want = lock_sha256()
-    failed = got != want
-    if failed:
+    if got != want:
         print(f"FAIL {efi}: sha256 {got} != lock {want}")
+        failed = True
     else:
         print(f"ok   {efi.name}: sha256 matches lock")
 
