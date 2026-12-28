@@ -1,13 +1,13 @@
-# 构建产物
+# Build artifacts
 dist/
 
-# 上游源码缓存
+# Upstream source cache
 .cache/
 
-# 诊断固件与临时验证文件
+# Diagnostic firmware and temporary verification files
 diag/
 
-# 杂项
+# Miscellaneous
 *.log
 
 thirdparty/
@@ -17,7 +17,7 @@ thirdparty/
 
 AGENTS.md
 
-# Python 缓存
+# Python cache
 __pycache__/
 .local/
 
