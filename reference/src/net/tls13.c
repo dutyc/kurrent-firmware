@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 LECREATE <lecreate@foxmail.com>.
+ * Copyright (C) 2026 kurrent-firmware project contributors.
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License as
@@ -75,8 +75,8 @@ int ( * tls13_psk_open_socket ) ( struct interface *xfer, int semantics,
 				  struct sockaddr *local ) =
 	xfer_open_named_socket;
 
-/** Maximum size of a ClientHello handshake message */
-#define TLS13_MAX_CLIENT_HELLO 512
+/** Maximum size of a reassembled handshake message */
+#define TLS13_MAX_HANDSHAKE 1024
 
 /** Maximum plaintext record length accepted from the peer */
 #define TLS13_MAX_PLAINTEXT 8192
@@ -170,6 +170,11 @@ struct tls13_psk {
 	uint8_t rx[TLS13_MAX_RECORD];
 	/** Length of received data */
 	size_t rx_len;
+
+	/** Handshake message reassembly buffer */
+	uint8_t hs_rx[TLS13_MAX_HANDSHAKE];
+	/** Length of pending handshake message data */
+	size_t hs_rx_len;
 };
 
 /**
@@ -240,6 +245,7 @@ static struct io_buffer * tls13_psk_client_hello ( struct tls13_psk *tls ) {
 	struct io_buffer *iobuf;
 	uint8_t random[32];
 	uint8_t *ch;
+	size_t max_len;
 	size_t len;
 	int rc;
 
@@ -247,15 +253,18 @@ static struct io_buffer * tls13_psk_client_hello ( struct tls13_psk *tls ) {
 	if ( ( rc = rbg_generate ( NULL, 0, 0, random, sizeof ( random ) ) ) != 0 )
 		return NULL;
 
-	/* Allocate buffer for the record header and ClientHello */
-	iobuf = alloc_iob ( sizeof ( *header ) + TLS13_MAX_CLIENT_HELLO );
+	/* Allocate exactly the space required for this identity */
+	max_len = tls13_client_hello_len ( tls->identity_len );
+	if ( ! max_len )
+		return NULL;
+	iobuf = alloc_iob ( sizeof ( *header ) + max_len );
 	if ( ! iobuf )
 		return NULL;
 	header = iob_put ( iobuf, sizeof ( *header ) );
-	ch = iob_put ( iobuf, TLS13_MAX_CLIENT_HELLO );
+	ch = iob_put ( iobuf, max_len );
 
 	/* Construct ClientHello */
-	len = tls13_client_hello ( ch, TLS13_MAX_CLIENT_HELLO, random,
+	len = tls13_client_hello ( ch, max_len, random,
 				   tls->hs.key.public_key, tls->psk,
 				   tls->psk_len, tls->identity,
 				   tls->identity_len, tls->hs.binder_label );
@@ -263,7 +272,7 @@ static struct io_buffer * tls13_psk_client_hello ( struct tls13_psk *tls ) {
 		free_iob ( iobuf );
 		return NULL;
 	}
-	iob_unput ( iobuf, ( TLS13_MAX_CLIENT_HELLO - len ) );
+	iob_unput ( iobuf, ( max_len - len ) );
 
 	/* Construct record header */
 	header->type = TLS_TYPE_HANDSHAKE;
@@ -467,65 +476,103 @@ static int tls13_psk_server_finished ( struct tls13_psk *tls, const void *msg,
 }
 
 /**
+ * Handle one complete handshake message
+ *
+ * @v tls		TLS connection
+ * @v msg		Handshake message
+ * @v total		Length of handshake message
+ * @ret rc		Return status code
+ */
+static int tls13_psk_handshake_msg ( struct tls13_psk *tls, const uint8_t *msg,
+				     size_t total ) {
+	unsigned int type = msg[0];
+	int rc;
+
+	switch ( type ) {
+
+	case TLS_SERVER_HELLO:
+		if ( ( rc = tls13_psk_server_hello ( tls, msg,
+						     total ) ) != 0 )
+			return rc;
+		break;
+
+	case TLS_ENCRYPTED_EXTENSIONS:
+		if ( ( rc = tls13_handshake_update ( &tls->hs, msg,
+						     total ) ) != 0 )
+			return rc;
+		break;
+
+	case TLS_FINISHED:
+		if ( ( rc = tls13_psk_server_finished ( tls, msg,
+							total ) ) != 0 )
+			return rc;
+		break;
+
+	case TLS_NEW_SESSION_TICKET:
+		/* Post-handshake message; ignored (no resumption) */
+		break;
+
+	default:
+		DBGC ( tls, "TLS13 %p unexpected handshake type %d\n",
+		       tls, type );
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+/**
  * Handle handshake messages
  *
  * @v tls		TLS connection
  * @v data		Handshake messages
  * @v len		Length of handshake messages
  * @ret rc		Return status code
+ *
+ * Handshake messages may be split across TLS records (RFC 8446
+ * section 5.1) and several messages may share one record.  Bytes are
+ * accumulated until a complete message is available before dispatch.
  */
 static int tls13_psk_handshake ( struct tls13_psk *tls, const void *data,
 				 size_t len ) {
-	const uint8_t *msg = data;
-	size_t remaining = len;
-	unsigned int type;
+	const uint8_t *src = data;
+	size_t chunk;
 	size_t msg_len;
 	size_t total;
 	int rc;
 
-	while ( remaining >= 4 ) {
-		type = msg[0];
-		msg_len = ( ( ( size_t ) msg[1] << 16 ) | ( ( size_t ) msg[2] << 8 )
-			    | msg[3] );
-		total = ( 4 + msg_len );
-		if ( total > remaining ) {
-			DBGC ( tls, "TLS13 %p fragmentated handshake message\n",
-			       tls );
+	while ( len ) {
+		chunk = ( sizeof ( tls->hs_rx ) - tls->hs_rx_len );
+		if ( chunk > len )
+			chunk = len;
+		memcpy ( &tls->hs_rx[tls->hs_rx_len], src, chunk );
+		tls->hs_rx_len += chunk;
+		src += chunk;
+		len -= chunk;
+
+		while ( tls->hs_rx_len >= 4 ) {
+			msg_len = ( ( ( size_t ) tls->hs_rx[1] << 16 ) |
+				    ( ( size_t ) tls->hs_rx[2] << 8 ) |
+				    tls->hs_rx[3] );
+			total = ( 4 + msg_len );
+			if ( total > sizeof ( tls->hs_rx ) ) {
+				DBGC ( tls, "TLS13 %p handshake message too large\n",
+				       tls );
+				return -EINVAL;
+			}
+			if ( tls->hs_rx_len < total )
+				break;
+			if ( ( rc = tls13_psk_handshake_msg ( tls, tls->hs_rx,
+							      total ) ) != 0 )
+				return rc;
+			memmove ( tls->hs_rx, &tls->hs_rx[total],
+				  ( tls->hs_rx_len - total ) );
+			tls->hs_rx_len -= total;
+		}
+		if ( len && ( tls->hs_rx_len == sizeof ( tls->hs_rx ) ) ) {
+			DBGC ( tls, "TLS13 %p handshake buffer full\n", tls );
 			return -EINVAL;
 		}
-
-		switch ( type ) {
-
-		case TLS_SERVER_HELLO:
-			if ( ( rc = tls13_psk_server_hello ( tls, msg,
-							     total ) ) != 0 )
-				return rc;
-			break;
-
-		case TLS_ENCRYPTED_EXTENSIONS:
-			if ( ( rc = tls13_handshake_update ( &tls->hs, msg,
-							     total ) ) != 0 )
-				return rc;
-			break;
-
-		case TLS_FINISHED:
-			if ( ( rc = tls13_psk_server_finished ( tls, msg,
-								total ) ) != 0 )
-				return rc;
-			break;
-
-		case TLS_NEW_SESSION_TICKET:
-			/* Post-handshake message; ignored (no resumption) */
-			break;
-
-		default:
-			DBGC ( tls, "TLS13 %p unexpected handshake type %d\n",
-			       tls, type );
-			return -EINVAL;
-		}
-
-		msg += total;
-		remaining -= total;
 	}
 
 	return 0;
@@ -861,6 +908,11 @@ int add_tls13_psk ( struct interface *xfer, const void *psk, size_t psk_len,
 		goto err_identity;
 	}
 	tls->identity_len = strlen ( tls->identity );
+	if ( ! tls13_client_hello_len ( tls->identity_len ) ) {
+		DBGC ( tls, "TLS13 %p identity too long\n", tls );
+		rc = -EINVAL;
+		goto err_identity;
+	}
 
 	/* Initialise handshake context and generate an ephemeral key */
 	tls13_handshake_init ( &tls->hs, tls->digest, tls->psk, tls->psk_len,

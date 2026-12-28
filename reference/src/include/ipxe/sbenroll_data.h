@@ -11,6 +11,8 @@
  * touching the firmware variables.
  */
 
+FILE_LICENCE ( GPL2_OR_LATER_OR_UBDL );
+
 /** No enrollment descriptors are embedded */
 #define SBENROLL_ENROLL_DATA 0
 

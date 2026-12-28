@@ -1,6 +1,6 @@
 # kurrent-firmware 0008: non-volatile settings commands
 #
-# Copyright (C) 2026 LECREATE <lecreate@foxmail.com>
+# Copyright (C) 2026 kurrent-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # The nvclear command implementation (src/hci/commands/nvclear_cmd.c) is

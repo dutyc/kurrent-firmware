@@ -1,6 +1,6 @@
 # kurrent-firmware 0007: TOFU TLS fingerprint chain
 #
-# Copyright (C) 2026 LECREATE <lecreate@foxmail.com>
+# Copyright (C) 2026 kurrent-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # The TOFU implementation (src/net/tofu.c, src/include/ipxe/tofu.h) is
@@ -25,7 +25,7 @@ new file mode 100644
 index 000000000..c948e667d
 --- /dev/null
 +++ b/src/include/ipxe/tofu.h
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,21 @@
 +#ifndef _IPXE_TOFU_H
 +#define _IPXE_TOFU_H
 +
@@ -34,6 +34,8 @@ index 000000000..c948e667d
 + * Trust On First Use (TOFU)
 + *
 + */
++
++FILE_LICENCE ( GPL2_OR_LATER_OR_UBDL );
 +
 +#include <ipxe/sha256.h>
 +#include <ipxe/x509.h>

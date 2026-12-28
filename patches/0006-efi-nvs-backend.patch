@@ -1,6 +1,6 @@
 # kurrent-firmware 0006: EFI variable NVS backend
 #
-# Copyright (C) 2026 LECREATE <lecreate@foxmail.com>
+# Copyright (C) 2026 kurrent-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # The new settings backend (src/interface/efi/efi_nvs.c) is an original

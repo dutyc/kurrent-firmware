@@ -1,6 +1,6 @@
 # kurrent-firmware 0009: NVMe boot credentials table (NBCT)
 #
-# Copyright (C) 2026 LECREATE <lecreate@foxmail.com>
+# Copyright (C) 2026 kurrent-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # The NBCT implementation (src/drivers/block/nbct.c,
@@ -13,31 +13,32 @@
 
 diff --git a/src/drivers/block/nbct.c b/src/drivers/block/nbct.c
 new file mode 100644
-index 000000000..d235e1d7d
+index 00000000..18e25ab2
 --- /dev/null
 +++ b/src/drivers/block/nbct.c
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,250 @@
 +/*
 + * Copyright (C) 2026 kurrent-firmware project contributors.
 + *
-+ * This program is free software; you can redistribute it and/or
-+ * modify it under the terms of the GNU General Public License as
-+ * published by the Free Software Foundation; either version 2 of the
-+ * License, or any later version.
++ * Permission is hereby granted, free of charge, to any person
++ * obtaining a copy of this software and associated documentation
++ * files (the "Software"), to deal in the Software without
++ * restriction, including without limitation the rights to use, copy,
++ * modify, merge, publish, distribute, sublicense, and/or sell copies
++ * of the Software, and to permit persons to whom the Software is
++ * furnished to do so, subject to the following conditions:
 + *
-+ * This program is distributed in the hope that it will be useful, but
-+ * WITHOUT ANY WARRANTY; without even the implied warranty of
-+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-+ * General Public License for more details.
++ * The above copyright notice and this permission notice shall be
++ * included in all copies or substantial portions of the Software.
 + *
-+ * You should have received a copy of the GNU General Public License
-+ * along with this program; if not, write to the Free Software
-+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA
-+ * 02110-1301, USA.
-+ *
-+ * You can also choose to distribute this program under the terms of
-+ * the Unmodified Binary Distribution Licence (as given in the file
-+ * COPYING.UBDL), provided that you have satisfied its requirements.
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
++ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
++ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
++ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++ * SOFTWARE.
 + */
 +
 +FILE_LICENCE ( BSD2 );
@@ -58,16 +59,20 @@ index 000000000..d235e1d7d
 + *
 + * NVMe boot credentials table (NBCT)
 + *
-+ * 固件在 sanboot 挂载 NVMe-oF 盘后，把会话级认证凭据
-+ * （DH-HMAC-CHAP secret、host NQN）写入自定义 ACPI 表 NBCT，
-+ * 供内核/initramfs 接力阶段读取后逐条 `nvme connect` 附加
-+ * （--nkey/--hostnqn），避免内核侧二次网络获取凭证。
++ * After sanboot mounts an NVMe-oF disk, the firmware writes session
++ * authentication credentials (DH-HMAC-CHAP secret, host NQN) to the
++ * custom ACPI table NBCT so the kernel/initramfs handoff stage can
++ * read them and attach each connection with `nvme connect`
++ * (--nkey/--hostnqn), avoiding a second network fetch of credentials
++ * on the kernel side.
 + *
-+ * 表内容为会话级资产：仅存于内存（ACPI 表），不落 NVRAM，
-+ * 随引导会话消亡，符合无状态盘原则。设计参照 iBFT 的
-+ * acpi_model 注册模式（iSCSI 会话经 acpi_describe 注册，
-+ * efi_block_describe 触发 acpi_install 重装）；记录采用
-+ * 定长结构，便于 initramfs 以 POSIX sh + dd 按固定偏移解析。
++ * The table holds session-scoped assets: it exists only in memory (the
++ * ACPI table), is never persisted to NVRAM, and disappears with the
++ * boot session, matching the stateless-disk principle. The design
++ * follows iBFT's acpi_model registration pattern (iSCSI sessions are
++ * registered via acpi_describe, and efi_block_describe triggers
++ * acpi_install reinstallation); records use fixed-width structures so
++ * initramfs can parse fixed offsets with POSIX sh + dd.
 + */
 +
 +/** NBCT table signature */
@@ -83,7 +88,7 @@ index 000000000..d235e1d7d
 +#define NBCT_HOSTNQN_LEN 256
 +#define NBCT_SECRET_LEN 320
 +#define NBCT_TLS_TRSVCID_LEN 16
-+#define NBCT_TLS_PSK_LEN 128
++#define NBCT_TLS_PSK_LEN 132
 +
 +/** NBCT table body header */
 +struct nbct_header {
@@ -129,6 +134,28 @@ index 000000000..d235e1d7d
 +	if ( ! nvmetcp->subsystem_nqn )
 +		return -EAGAIN;
 +
++	return 0;
++}
++
++/**
++ * Copy one NBCT string field
++ *
++ * @v field		Destination field
++ * @v field_len		Destination field size including NUL
++ * @v value		Source string, or NULL
++ * @v name		Field name for diagnostics
++ * @ret rc		Return status code
++ */
++static int nbct_set_string ( char *field, size_t field_len, const char *value,
++			     const char *name ) {
++
++	if ( ! value )
++		return 0;
++	if ( strlen ( value ) >= field_len ) {
++		DBG ( "NBCT %s too long\n", name );
++		return -ENOSPC;
++	}
++	snprintf ( field, field_len, "%s", value );
 +	return 0;
 +}
 +
@@ -179,24 +206,37 @@ index 000000000..d235e1d7d
 +	list_for_each_entry ( nvmetcp, &nbct_model.descs, desc.list ) {
 +		entry = ( ( void * ) ( hdr + 1 ) + ( i * NBCT_ENTRY_LEN ) );
 +		entry->index = cpu_to_le16 ( i );
-+		snprintf ( entry->traddr, sizeof ( entry->traddr ), "%s",
-+			   nvmetcp->target_host );
 +		snprintf ( entry->trsvcid, sizeof ( entry->trsvcid ), "%d",
 +			   nvmetcp->target_port );
-+		snprintf ( entry->nqn, sizeof ( entry->nqn ), "%s",
-+			   nvmetcp->subsystem_nqn );
-+		snprintf ( entry->hostnqn, sizeof ( entry->hostnqn ), "%s",
-+			   nvmetcp->host_nqn );
-+		if ( nvmetcp->secret )
-+			snprintf ( entry->secret, sizeof ( entry->secret ),
-+				   "%s", nvmetcp->secret );
-+		if ( nvmetcp->tls_trsvcid )
-+			snprintf ( entry->tls_trsvcid,
-+				   sizeof ( entry->tls_trsvcid ), "%s",
-+				   nvmetcp->tls_trsvcid );
-+		if ( nvmetcp->tls_psk )
-+			snprintf ( entry->tls_psk, sizeof ( entry->tls_psk ),
-+				   "%s", nvmetcp->tls_psk );
++		if ( ( rc = nbct_set_string ( entry->traddr,
++					      sizeof ( entry->traddr ),
++					      nvmetcp->target_host,
++					      "traddr" ) ) != 0 )
++			goto err_fill;
++		if ( ( rc = nbct_set_string ( entry->nqn, sizeof ( entry->nqn ),
++					      nvmetcp->subsystem_nqn,
++					      "nqn" ) ) != 0 )
++			goto err_fill;
++		if ( ( rc = nbct_set_string ( entry->hostnqn,
++					      sizeof ( entry->hostnqn ),
++					      nvmetcp->host_nqn,
++					      "hostnqn" ) ) != 0 )
++			goto err_fill;
++		if ( ( rc = nbct_set_string ( entry->secret,
++					      sizeof ( entry->secret ),
++					      nvmetcp->secret,
++					      "secret" ) ) != 0 )
++			goto err_fill;
++		if ( ( rc = nbct_set_string ( entry->tls_trsvcid,
++					      sizeof ( entry->tls_trsvcid ),
++					      nvmetcp->tls_trsvcid,
++					      "tls_trsvcid" ) ) != 0 )
++			goto err_fill;
++		if ( ( rc = nbct_set_string ( entry->tls_psk,
++					      sizeof ( entry->tls_psk ),
++					      nvmetcp->tls_psk,
++					      "tls_psk" ) ) != 0 )
++			goto err_fill;
 +		i++;
 +	}
 +
@@ -209,6 +249,16 @@ index 000000000..d235e1d7d
 +
 +	free ( acpi );
 +	return 0;
++
++ err_fill:
++	free ( acpi );
++	return rc;
++}
++
++/* Test-only entry point for the table builder */
++int nbct_test_install ( int ( * install ) ( struct acpi_header *acpi ) ) {
++
++	return nbct_install ( install );
 +}
 +
 +/** NBCT model */
@@ -218,7 +268,7 @@ index 000000000..d235e1d7d
 +	.install = nbct_install,
 +};
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index 6ce8bac85..56073561b 100644
+index 6ce8bac8..56073561 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
 @@ -461,6 +461,7 @@ FILE_SECBOOT ( PERMITTED );
@@ -231,12 +281,39 @@ index 6ce8bac85..56073561b 100644
  
 diff --git a/src/include/ipxe/nbct.h b/src/include/ipxe/nbct.h
 new file mode 100644
-index 000000000..08a65b297
+index 00000000..202eb08e
 --- /dev/null
 +++ b/src/include/ipxe/nbct.h
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,48 @@
 +#ifndef _IPXE_NBCT_H
 +#define _IPXE_NBCT_H
++
++/*
++ * Copyright (C) 2026 kurrent-firmware project contributors.
++ *
++ * Permission is hereby granted, free of charge, to any person
++ * obtaining a copy of this software and associated documentation
++ * files (the "Software"), to deal in the Software without
++ * restriction, including without limitation the rights to use, copy,
++ * modify, merge, publish, distribute, sublicense, and/or sell copies
++ * of the Software, and to permit persons to whom the Software is
++ * furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be
++ * included in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
++ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
++ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
++ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++ * SOFTWARE.
++ */
++
++FILE_LICENCE ( BSD2 );
++FILE_SECBOOT ( PERMITTED );
 +
 +/** @file
 + *
@@ -252,9 +329,12 @@ index 000000000..08a65b297
 +/** NBCT ACPI table model */
 +extern struct acpi_model nbct_model __acpi_model;
 +
++/** Test-only entry point for the table builder */
++extern int nbct_test_install ( int ( * install ) ( struct acpi_header *acpi ) );
++
 +#endif /* _IPXE_NBCT_H */
 diff --git a/src/include/ipxe/nvmetcp.h b/src/include/ipxe/nvmetcp.h
-index 8b568d416..e7aa7bb9b 100644
+index ffca63eb..0e1b24da 100644
 --- a/src/include/ipxe/nvmetcp.h
 +++ b/src/include/ipxe/nvmetcp.h
 @@ -34,6 +34,7 @@ FILE_LICENCE ( GPL2_ONLY );
@@ -275,7 +355,7 @@ index 8b568d416..e7aa7bb9b 100644
  	/* Protocol parameters (from ICResp) */
  	/** Protocol version format */
 diff --git a/src/net/tcp/nvmetcp.c b/src/net/tcp/nvmetcp.c
-index 505d3d4a9..61ccac0bb 100644
+index 1c8100f5..69504650 100644
 --- a/src/net/tcp/nvmetcp.c
 +++ b/src/net/tcp/nvmetcp.c
 @@ -45,6 +45,7 @@ FILE_LICENCE ( GPL2_ONLY );
@@ -284,10 +364,10 @@ index 505d3d4a9..61ccac0bb 100644
  #include <ipxe/nvmetcp.h>
 +#include <ipxe/nbct.h>
  
- /** Default host NQN prefix (uuid suffix appended) */
- #define NVMETCP_DEFAULT_HOST_NQN "nqn.2014-08.org.ipxe:"
-@@ -1186,6 +1187,18 @@ nvmetcp_describe ( struct nvmetcp_session *nvmetcp ) {
- 	return efi_uri_path ( nvmetcp->uri );
+ /** Default host NQN prefix (UUID or fixed suffix appended) */
+ #define NVMETCP_DEFAULT_HOST_NQN "nqn.2026-07.com.kurrent:host."
+@@ -1345,6 +1346,18 @@ size_t nvmetcp_test_device_uri ( const struct nvmetcp_session *nvmetcp,
+ 	return format_uri ( &uri, buf, len );
  }
  
 +/**
@@ -305,7 +385,7 @@ index 505d3d4a9..61ccac0bb 100644
  /** NVMe/TCP control interface operations */
  static struct interface_operation nvmetcp_control_operations[] = {
  	INTF_OP ( block_read_capacity, struct nvmetcp_session *,
-@@ -1193,6 +1206,8 @@ static struct interface_operation nvmetcp_control_operations[] = {
+@@ -1352,6 +1365,8 @@ static struct interface_operation nvmetcp_control_operations[] = {
  	INTF_OP ( block_read, struct nvmetcp_session *, nvmetcp_block_read ),
  	INTF_OP ( block_write, struct nvmetcp_session *, nvmetcp_block_write ),
  	INTF_OP ( intf_close, struct nvmetcp_session *, nvmetcp_close ),
@@ -314,7 +394,7 @@ index 505d3d4a9..61ccac0bb 100644
  	EFI_INTF_OP ( efi_describe, struct nvmetcp_session *, nvmetcp_describe ),
  };
  
-@@ -1447,6 +1462,7 @@ static int nvmetcp_open ( struct interface *parent, struct uri *uri ) {
+@@ -1654,6 +1669,7 @@ static int nvmetcp_open ( struct interface *parent, struct uri *uri ) {
  		    &nvmetcp->refcnt );
  	process_init_stopped ( &nvmetcp->process, &nvmetcp_process_desc,
  			       &nvmetcp->refcnt );
@@ -322,3 +402,95 @@ index 505d3d4a9..61ccac0bb 100644
  
  	/* Identify the first namespace */
  	nvmetcp->nsid = 1;
+diff --git a/src/tests/nvmetcp_test.c b/src/tests/nvmetcp_test.c
+index 03a4ba29..c40e5d08 100644
+--- a/src/tests/nvmetcp_test.c
++++ b/src/tests/nvmetcp_test.c
+@@ -36,7 +36,10 @@ FILE_LICENCE ( GPL2_ONLY );
+ #include <assert.h>
+ #include <errno.h>
+ #include <ipxe/test.h>
++#include <byteswap.h>
+ #include <ipxe/iobuf.h>
++#include <ipxe/list.h>
++#include <ipxe/nbct.h>
+ #include <ipxe/nvmetcp.h>
+ #include <ipxe/uri.h>
+ 
+@@ -458,6 +461,66 @@ static void nvmetcp_device_uri_test ( void ) {
+ 	}
+ }
+ 
++/** Captured NBCT installation result */
++static unsigned int nbct_test_calls;
++static uint8_t nbct_test_table[2048];
++static size_t nbct_test_len;
++
++/**
++ * Capture an installed NBCT table
++ *
++ * @v acpi		Installed ACPI table
++ * @ret rc		Return status code
++ */
++static int nbct_test_install_cb ( struct acpi_header *acpi ) {
++	uint32_t len = le32_to_cpu ( acpi->length );
++
++	nbct_test_calls++;
++	if ( len > sizeof ( nbct_test_table ) )
++		return -ENOSPC;
++	memcpy ( nbct_test_table, acpi, len );
++	nbct_test_len = len;
++	return 0;
++}
++
++/**
++ * Report an NBCT field-size and truncation test
++ */
++static void nvmetcp_nbct_test ( void ) {
++	struct nvmetcp_session nvmetcp;
++	char psk[129];
++	char long_nqn[257];
++	size_t psk_offset;
++
++	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
++	memset ( psk, 'a', ( sizeof ( psk ) - 1 ) );
++	psk[ sizeof ( psk ) - 1 ] = '\0';
++	nvmetcp.target_host = "192.0.2.1";
++	nvmetcp.target_port = 4421;
++	nvmetcp.subsystem_nqn = "nqn.2026-07.com.kurrent:disk0";
++	nvmetcp.host_nqn = "nqn.2026-07.com.kurrent:host0";
++	nvmetcp.tls_trsvcid = "4421";
++	nvmetcp.tls_psk = psk;
++	list_add_tail ( &nvmetcp.desc.list, &nbct_model.descs );
++
++	nbct_test_calls = 0;
++	nbct_test_len = 0;
++	ok ( nbct_test_install ( nbct_test_install_cb ) == 0 );
++	ok ( nbct_test_calls == 1 );
++	psk_offset = ( sizeof ( struct acpi_header ) + 4 + 996 );
++	ok ( nbct_test_len == ( sizeof ( struct acpi_header ) + 4 + 1152 ) );
++	ok ( memcmp ( &nbct_test_table[ psk_offset ], psk, 128 ) == 0 );
++	ok ( nbct_test_table[ psk_offset + 128 ] == '\0' );
++
++	memset ( long_nqn, 'x', ( sizeof ( long_nqn ) - 1 ) );
++	long_nqn[ sizeof ( long_nqn ) - 1 ] = '\0';
++	nvmetcp.host_nqn = long_nqn;
++	nbct_test_calls = 0;
++	ok ( nbct_test_install ( nbct_test_install_cb ) != 0 );
++	ok ( nbct_test_calls == 0 );
++	list_del ( &nvmetcp.desc.list );
++}
++
+ /**
+  * Report a COMMAND PDU header validation test
+  */
+@@ -1192,6 +1255,9 @@ static void nvmetcp_test_exec ( void ) {
+ 	nvmetcp_parse_host_test ();
+ 	nvmetcp_device_uri_test ();
+ 
++	/* NBCT entry formatting and field bounds */
++	nvmetcp_nbct_test ();
++
+ 	/* Command PDU header validation and receive bounds */
+ 	nvmetcp_rx_command_hlen_test ();
+ 	nvmetcp_rx_command_deliver_test ();

@@ -1,6 +1,6 @@
 # kurrent-firmware 0010: TLS 1.3 pre-shared-key client (firmware segment)
 #
-# Copyright (C) 2026 LECREATE <lecreate@foxmail.com>
+# Copyright (C) 2026 kurrent-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # Adds a TLS 1.3 (RFC 8446) pre-shared-key client to the iPXE stack, so
@@ -34,15 +34,15 @@
 # stack.  tls13_psk_open_socket() is the injection point for the mock
 # socket; production code never reassigns it.
 #
-# All modified files carry FILE_LICENCE ( GPL2_OR_LATER_OR_UBDL ); the new
-# self-tests (src/tests/tls13_test.c, src/tests/tls13_conn_test.c) follow
-# the upstream self-test licensing.
-#
-# See blueprint/nvme-tcp-tls-in-firmware.md.
+# Modified upstream files carry FILE_LICENCE ( GPL2_OR_LATER_OR_UBDL );
+# src/net/tcp/nvmetcp.c carries FILE_LICENCE ( GPL2_ONLY ) and remains
+# GPL-2.0 only.  The new files (tls13.c, tls13.h) and self-tests
+# (src/tests/tls13_test.c, src/tests/tls13_conn_test.c) carry
+# FILE_LICENCE ( GPL2_OR_LATER_OR_UBDL ).
 
 
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index 56073561b..00802de88 100644
+index 56073561..00802de8 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
 @@ -462,6 +462,8 @@ FILE_SECBOOT ( PERMITTED );
@@ -55,7 +55,7 @@ index 56073561b..00802de88 100644
  /** @} */
  
 diff --git a/src/include/ipxe/tls.h b/src/include/ipxe/tls.h
-index 4cd322d62..d8ad87872 100644
+index 4cd322d6..7996331b 100644
 --- a/src/include/ipxe/tls.h
 +++ b/src/include/ipxe/tls.h
 @@ -48,6 +48,9 @@ struct tls_header {
@@ -105,7 +105,7 @@ index 4cd322d62..d8ad87872 100644
  /** TLS authentication header */
  struct tls_auth_header {
  	/** Sequence number */
-@@ -601,6 +620,126 @@ extern struct tls_key_exchange_algorithm tls_pubkey_exchange_algorithm;
+@@ -601,6 +620,127 @@ extern struct tls_key_exchange_algorithm tls_pubkey_exchange_algorithm;
  extern struct tls_key_exchange_algorithm tls_dhe_exchange_algorithm;
  extern struct tls_key_exchange_algorithm tls_ecdhe_exchange_algorithm;
  
@@ -136,6 +136,7 @@ index 4cd322d62..d8ad87872 100644
 +extern void tls13_finished ( struct digest_algorithm *digest,
 +			     const void *secret, const void *transcript,
 +			     size_t transcript_len, void *out );
++extern size_t tls13_client_hello_len ( size_t identity_len );
 +extern size_t tls13_client_hello ( void *buf, size_t max_len,
 +				   const void *random, const void *public_key,
 +				   const void *psk, size_t psk_len,
@@ -234,7 +235,7 @@ index 4cd322d62..d8ad87872 100644
  
 diff --git a/src/include/ipxe/tls13.h b/src/include/ipxe/tls13.h
 new file mode 100644
-index 000000000..a107b011a
+index 00000000..a107b011
 --- /dev/null
 +++ b/src/include/ipxe/tls13.h
 @@ -0,0 +1,33 @@
@@ -272,17 +273,18 @@ index 000000000..a107b011a
 +
 +#endif /* _IPXE_TLS13_H */
 diff --git a/src/net/tcp/nvmetcp.c b/src/net/tcp/nvmetcp.c
+index 69504650..bd9b171f 100644
 --- a/src/net/tcp/nvmetcp.c
 +++ b/src/net/tcp/nvmetcp.c
-@@ -46,6 +46,7 @@
+@@ -46,6 +46,7 @@ FILE_LICENCE ( GPL2_ONLY );
  
  #include <ipxe/nvmetcp.h>
  #include <ipxe/nbct.h>
 +#include <ipxe/tls13.h>
  
- /** Default host NQN prefix (uuid suffix appended) */
- #define NVMETCP_DEFAULT_HOST_NQN "nqn.2014-08.org.ipxe:"
-@@ -1323,16 +1324,16 @@
+ /** Default host NQN prefix (UUID or fixed suffix appended) */
+ #define NVMETCP_DEFAULT_HOST_NQN "nqn.2026-07.com.kurrent:host."
+@@ -1434,16 +1435,16 @@ static int nvmetcp_parse_secret ( struct nvmetcp_session *nvmetcp,
  }
  
  /**
@@ -304,7 +306,7 @@ diff --git a/src/net/tcp/nvmetcp.c b/src/net/tcp/nvmetcp.c
   */
  static int nvmetcp_parse_tls ( struct nvmetcp_session *nvmetcp,
  			       struct uri *uri ) {
-@@ -1445,6 +1446,127 @@
+@@ -1604,6 +1605,127 @@ static int nvmetcp_set_host_nqn ( struct nvmetcp_session *nvmetcp ) {
  	return 0;
  }
  
@@ -432,7 +434,7 @@ diff --git a/src/net/tcp/nvmetcp.c b/src/net/tcp/nvmetcp.c
  /**
   * Open NVMe/TCP socket
   *
-@@ -1459,16 +1581,43 @@
+@@ -1618,16 +1740,43 @@ static int nvmetcp_open_socket ( struct nvmetcp_session *nvmetcp,
  				 struct nvmetcp_rx *rx,
  				 unsigned int phase ) {
  	struct sockaddr_tcpip target;
@@ -481,10 +483,10 @@ diff --git a/src/net/tcp/nvmetcp.c b/src/net/tcp/nvmetcp.c
  
  	/* Enter requested phase */
 diff --git a/src/net/tls.c b/src/net/tls.c
-index b858716..695f9a7 100644
+index b8587165..5622971a 100644
 --- a/src/net/tls.c
 +++ b/src/net/tls.c
-@@ -53,9 +53,846 @@ FILE_SECBOOT ( PERMITTED );
+@@ -53,9 +53,863 @@ FILE_SECBOOT ( PERMITTED );
  #include <ipxe/validator.h>
  #include <ipxe/job.h>
  #include <ipxe/ffdhe.h>
@@ -737,6 +739,37 @@ index b858716..695f9a7 100644
 +}
 +
 +/**
++ * Calculate the size of a TLS 1.3 ClientHello
++ *
++ * @v identity_len	Length of PSK identity
++ * @ret len		Message length, or 0 if not representable
++ */
++size_t tls13_client_hello_len ( size_t identity_len ) {
++	const size_t digestsize = sha256_algorithm.digestsize;
++	const size_t binder_list_len = ( 2 + 1 + digestsize );
++	size_t entry_len;
++	size_t psk_ext_len;
++	size_t exts_len;
++	size_t needed;
++
++	if ( identity_len > 0xffff )
++		return 0;
++	entry_len = ( 2 + identity_len + 4 );
++	if ( entry_len > 0xffff )
++		return 0;
++	psk_ext_len = ( 2 + entry_len + binder_list_len );
++	if ( psk_ext_len > 0xffff )
++		return 0;
++	exts_len = ( 63 + 4 + psk_ext_len );
++	if ( exts_len > 0xffff )
++		return 0;
++	needed = ( 45 + 2 + exts_len );
++	if ( needed < identity_len )
++		return 0;
++	return needed;
++}
++
++/**
 + * Construct a TLS 1.3 ClientHello offering a pre-shared key
 + *
 + * @v buf		Buffer for ClientHello handshake message
@@ -764,21 +797,7 @@ index b858716..695f9a7 100644
 +	size_t digestsize = digest->digestsize;
 +	size_t binder_list_len = ( 2 + 1 + digestsize );
 +	size_t entry_len = ( 2 + identity_len + 4 );
-+	size_t needed = ( 4 /* handshake header */
-+			  + 2 /* legacy_version */
-+			  + 32 /* random */
-+			  + 1 /* session_id length */
-+			  + 2 + 2 /* cipher_suites */
-+			  + 1 + 1 /* compression methods */
-+			  + 2 /* extensions length */
-+			  + 7 /* supported_versions */
-+			  + 8 /* supported_groups */
-+			  + 38 /* key_share */
-+			  + 6 /* psk_key_exchange_modes */
-+			  + 4 /* pre_shared_key extension header */
-+			  + 2 /* PskIdentity vector length */
-+			  + entry_len
-+			  + binder_list_len );
++	size_t needed = tls13_client_hello_len ( identity_len );
 +	uint8_t *ch = buf;
 +	uint8_t early[ digestsize ];
 +	uint8_t binder[ digestsize ];
@@ -792,7 +811,7 @@ index b858716..695f9a7 100644
 +	size_t off;
 +
 +	/* Check for sufficient space and valid identity length */
-+	if ( ( identity_len > 0xffff ) || ( max_len < needed ) )
++	if ( ! needed || ( max_len < needed ) )
 +		return 0;
 +
 +	off = 0;
@@ -1333,12 +1352,12 @@ index b858716..695f9a7 100644
  #define EINFO_EINVAL_CHANGE_CIPHER					\
 diff --git a/src/net/tls13.c b/src/net/tls13.c
 new file mode 100644
-index 0000000..a972a5f
+index 00000000..eedd04b7
 --- /dev/null
 +++ b/src/net/tls13.c
-@@ -0,0 +1,899 @@
+@@ -0,0 +1,951 @@
 +/*
-+ * Copyright (C) 2026 LECREATE <lecreate@foxmail.com>.
++ * Copyright (C) 2026 kurrent-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License as
@@ -1414,8 +1433,8 @@ index 0000000..a972a5f
 +				  struct sockaddr *local ) =
 +	xfer_open_named_socket;
 +
-+/** Maximum size of a ClientHello handshake message */
-+#define TLS13_MAX_CLIENT_HELLO 512
++/** Maximum size of a reassembled handshake message */
++#define TLS13_MAX_HANDSHAKE 1024
 +
 +/** Maximum plaintext record length accepted from the peer */
 +#define TLS13_MAX_PLAINTEXT 8192
@@ -1509,6 +1528,11 @@ index 0000000..a972a5f
 +	uint8_t rx[TLS13_MAX_RECORD];
 +	/** Length of received data */
 +	size_t rx_len;
++
++	/** Handshake message reassembly buffer */
++	uint8_t hs_rx[TLS13_MAX_HANDSHAKE];
++	/** Length of pending handshake message data */
++	size_t hs_rx_len;
 +};
 +
 +/**
@@ -1579,6 +1603,7 @@ index 0000000..a972a5f
 +	struct io_buffer *iobuf;
 +	uint8_t random[32];
 +	uint8_t *ch;
++	size_t max_len;
 +	size_t len;
 +	int rc;
 +
@@ -1586,15 +1611,18 @@ index 0000000..a972a5f
 +	if ( ( rc = rbg_generate ( NULL, 0, 0, random, sizeof ( random ) ) ) != 0 )
 +		return NULL;
 +
-+	/* Allocate buffer for the record header and ClientHello */
-+	iobuf = alloc_iob ( sizeof ( *header ) + TLS13_MAX_CLIENT_HELLO );
++	/* Allocate exactly the space required for this identity */
++	max_len = tls13_client_hello_len ( tls->identity_len );
++	if ( ! max_len )
++		return NULL;
++	iobuf = alloc_iob ( sizeof ( *header ) + max_len );
 +	if ( ! iobuf )
 +		return NULL;
 +	header = iob_put ( iobuf, sizeof ( *header ) );
-+	ch = iob_put ( iobuf, TLS13_MAX_CLIENT_HELLO );
++	ch = iob_put ( iobuf, max_len );
 +
 +	/* Construct ClientHello */
-+	len = tls13_client_hello ( ch, TLS13_MAX_CLIENT_HELLO, random,
++	len = tls13_client_hello ( ch, max_len, random,
 +				   tls->hs.key.public_key, tls->psk,
 +				   tls->psk_len, tls->identity,
 +				   tls->identity_len, tls->hs.binder_label );
@@ -1602,7 +1630,7 @@ index 0000000..a972a5f
 +		free_iob ( iobuf );
 +		return NULL;
 +	}
-+	iob_unput ( iobuf, ( TLS13_MAX_CLIENT_HELLO - len ) );
++	iob_unput ( iobuf, ( max_len - len ) );
 +
 +	/* Construct record header */
 +	header->type = TLS_TYPE_HANDSHAKE;
@@ -1806,65 +1834,103 @@ index 0000000..a972a5f
 +}
 +
 +/**
++ * Handle one complete handshake message
++ *
++ * @v tls		TLS connection
++ * @v msg		Handshake message
++ * @v total		Length of handshake message
++ * @ret rc		Return status code
++ */
++static int tls13_psk_handshake_msg ( struct tls13_psk *tls, const uint8_t *msg,
++				     size_t total ) {
++	unsigned int type = msg[0];
++	int rc;
++
++	switch ( type ) {
++
++	case TLS_SERVER_HELLO:
++		if ( ( rc = tls13_psk_server_hello ( tls, msg,
++						     total ) ) != 0 )
++			return rc;
++		break;
++
++	case TLS_ENCRYPTED_EXTENSIONS:
++		if ( ( rc = tls13_handshake_update ( &tls->hs, msg,
++						     total ) ) != 0 )
++			return rc;
++		break;
++
++	case TLS_FINISHED:
++		if ( ( rc = tls13_psk_server_finished ( tls, msg,
++							total ) ) != 0 )
++			return rc;
++		break;
++
++	case TLS_NEW_SESSION_TICKET:
++		/* Post-handshake message; ignored (no resumption) */
++		break;
++
++	default:
++		DBGC ( tls, "TLS13 %p unexpected handshake type %d\n",
++		       tls, type );
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++/**
 + * Handle handshake messages
 + *
 + * @v tls		TLS connection
 + * @v data		Handshake messages
 + * @v len		Length of handshake messages
 + * @ret rc		Return status code
++ *
++ * Handshake messages may be split across TLS records (RFC 8446
++ * section 5.1) and several messages may share one record.  Bytes are
++ * accumulated until a complete message is available before dispatch.
 + */
 +static int tls13_psk_handshake ( struct tls13_psk *tls, const void *data,
 +				 size_t len ) {
-+	const uint8_t *msg = data;
-+	size_t remaining = len;
-+	unsigned int type;
++	const uint8_t *src = data;
++	size_t chunk;
 +	size_t msg_len;
 +	size_t total;
 +	int rc;
 +
-+	while ( remaining >= 4 ) {
-+		type = msg[0];
-+		msg_len = ( ( ( size_t ) msg[1] << 16 ) | ( ( size_t ) msg[2] << 8 )
-+			    | msg[3] );
-+		total = ( 4 + msg_len );
-+		if ( total > remaining ) {
-+			DBGC ( tls, "TLS13 %p fragmentated handshake message\n",
-+			       tls );
++	while ( len ) {
++		chunk = ( sizeof ( tls->hs_rx ) - tls->hs_rx_len );
++		if ( chunk > len )
++			chunk = len;
++		memcpy ( &tls->hs_rx[tls->hs_rx_len], src, chunk );
++		tls->hs_rx_len += chunk;
++		src += chunk;
++		len -= chunk;
++
++		while ( tls->hs_rx_len >= 4 ) {
++			msg_len = ( ( ( size_t ) tls->hs_rx[1] << 16 ) |
++				    ( ( size_t ) tls->hs_rx[2] << 8 ) |
++				    tls->hs_rx[3] );
++			total = ( 4 + msg_len );
++			if ( total > sizeof ( tls->hs_rx ) ) {
++				DBGC ( tls, "TLS13 %p handshake message too large\n",
++				       tls );
++				return -EINVAL;
++			}
++			if ( tls->hs_rx_len < total )
++				break;
++			if ( ( rc = tls13_psk_handshake_msg ( tls, tls->hs_rx,
++							      total ) ) != 0 )
++				return rc;
++			memmove ( tls->hs_rx, &tls->hs_rx[total],
++				  ( tls->hs_rx_len - total ) );
++			tls->hs_rx_len -= total;
++		}
++		if ( len && ( tls->hs_rx_len == sizeof ( tls->hs_rx ) ) ) {
++			DBGC ( tls, "TLS13 %p handshake buffer full\n", tls );
 +			return -EINVAL;
 +		}
-+
-+		switch ( type ) {
-+
-+		case TLS_SERVER_HELLO:
-+			if ( ( rc = tls13_psk_server_hello ( tls, msg,
-+							     total ) ) != 0 )
-+				return rc;
-+			break;
-+
-+		case TLS_ENCRYPTED_EXTENSIONS:
-+			if ( ( rc = tls13_handshake_update ( &tls->hs, msg,
-+							     total ) ) != 0 )
-+				return rc;
-+			break;
-+
-+		case TLS_FINISHED:
-+			if ( ( rc = tls13_psk_server_finished ( tls, msg,
-+								total ) ) != 0 )
-+				return rc;
-+			break;
-+
-+		case TLS_NEW_SESSION_TICKET:
-+			/* Post-handshake message; ignored (no resumption) */
-+			break;
-+
-+		default:
-+			DBGC ( tls, "TLS13 %p unexpected handshake type %d\n",
-+			       tls, type );
-+			return -EINVAL;
-+		}
-+
-+		msg += total;
-+		remaining -= total;
 +	}
 +
 +	return 0;
@@ -2200,6 +2266,11 @@ index 0000000..a972a5f
 +		goto err_identity;
 +	}
 +	tls->identity_len = strlen ( tls->identity );
++	if ( ! tls13_client_hello_len ( tls->identity_len ) ) {
++		DBGC ( tls, "TLS13 %p identity too long\n", tls );
++		rc = -EINVAL;
++		goto err_identity;
++	}
 +
 +	/* Initialise handshake context and generate an ephemeral key */
 +	tls13_handshake_init ( &tls->hs, tls->digest, tls->psk, tls->psk_len,
@@ -2237,10 +2308,10 @@ index 0000000..a972a5f
 +	return rc;
 +}
 diff --git a/src/tests/tests.c b/src/tests/tests.c
-index c952cf08a..75d4d946d 100644
+index 962ffe45..7753adb3 100644
 --- a/src/tests/tests.c
 +++ b/src/tests/tests.c
-@@ -93,6 +93,8 @@ REQUIRE_OBJECT ( cpio_test );
+@@ -95,6 +95,8 @@ REQUIRE_OBJECT ( cpio_test );
  REQUIRE_OBJECT ( fdt_test );
  REQUIRE_OBJECT ( ecdsa_test );
  REQUIRE_OBJECT ( hkdf_test );
@@ -2251,12 +2322,12 @@ index c952cf08a..75d4d946d 100644
  REQUIRE_OBJECT ( datauri_test );
 diff --git a/src/tests/tls13_conn_test.c b/src/tests/tls13_conn_test.c
 new file mode 100644
-index 0000000..b42f3e1
+index 00000000..b70d2662
 --- /dev/null
 +++ b/src/tests/tls13_conn_test.c
-@@ -0,0 +1,744 @@
+@@ -0,0 +1,911 @@
 +/*
-+ * Copyright (C) 2026 LECREATE <lecreate@foxmail.com>.
++ * Copyright (C) 2026 kurrent-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License as
@@ -2344,7 +2415,7 @@ index 0000000..b42f3e1
 +	/** Content type of each delivered record */
 +	uint8_t type[TLS13_CONN_MAX_RECORDS];
 +	/** First record delivered (the ClientHello) */
-+	uint8_t first[512];
++	uint8_t first[1024];
 +	/** Length of the first record */
 +	size_t first_len;
 +	/** Total length of all records delivered */
@@ -2573,12 +2644,22 @@ index 0000000..b42f3e1
 + *
 + * @ret rc		Return status code
 + */
-+static int tls13_conn_create ( void ) {
++static int tls13_conn_create_identity ( const char *identity ) {
 +	uint8_t psk[TLS13_CONN_PSK_LEN];
 +
 +	memset ( psk, 0x5a, sizeof ( psk ) );
 +	return add_tls13_psk ( &consumer.xfer, psk, sizeof ( psk ),
-+			       TLS13_CONN_IDENTITY, NULL, "mock" );
++			       identity, NULL, "mock" );
++}
++
++/**
++ * Create a connection under test with the default identity
++ *
++ * @ret rc		Return status code
++ */
++static int tls13_conn_create ( void ) {
++
++	return tls13_conn_create_identity ( TLS13_CONN_IDENTITY );
 +}
 +
 +/**
@@ -2666,7 +2747,8 @@ index 0000000..b42f3e1
 +				      uint8_t selected_identity,
 +				      uint8_t *server_hello,
 +				      size_t *server_hello_len,
-+				      uint8_t *record, size_t *record_len ) {
++				      uint8_t *record, size_t *record_len,
++				      int split ) {
 +	uint8_t c_hs[32];
 +	uint8_t s_hs[32];
 +	uint8_t key[16];
@@ -2758,18 +2840,51 @@ index 0000000..b42f3e1
 +	memcpy ( &plain[plain_len], verify, sizeof ( verify ) );
 +	plain_len += sizeof ( verify );
 +
-+	/* Encrypt the flight into a single protected record */
-+	cipher_len = ( plain_len + 1 + aes_gcm_algorithm.authsize );
-+	record[0] = TLS_TYPE_DATA;
-+	record[1] = ( TLS_VERSION_TLS_1_2 >> 8 );
-+	record[2] = ( TLS_VERSION_TLS_1_2 & 0xff );
-+	record[3] = ( cipher_len >> 8 );
-+	record[4] = ( cipher_len & 0xff );
-+	if ( tls13_seal ( &aes_gcm_algorithm, key, sizeof ( key ), iv, 0,
-+			  record, 5, plain, plain_len, TLS_TYPE_HANDSHAKE,
-+			  out ) != cipher_len )
-+		return -EINVAL;
-+	*record_len = ( 5 + cipher_len );
++	/* Encrypt the flight into one record, or split EncryptedExtensions
++	 * across two records when exercising handshake reassembly.
++	 */
++	if ( ! split ) {
++		cipher_len = ( plain_len + 1 + aes_gcm_algorithm.authsize );
++		record[0] = TLS_TYPE_DATA;
++		record[1] = ( TLS_VERSION_TLS_1_2 >> 8 );
++		record[2] = ( TLS_VERSION_TLS_1_2 & 0xff );
++		record[3] = ( cipher_len >> 8 );
++		record[4] = ( cipher_len & 0xff );
++		if ( tls13_seal ( &aes_gcm_algorithm, key, sizeof ( key ), iv, 0,
++				  record, 5, plain, plain_len,
++				  TLS_TYPE_HANDSHAKE, out ) != cipher_len )
++			return -EINVAL;
++		*record_len = ( 5 + cipher_len );
++	} else {
++		size_t first_len = 2;
++		size_t second_len = ( plain_len - first_len );
++		size_t cipher1 = ( first_len + 1 +
++				   aes_gcm_algorithm.authsize );
++		size_t cipher2 = ( second_len + 1 +
++				   aes_gcm_algorithm.authsize );
++		uint8_t *rec = record;
++
++		rec[0] = TLS_TYPE_DATA;
++		rec[1] = ( TLS_VERSION_TLS_1_2 >> 8 );
++		rec[2] = ( TLS_VERSION_TLS_1_2 & 0xff );
++		rec[3] = ( cipher1 >> 8 );
++		rec[4] = ( cipher1 & 0xff );
++		if ( tls13_seal ( &aes_gcm_algorithm, key, sizeof ( key ), iv, 0,
++				  rec, 5, plain, first_len,
++				  TLS_TYPE_HANDSHAKE, &rec[5] ) != cipher1 )
++			return -EINVAL;
++		rec += ( 5 + cipher1 );
++		rec[0] = TLS_TYPE_DATA;
++		rec[1] = ( TLS_VERSION_TLS_1_2 >> 8 );
++		rec[2] = ( TLS_VERSION_TLS_1_2 & 0xff );
++		rec[3] = ( cipher2 >> 8 );
++		rec[4] = ( cipher2 & 0xff );
++		if ( tls13_seal ( &aes_gcm_algorithm, key, sizeof ( key ), iv, 1,
++				  rec, 5, &plain[first_len], second_len,
++				  TLS_TYPE_HANDSHAKE, &rec[5] ) != cipher2 )
++			return -EINVAL;
++		*record_len = ( ( 5 + cipher1 ) + ( 5 + cipher2 ) );
++	}
 +
 +	return 0;
 +}
@@ -2815,6 +2930,40 @@ index 0000000..b42f3e1
 +	hdr[4] = ( len & 0xff );
 +	memcpy ( &record[5], msg, len );
 +	return tls13_conn_deliver ( record, ( 5 + len ) );
++}
++
++/**
++ * Deliver a handshake message split across two handshake records
++ *
++ * @v msg		Handshake message
++ * @v len		Length of handshake message
++ * @v split		Length in the first record
++ * @ret rc		Return status code
++ */
++static int tls13_conn_deliver_handshake_split ( const void *msg, size_t len,
++					       size_t split ) {
++	uint8_t record[ 5 + 256 ];
++	uint8_t *hdr = record;
++	int rc;
++
++	if ( ( len > 256 ) || ( split == 0 ) || ( split >= len ) )
++		return -EINVAL;
++	hdr[0] = TLS_TYPE_HANDSHAKE;
++	hdr[1] = ( TLS_VERSION_TLS_1_2 >> 8 );
++	hdr[2] = ( TLS_VERSION_TLS_1_2 & 0xff );
++	hdr[3] = ( split >> 8 );
++	hdr[4] = ( split & 0xff );
++	memcpy ( &record[5], msg, split );
++	if ( ( rc = tls13_conn_deliver ( record, ( 5 + split ) ) ) != 0 )
++		return rc;
++	hdr[0] = TLS_TYPE_HANDSHAKE;
++	hdr[1] = ( TLS_VERSION_TLS_1_2 >> 8 );
++	hdr[2] = ( TLS_VERSION_TLS_1_2 & 0xff );
++	hdr[3] = ( ( len - split ) >> 8 );
++	hdr[4] = ( ( len - split ) & 0xff );
++	memcpy ( &record[5], ( ( const uint8_t * ) msg + split ),
++		 ( len - split ) );
++	return tls13_conn_deliver ( record, ( 5 + len - split ) );
 +}
 +
 +/**
@@ -2896,7 +3045,7 @@ index 0000000..b42f3e1
 +
 +	/* Construct and absorb the ServerHello */
 +	ok ( tls13_conn_server_flight ( &hs, 0, server_hello, &server_hello_len,
-+					record, &record_len ) == 0 );
++					record, &record_len, 0 ) == 0 );
 +	ok ( server_hello_len > 0 );
 +	ok ( record_len > 0 );
 +
@@ -2971,7 +3120,7 @@ index 0000000..b42f3e1
 +	/* Construct a ServerHello that selects a different identity */
 +	ok ( tls13_conn_server_flight ( &hs, 1, server_hello,
 +					&server_hello_len, record,
-+					&record_len ) == 0 );
++					&record_len, 0 ) == 0 );
 +	ok ( server_hello_len > 0 );
 +
 +	/* The client must abort the handshake */
@@ -2985,6 +3134,93 @@ index 0000000..b42f3e1
 +}
 +
 +/**
++ * Report a maximum-length NQN identity test for the connection layer
++ */
++static void tls13_conn_long_identity_test ( void ) {
++	char identity[ 457 ];
++	size_t msg_len;
++
++	tls13_conn_reset();
++	memcpy ( identity, "NVMe0R01 ", 9 );
++	memset ( &identity[9], 'h', 223 );
++	identity[ 9 + 223 ] = ' ';
++	memset ( &identity[ 9 + 223 + 1 ], 's', 223 );
++	identity[ 456 ] = '\0';
++	ok ( strlen ( identity ) == 456 );
++
++	ok ( tls13_conn_create_identity ( identity ) == 0 );
++	ok ( mock.records == 1 );
++	ok ( mock.type[0] == TLS_TYPE_HANDSHAKE );
++	msg_len = ( ( ( size_t ) mock.first[3] << 8 ) | mock.first[4] );
++	ok ( msg_len == 613 );
++	ok ( mock.first_len == ( 5 + 613 ) );
++	ok ( consumer.close_rc == 0 );
++
++	tls13_conn_done();
++}
++
++/**
++ * Report a handshake fragmentation test for the connection layer
++ *
++ * The ServerHello and the encrypted server flight are each split across
++ * two TLS records, as RFC 8446 permits; the connection must reassemble
++ * them before processing the handshake messages.
++ */
++static void tls13_conn_fragmented_test ( void ) {
++	struct tls13_handshake hs;
++	uint8_t client_key[32];
++	uint8_t server_hello[128];
++	uint8_t record[256];
++	uint8_t psk[TLS13_CONN_PSK_LEN];
++	size_t server_hello_len;
++	size_t record_len;
++	size_t msg_len;
++	size_t first_record_len;
++
++	tls13_conn_reset();
++	memset ( psk, 0x5a, sizeof ( psk ) );
++
++	ok ( tls13_conn_create() == 0 );
++	ok ( mock.records == 1 );
++	ok ( tls13_conn_client_key_share ( mock.first, mock.first_len,
++					   client_key ) == 0 );
++	msg_len = ( ( ( size_t ) mock.first[3] << 8 ) | mock.first[4] );
++	tls13_handshake_init ( &hs, &sha256_algorithm, psk, sizeof ( psk ),
++			       "res binder" );
++	ok ( tls13_handshake_update ( &hs, &mock.first[5], msg_len ) == 0 );
++	ok ( tls13_generate_key ( &hs.key ) == 0 );
++	ok ( tls13_handshake_exchange ( &hs, client_key ) == 0 );
++
++	ok ( tls13_conn_server_flight ( &hs, 0, server_hello, &server_hello_len,
++					record, &record_len, 1 ) == 0 );
++	ok ( server_hello_len > 10 );
++	ok ( record_len > 5 );
++
++	/* ServerHello split across two plaintext handshake records */
++	ok ( tls13_conn_deliver_handshake_split ( server_hello, server_hello_len,
++						 10 ) == 0 );
++	ok ( consumer.close_rc == 0 );
++	ok ( mock.records == 1 );
++
++	/* Encrypted flight split across two protected records */
++	first_record_len = ( 5 + ( ( ( size_t ) record[3] << 8 ) |
++				   record[4] ) );
++	ok ( first_record_len < record_len );
++	ok ( tls13_conn_deliver ( record, first_record_len ) == 0 );
++	ok ( consumer.close_rc == 0 );
++	ok ( mock.records == 1 );
++	ok ( tls13_conn_deliver ( &record[first_record_len],
++				  ( record_len - first_record_len ) ) == 0 );
++	ok ( consumer.close_rc == 0 );
++	ok ( mock.records == 2 );
++	ok ( mock.type[0] == TLS_TYPE_HANDSHAKE );
++	ok ( mock.type[1] == TLS_TYPE_DATA );
++	ok ( xfer_window ( &consumer.xfer ) != 0 );
++
++	tls13_conn_done();
++}
++
++/**
 + * Report all TLS 1.3 connection self-tests
 + */
 +static void tls13_conn_test_exec ( void ) {
@@ -2992,6 +3228,8 @@ index 0000000..b42f3e1
 +	tls13_conn_window_test();
 +	tls13_conn_handshake_test();
 +	tls13_conn_selected_identity_test();
++	tls13_conn_long_identity_test();
++	tls13_conn_fragmented_test();
 +}
 +
 +/** TLS 1.3 connection self-test */
@@ -3001,12 +3239,12 @@ index 0000000..b42f3e1
 +};
 diff --git a/src/tests/tls13_test.c b/src/tests/tls13_test.c
 new file mode 100644
-index 000000000..02f2489a0
+index 00000000..0b2ce127
 --- /dev/null
 +++ b/src/tests/tls13_test.c
-@@ -0,0 +1,1112 @@
+@@ -0,0 +1,1143 @@
 +/*
-+ * Copyright (C) 2026 Michael Brown <mbrown@fensystems.co.uk>.
++ * Copyright (C) 2026 kurrent-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License as
@@ -3619,6 +3857,36 @@ index 000000000..02f2489a0
 +	ok ( ! mismatch );
 +}
 +
++/** Test TLS 1.3 ClientHello sizing for maximum-length NQN identities */
++static void tls13_client_hello_long_identity_test ( void ) {
++	uint8_t ch[ 1024 ];
++	char identity[ 457 ];
++	size_t len;
++
++	memset ( ch, 0xa5, sizeof ( ch ) );
++	memcpy ( identity, "NVMe0R01 ", 9 );
++	memset ( &identity[9], 'h', 223 );
++	identity[ 9 + 223 ] = ' ';
++	memset ( &identity[ 9 + 223 + 1 ], 's', 223 );
++	identity[ 456 ] = '\0';
++
++	ok ( strlen ( identity ) == 456 );
++	ok ( tls13_client_hello_len ( 456 ) == 613 );
++	ok ( tls13_client_hello_len ( 0x10000 ) == 0 );
++	ok ( tls13_client_hello ( ch, 612, test_random, test_public_key,
++				  resumption_psk, sizeof ( resumption_psk ),
++				  identity, 456, "ext binder" ) == 0 );
++
++	len = tls13_client_hello ( ch, sizeof ( ch ), test_random,
++				   test_public_key, resumption_psk,
++				   sizeof ( resumption_psk ), identity, 456,
++				   "ext binder" );
++	ok ( len == 613 );
++	ok ( ( ( ( size_t ) ch[1] << 16 ) | ( ( size_t ) ch[2] << 8 ) |
++	       ch[3] ) == ( len - 4 ) );
++	ok ( ch[ len ] == 0xa5 );
++}
++
 +/** Test TLS 1.3 ClientHello construction */
 +static void tls13_client_hello_test ( void ) {
 +	struct digest_algorithm *digest = &sha256_algorithm;
@@ -4098,6 +4366,7 @@ index 000000000..02f2489a0
 +
 +	/* ClientHello construction */
 +	tls13_client_hello_test();
++	tls13_client_hello_long_identity_test();
 +
 +	/* Record protection */
 +	tls13_nonce_test();

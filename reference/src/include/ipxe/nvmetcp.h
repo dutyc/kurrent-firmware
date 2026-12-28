@@ -1,10 +1,10 @@
 /*
- * Copyright (C) 2026 kurrent-firmware contributors.
+ * Copyright (C) 2026 kurrent-firmware project contributors.
  *
  * This program is free software; you can redistribute it and/or
- * modify it under the terms of the GNU General Public License as
- * published by the Free Software Foundation; either version 2 of the
- * License, or (at your option) any later version.
+ * modify it under the terms of the GNU General Public License
+ * as published by the Free Software Foundation; version 2 of the
+ * License.
  *
  * This program is distributed in the hope that it will be useful, but
  * WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -828,9 +828,9 @@ struct nvmetcp_session {
 	union nvme_command cmd;
 	/** Command data buffer (in-capsule or receive buffer) */
 	uint8_t cmd_buf[NVMETCP_MAX_CMD_DATA];
-	/** Command data length */
+	/** Maximum command data length */
 	size_t cmd_data_len;
-	/** Command data offset received */
+	/** Command data bytes received */
 	size_t cmd_data_offset;
 	/** Command completion */
 	struct nvme_completion cqe;
@@ -850,6 +850,10 @@ struct nvmetcp_session {
 	uint8_t block_writing;
 	/** Deferred capacity request */
 	struct interface *capacity_data;
+	/** Pending R2T PDU (waiting for the transmit window) */
+	struct nvmetcp_r2t_pdu pending_r2t;
+	/** Pending R2T PDU valid */
+	uint8_t r2t_pending;
 
 	/* Receive state */
 	/** Admin queue PDU receive state */
