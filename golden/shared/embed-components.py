@@ -10,7 +10,9 @@ never modified.
 
 Distributions listed in sb-components.lock embed their official shim and GRUB
 images and use the Secure Boot ESP chain. Arch has no SB component set yet and
-keeps the generic GRUB image.
+keeps the generic GRUB image. Before embedding, every component under --sb-dir
+is verified against the EFI SHA-256 values in sb-components.lock and the
+SHA256SUMS manifest in that directory; any mismatch aborts the generation.
 
 Usage: python3 golden/shared/embed-components.py [--out DIR] [--efi FILE] [--sb-dir DIR]
 """
@@ -20,7 +22,7 @@ import pathlib
 import re
 import sys
 
-from sb_lock import distros
+from sb_lock import check_components, distros
 
 repo = pathlib.Path(__file__).resolve().parent.parent.parent
 setups = sorted(repo.glob("golden/*/golden-image-setup-*.sh"))
@@ -72,6 +74,16 @@ def main():
 
     if not setups:
         sys.exit("ERROR: no golden/*/golden-image-setup-*.sh templates")
+
+    if SB_DISTROS:
+        errors = check_components(args.sb_dir)
+        if errors:
+            for error in errors:
+                print(f"ERROR: {error}", file=sys.stderr)
+            sys.exit(
+                "ERROR: Secure Boot components do not match "
+                "golden/shared/sb-components.lock or SHA256SUMS"
+            )
 
     efi = args.efi
     if not efi.is_file() and any(p.parent.name not in SB_DISTROS for p in setups):

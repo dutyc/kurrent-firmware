@@ -616,6 +616,63 @@ mutate_manifest "$work" 'doc["controller_source"] = "unknown"'
 expect_fail "verify-sb rejects an unknown controller_source" "unsupported controller_source" \
     bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
 
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+printf '%s\n' '-----BEGIN PRIVATE KEY-----' 'ZmFrZQ==' '-----END PRIVATE KEY-----' \
+    > "$work/notes.txt"
+expect_fail "verify-sb rejects PEM private-key content without a key extension" "key material" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+mkdir -p "$work/many/nested"
+for i in $(seq 1 2000); do
+    printf 'fake\n' > "$work/many/nested/leak-$(printf '%04d' "$i").pem"
+    printf '%s\n' '-----BEGIN EC PRIVATE KEY-----' 'ZmFrZQ==' \
+        '-----END EC PRIVATE KEY-----' > "$work/many/nested/secret-$(printf '%04d' "$i").txt"
+done
+expect_fail "verify-sb rejects many key hits without losing the pipefail result" "key material" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+printf 'stray\n' > "$work/stray.txt"
+expect_fail "verify-sb rejects an extra file not listed in the manifest" "unexpected file" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+printf 'stray\n' > "$work/pxe-uefi/stray.txt"
+expect_fail "verify-sb rejects an extra file inside pxe-uefi/" "unexpected file" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+rm -f "$work/pxe-uefi/snponly-sb.efi"
+refresh_sums "$work"
+expect_fail "verify-sb requires the pxe-uefi copy to exist" "missing required copy" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+rm -f "$work/direct-uefi/ipxe-sb.efi"
+refresh_sums "$work"
+expect_fail "verify-sb requires the direct-uefi copy to exist" "missing required copy" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+rm -rf "$work"
+cp -a "$TMP/valid" "$work"
+grep -Fv '  ./manifest.json' "$work/SHA256SUMS" > "$TMP/sums-short"
+mv "$TMP/sums-short" "$work/SHA256SUMS"
+expect_fail "verify-sb requires SHA256SUMS to list every output file" "SHA256SUMS does not match" \
+    bash "$ROOT/tools/verify-sb.sh" "$TMP/db.crt" "$work" "$TMP/bootca.crt"
+
+if python3 "$ROOT/test/shared/test-secureboot-components.py"; then
+    :
+else
+    fail=1
+fi
+
 if [ "$fail" -eq 0 ]; then
     echo "test-secureboot-tools: OK"
 else
