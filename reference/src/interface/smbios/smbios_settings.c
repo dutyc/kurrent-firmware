@@ -89,6 +89,52 @@ static const char * const memory_type_names[] = {
 };
 
 /**
+ * Check whether SMBIOS memory device is installed
+ *
+ * @v memdev		SMBIOS memory device
+ * @ret installed	Memory device is installed
+ */
+int smbios_memory_device_installed (
+	const struct smbios_memory_device *memdev ) {
+
+	/* Size field must be present and non-zero */
+	if ( memdev->header.len < 0x0E )
+		return 0;
+	return ( memdev->size != 0 );
+}
+
+/**
+ * Get SMBIOS memory device size
+ *
+ * @v memdev		SMBIOS memory device
+ * @v size_kb		Size in KB
+ * @ret rc		Return status code
+ */
+int smbios_memory_device_size_kb (
+	const struct smbios_memory_device *memdev, uint64_t *size_kb ) {
+	uint16_t size;
+
+	if ( ! smbios_memory_device_installed ( memdev ) )
+		return -ENOENT;
+	size = memdev->size;
+	if ( size == 0xFFFF )
+		return -ENODATA;
+	if ( size == 0x7FFF ) {
+		/* Extended size (SMBIOS 2.7+), in MB */
+		if ( memdev->header.len < 0x20 )
+			return -ENODATA;
+		*size_kb = ( ( uint64_t ) memdev->extended_size * 1024 );
+	} else if ( size & 0x8000 ) {
+		/* Size in KB */
+		*size_kb = ( size & 0x7FFF );
+	} else {
+		/* Size in MB */
+		*size_kb = ( ( uint64_t ) size * 1024 );
+	}
+	return 0;
+}
+
+/**
  * Fetch total installed memory size
  *
  * @v data		Buffer to fill with setting data
@@ -100,9 +146,9 @@ static const char * const memory_type_names[] = {
  */
 static int smbios_fetch_mem_total ( void *data, size_t len ) {
 	const struct smbios_memory_device *memdev;
-	uint64_t total_mb = 0;
+	uint64_t total_kb = 0;
+	uint64_t size_kb;
 	unsigned int instance;
-	uint32_t size;
 
 	/* Sum the size of each memory module */
 	for ( instance = 0 ; ; instance++ ) {
@@ -110,34 +156,39 @@ static int smbios_fetch_mem_total ( void *data, size_t len ) {
 			smbios_structure ( SMBIOS_TYPE_MEMORY_DEVICE, instance );
 		if ( ! memdev )
 			break;
-		if ( memdev->header.len < 0x0E )
+		if ( smbios_memory_device_size_kb ( memdev, &size_kb ) != 0 )
 			continue;
-		size = memdev->size;
-		if ( size == 0xFFFF ) {
-			/* Unknown */
-			continue;
-		} else if ( size == 0x7FFF ) {
-			/* Extended size (SMBIOS 2.7+) */
-			if ( memdev->header.len < 0x20 )
-				continue;
-			total_mb += memdev->extended_size;
-		} else if ( size & 0x8000 ) {
-			/* Size in GB */
-			total_mb += ( ( uint64_t ) ( size & 0x7FFF ) * 1024 );
-		} else {
-			/* Size in MB */
-			total_mb += size;
-		}
+		total_kb += size_kb;
 	}
 
-	if ( ! total_mb )
+	if ( ! total_kb )
 		return -ENOENT;
 	if ( ! data )
 		return sizeof ( uint32_t );
 	if ( len < sizeof ( uint32_t ) )
 		return -ENOSPC;
-	*( ( uint32_t * ) data ) = cpu_to_be32 ( total_mb );
+	*( ( uint32_t * ) data ) =
+		cpu_to_be32 ( ( uint32_t ) ( total_kb / 1024 ) );
 	return sizeof ( uint32_t );
+}
+
+/**
+ * Find first installed memory device
+ *
+ * @ret memdev		SMBIOS memory device, or NULL
+ */
+static const struct smbios_memory_device * smbios_first_memory_device ( void ) {
+	const struct smbios_memory_device *memdev;
+	unsigned int instance;
+
+	for ( instance = 0 ; ; instance++ ) {
+		memdev = ( const struct smbios_memory_device * )
+			smbios_structure ( SMBIOS_TYPE_MEMORY_DEVICE, instance );
+		if ( ! memdev )
+			return NULL;
+		if ( smbios_memory_device_installed ( memdev ) )
+			return memdev;
+	}
 }
 
 /**
@@ -151,8 +202,7 @@ static int smbios_fetch_mem_type ( void *data, size_t len ) {
 	const struct smbios_memory_device *memdev;
 	const char *type;
 
-	memdev = ( const struct smbios_memory_device * )
-		smbios_structure ( SMBIOS_TYPE_MEMORY_DEVICE, 0 );
+	memdev = smbios_first_memory_device ();
 	if ( ! memdev || memdev->header.len < 0x13 )
 		return -ENOENT;
 	if ( memdev->memory_type < ( sizeof ( memory_type_names ) /
@@ -181,8 +231,7 @@ static int smbios_fetch_mem_type ( void *data, size_t len ) {
 static int smbios_fetch_mem_speed ( void *data, size_t len ) {
 	const struct smbios_memory_device *memdev;
 
-	memdev = ( const struct smbios_memory_device * )
-		smbios_structure ( SMBIOS_TYPE_MEMORY_DEVICE, 0 );
+	memdev = smbios_first_memory_device ();
 	if ( ! memdev || memdev->header.len < 0x17 )
 		return -ENOENT;
 	if ( ! data )

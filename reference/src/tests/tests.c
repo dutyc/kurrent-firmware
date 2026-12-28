@@ -42,6 +42,7 @@ REQUIRE_OBJECT ( base64_test );
 REQUIRE_OBJECT ( base16_test );
 REQUIRE_OBJECT ( settings_test );
 REQUIRE_OBJECT ( realtek_test );
+REQUIRE_OBJECT ( smbios_test );
 REQUIRE_OBJECT ( time_test );
 REQUIRE_OBJECT ( tcpip_test );
 REQUIRE_OBJECT ( ipv4_test );
