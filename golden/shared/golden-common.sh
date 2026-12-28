@@ -1,11 +1,12 @@
 # shellcheck shell=bash
-# golden-common.sh - shared stages for the RHEL/SUSE golden image setup scripts.
+# golden-common.sh - shared stages for the golden image setup scripts.
 #
-# Sourced by golden/{almalinux10,fedora44,opensuse-leap16}/golden-image-setup-*.sh.
-# The distributions keep their own A/B stages (package manager, kernel/initrd,
-# dracut modules, network stack); this library owns the A-F stages that must
+# Sourced by golden/*/golden-image-setup-*.sh.  The distributions keep their
+# own pre-library stages (package manager, kernel/initrd, initramfs modules,
+# network stack); this library owns the stages that must
 # behave identically: argument parsing, C/D/F, the whole E disk layout, and the
-# in-initrd 95nvmeof runtime hook (including family-aware wait/start_tlshd).
+# in-initrd 95nvmeof runtime hook (including family-aware wait and the shared
+# tlshd/connect keyring session).
 #
 # Callers must set before golden_init:
 #   SCRIPT_DIR, KVER, MIRROR, GRUB_ARGS, MENU_LABEL,
@@ -20,7 +21,9 @@
 #   SB_GRUB_ALIAS (second-stage name required by the shim; Leap uses grub.efi)
 
 ESP_VOLID=${ESP_VOLID:-855B91DF}
-ESP_UUID=${ESP_UUID:-855B-91DF}
+# ESP_UUID is derived from the volume id read back from the ESP before
+# grub.cfg is generated.
+ESP_UUID=
 CONSOLE=${CONSOLE:-console=ttyS0,115200}
 DO_DISK=${DO_DISK:-1}
 YES=${YES:-0}
@@ -90,7 +93,7 @@ release_embedded_components() {
 }
 
 golden_resolve_components() {
-    # 默认组件目录：显式 -d > 仓库相对目录(开发态,组件改动即时生效) > 脚本内嵌(单文件分发)
+    # Default component directory: explicit -d > repository-relative (dev mode, component changes take effect immediately) > embedded copies (single-file distribution)
     [ -n "${COMPONENT_DIR:-}" ] && return 0
     if [ -f "$SCRIPT_DIR/../../initramfs-nvmeof/nvmeof-connect" ] \
        && [ -f "$SCRIPT_DIR/../../initramfs-nvmeof/nvmeof-runtime" ] \
@@ -114,12 +117,12 @@ golden_check_nvmeof_component() {
         echo "ERROR: missing $COMPONENT_DIR/nvmeof-runtime (see -d)"; exit 1
     }
     grep -q -- '--hostid' "$COMPONENT_DIR/nvmeof-connect" || {
-        echo "ERROR: nvmeof-connect lacks the hostid fix (doc 3.1); update the component"; exit 1
+        echo "ERROR: nvmeof-connect lacks the hostid fix; update the component"; exit 1
     }
 }
 
 golden_install_tlshd_config() {
-    # tlshd 在配置文件缺失时会立刻退出，留空文件即可（ktls-utils 语义）
+    # tlshd exits immediately when its config file is missing; an empty file is enough (ktls-utils behaviour)
     mkdir -p /etc/tlshd
     [ -e /etc/tlshd/config ] || : > /etc/tlshd/config
 }
@@ -211,7 +214,7 @@ for ln in lines:
         out.append(ln)
         continue
     if f[1] == '/boot/efi':
-        out.append('#' + ln)              # 防 boot-efi.mount 失败 → emergency mode
+        out.append('#' + ln)              # prevents boot-efi.mount failure -> emergency mode
         changed = True
         continue
     out.append(ln)
@@ -273,48 +276,99 @@ EOF
         fi
     fi
 
-    # hostname 去标识：真实 hostname 由控制面在引导链中下发，母盘不留克隆身份。
+    # hostname de-identification: the control plane sets the real hostname along the boot chain, so the golden image carries no clone identity.
     printf 'localhost\n' > /etc/hostname
     echo "    hostname placeholder: localhost (the control plane sets the production name)"
 
-    # nvme-cli 安装或首次使用会生成实例 host NQN/host ID 与默认 discovery 示例；
-    # 母盘不得携带实例身份或连接配置，二者都应在引导时由 NBCT 提供。
+    # Installing or first using nvme-cli creates an instance host NQN/host ID and default discovery examples;
+    # the golden image must not carry per-instance identity or connection config; NBCT supplies both at boot.
     rm -f /etc/nvme/hostnqn /etc/nvme/hostid /etc/nvme/discovery.conf
     echo "    nvme identity files removed (hostnqn/hostid/discovery.conf)"
 }
 
-# ---------------------------------------------------------------- D ----------
-phase_d() {
-    log "[D] GRUB boot parameters"
-    local grub=/etc/default/grub rootdev vglv
-    [ -f "$grub" ] || { echo "ERROR: $grub missing"; exit 1; }
-    # LVM root activation: the generic ESP config appends rd.lvm.lv explicitly.
-    # The distro config must carry it too now that the ESP config only delegates
-    # to the distro GRUB config.
+# Single construction path for the kernel arguments shared by phase_d (distro
+# GRUB/BLS) and phase_e (ESP grub.cfg): base GRUB_ARGS plus LVM root activation
+# and the serial console, with duplicate tokens removed.
+golden_grub_args() {
+    local args=$GRUB_ARGS rootdev vglv
     if [ "$PHASE_E_LVM_PARAM" = 1 ] && command -v lvs >/dev/null 2>&1; then
         rootdev=$(lsblk -no SOURCE / 2>/dev/null || findmnt -no SOURCE / 2>/dev/null || true)
         if [ -n "$rootdev" ] && lvs --noheadings -o vg_name,lv_name "$rootdev" >/dev/null 2>&1; then
             vglv=$(lvs --noheadings -o vg_name,lv_name "$rootdev" 2>/dev/null | awk '{print $1"/"$2}')
             if [ -n "$vglv" ]; then
-                GRUB_ARGS="$GRUB_ARGS rd.lvm.lv=$vglv"
+                args="$args rd.lvm.lv=$vglv"
             fi
         fi
     fi
-    # The distro GRUB config is now authoritative; the generic ESP config used
-    # to append CONSOLE separately, so add it to the distro cmdline here.
     if [ -n "$CONSOLE" ]; then
-        GRUB_ARGS="$GRUB_ARGS $CONSOLE"
+        args="$args $CONSOLE"
     fi
+    printf '%s\n' "$args" | awk '{
+        for (i = 1; i <= NF; i++) {
+            if (!seen[$i]++) printf "%s%s", (n++ ? " " : ""), $i
+        }
+    } END { print "" }'
+}
+
+# ---------------------------------------------------------------- D ----------
+phase_d() {
+    log "[D] GRUB boot parameters"
+    local grub=/etc/default/grub
+    [ -f "$grub" ] || { echo "ERROR: $grub missing"; exit 1; }
+    GRUB_ARGS=$(golden_grub_args)
     python3 - "$GRUB_ARGS" "$GRUB_DEFAULT_ONLY" "$GRUB_DROP_WORDS" <<'PYEOF'
 import glob, os, shutil, sys, time
 extra = sys.argv[1]
+extra_tokens = extra.split()
+extra_set = set(extra_tokens)
 default_only = sys.argv[2] == '1'
 drop = set(sys.argv[3].split())
-keys = ('GRUB_CMDLINE_LINUX_DEFAULT',) if default_only else (
-    'GRUB_CMDLINE_LINUX', 'GRUB_CMDLINE_LINUX_DEFAULT')
+all_keys = ('GRUB_CMDLINE_LINUX', 'GRUB_CMDLINE_LINUX_DEFAULT')
 # Ubuntu cloud images carry a drop-in that reassigns
 # GRUB_CMDLINE_LINUX_DEFAULT, so update it alongside /etc/default/grub.
 paths = ['/etc/default/grub'] + sorted(glob.glob('/etc/default/grub.d/*.cfg'))
+
+present = set()
+for path in paths:
+    if not os.path.isfile(path):
+        continue
+    with open(path) as handle:
+        for ln in handle:
+            key = next((k for k in all_keys if ln.startswith(k + '=')), None)
+            if key is not None:
+                present.add(key)
+
+# SUSE grub2-mkconfig appends GRUB_CMDLINE_LINUX and GRUB_CMDLINE_LINUX_DEFAULT
+# into one kernel command line, so a token placed in both keys is duplicated.
+# Pick one canonical key when both are present and keep the same extra token
+# out of the other key; systems with only one key keep using that key.
+if default_only:
+    keys = all_keys
+    canonical = 'GRUB_CMDLINE_LINUX_DEFAULT'
+elif 'GRUB_CMDLINE_LINUX_DEFAULT' in present:
+    keys = all_keys
+    canonical = 'GRUB_CMDLINE_LINUX_DEFAULT'
+else:
+    keys = all_keys
+    canonical = 'GRUB_CMDLINE_LINUX'
+
+def rewrite_tokens(tokens, key):
+    tokens = [t for t in tokens if t not in drop]
+    if key != canonical:
+        return [t for t in tokens if t not in extra_set]
+    out, seen_extra = [], set()
+    for t in tokens:
+        if t in extra_set:
+            if t in seen_extra:
+                continue
+            seen_extra.add(t)
+        out.append(t)
+    for t in extra_tokens:
+        if t not in seen_extra:
+            out.append(t)
+            seen_extra.add(t)
+    return out
+
 changed = False
 compliant = True
 for path in paths:
@@ -331,13 +385,10 @@ for path in paths:
         val = ln[len(key) + 1:].strip()
         quoted = val.startswith('"') and val.endswith('"') and len(val) >= 2
         inner = val[1:-1] if quoted else val
-        toks = [t for t in inner.split() if t not in drop]
-        for t in extra.split():
-            if t not in toks:
-                toks.append(t)
+        toks = rewrite_tokens(inner.split(), key)
         new = ' '.join(toks)
         if new == inner:
-            out.append(ln)  # 无变化：保持原文（幂等）
+            out.append(ln)  # unchanged: keep the original line (idempotent)
         else:
             out.append(f'{key}="{new}"\n')
             changed_here = True
@@ -355,25 +406,30 @@ elif compliant:
     print('    cmdline already compliant (SAN parameters present, no quiet/rhgb)')
 PYEOF
     if [ "$GRUB_REGEN" = update-grub ]; then
-        update-grub
+        if ! update-grub; then
+            echo "ERROR: update-grub failed; refusing to boot with a stale $GRUB_CFG" >&2
+            exit 1
+        fi
         echo "    update-grub done"
     else
-        # 盘内 grub.cfg 再生成：SB 链的 ESP stub 用 configfile 指向它，
-        # 盘内配置为权威；Arch 非 SB 路径由 ESP menuentry 引导。
+        # Regenerate the on-disk grub.cfg: the SB chain ESP stub points at it via configfile,
+        # and the on-disk config is authoritative; the Arch non-SB path is booted by the ESP menuentry.
         mkdir -p "$(dirname "$GRUB_CFG")"
-        "$GRUB_MKCONFIG" -o "$GRUB_CFG" >/dev/null || \
-            echo "WARN: $GRUB_MKCONFIG failed; check $GRUB_CFG before boot"
+        if ! "$GRUB_MKCONFIG" -o "$GRUB_CFG" >/dev/null; then
+            echo "ERROR: $GRUB_MKCONFIG failed; refusing to boot with a stale $GRUB_CFG" >&2
+            exit 1
+        fi
         echo "    $GRUB_MKCONFIG done"
     fi
     golden_update_bls_if_present
 }
 
 # ---------------------------------------------------------------- E ----------
-# 定位整盘（沿 PKNAME 逐级上溯）；无法回溯时输出空。
-# 实现注记（util-linux 实测）：默认输出带树形符号（├─vda1）且行序不保证，
-# 带 -d 时连分区行的 PKNAME 也被清空；故用 -r（raw）按“设备名取自身行”查询。
-# Debian/Ubuntu 原实现用单列 `lsblk -no PKNAME`；在 vda1→vda、dm→分区等
-# 常见链路上与本实现等价，且本实现对多级链路与树形输出更稳健，故统一。
+# Locate the whole disk (walk up the PKNAME chain); print nothing when it cannot be resolved.
+# Implementation note (observed with util-linux): the default output carries tree symbols (├─vda1) and is not ordered,
+# and -d also clears PKNAME on partition rows; use -r (raw) and query the row whose NAME matches the device.
+# The original Debian/Ubuntu implementation used single-column `lsblk -no PKNAME`; it is
+# equivalent on common chains like vda1->vda or dm->partition, and this implementation is more robust for multi-level chains and tree output, so it is shared.
 root_disk() {
     local name=${1#/dev/} p
     [ -n "$name" ] || return 0
@@ -388,16 +444,46 @@ root_disk() {
     echo "/dev/$name"
 }
 
-# 定位 ESP：优先 /boot/efi 挂载源，否则按分区类型找 EFI System
+# Locate the ESP: prefer the /boot/efi mount source; when unmounted, look only on the
+# disk holding root or /boot for a single EFI System partition, never guessing across disks; return empty if not unique (safe failure).
 find_esp() {
-    local mnt
+    local mnt rootdev bootdev dev disk found count
     mnt=$(findmnt -no SOURCE /boot/efi 2>/dev/null || true)
-    [ -n "$mnt" ] && [ -b "$mnt" ] && { echo "$mnt"; return; }
-    lsblk -no PATH,PARTTYPENAME | awk '$2 ~ /^EFI/ {print $1; exit}'
+    if [ -n "$mnt" ] && [ -b "$mnt" ]; then
+        echo "$mnt"
+        return 0
+    fi
+    rootdev=$(lsblk -no SOURCE / 2>/dev/null || findmnt -no SOURCE / 2>/dev/null || true)
+    bootdev=$(findmnt -no SOURCE /boot 2>/dev/null || true)
+    for dev in "$rootdev" "$bootdev"; do
+        case "$dev" in
+        '' | UUID=*) continue ;;
+        esac
+        disk=$(root_disk "$dev")
+        if [ -z "$disk" ] && [ -L "$dev" ]; then
+            local realdev
+            realdev=$(readlink -f "$dev" 2>/dev/null || true)
+            if [ -n "$realdev" ]; then
+                disk=$(root_disk "$realdev")
+            fi
+        fi
+        [ -n "$disk" ] || continue
+        found=$(lsblk -n -r -o PATH,PARTTYPENAME -- "$disk" 2>/dev/null |
+            awk '$2 ~ /^EFI/ {print $1}')
+        count=$(printf '%s\n' "$found" | grep -c . || true)
+        if [ "$count" -eq 1 ]; then
+            echo "$found"
+            return 0
+        fi
+        if [ "$count" -gt 1 ]; then
+            return 0
+        fi
+    done
+    return 0
 }
 
-# 输出 512 / 4096 / none。统一用 od 转十六进制比对：Debian/Ubuntu 原实现把
-# 二进制签名放进命令替换，bash 会告警并丢弃 NUL；ASCII 比对结果一致，od 更稳健。
+# Print 512 / 4096 / none. Always compare hex from od: the original Debian/Ubuntu implementation put the
+# binary signature in command substitution, which makes bash warn and drop NULs; ASCII comparison agrees, and od is more robust.
 gpt_sector() {
     local disk=$1 h4 h5
     h4=$(dd if="$disk" bs=1 skip=4096 count=8 2>/dev/null | od -An -tx1 | tr -d ' \n')
@@ -411,14 +497,33 @@ gpt_sector() {
     fi
 }
 
-esp_is_4k_volid() { # $1 设备：4K FAT32 且 volid=855B91DF → 0
-    # FAT32 的卷标在 BPB 偏移 0x43；0x27 是 FAT12/16 的位置（本库写 0x43）。
-    python3 - "$1" <<'PYEOF'
-import sys
+esp_is_4k_volid() { # $1 device [$2 volid, default ESP_VOLID]: 4K FAT32 with matching volid -> 0
+    # The FAT32 volume id is at BPB offset 0x43; 0x27 is the FAT12/16 location (this library writes 0x43).
+    python3 - "$1" "${2:-$ESP_VOLID}" <<'PYEOF'
+import struct, sys
 with open(sys.argv[1], 'rb') as f:
     b = f.read(512)
-ok = len(b) == 512 and b[11] | (b[12] << 8) == 4096 and b[67:71] == b'\xdf\x91\x5b\x85'
+try:
+    expected = int(sys.argv[2], 16)
+except ValueError:
+    sys.exit(1)
+ok = (len(b) == 512 and (b[11] | (b[12] << 8)) == 4096 and
+      b[67:71] == struct.pack('<I', expected))
 sys.exit(0 if ok else 1)
+PYEOF
+}
+
+# Read the FAT32 volume id from the actual ESP and format it as GRUB's fs-uuid
+# (XXXX-XXXX), so grub.cfg always searches the filesystem that is present.
+esp_volid_uuid() { # $1 device
+    python3 - "$1" <<'PYEOF'
+import struct, sys
+with open(sys.argv[1], 'rb') as f:
+    b = f.read(512)
+if len(b) < 512:
+    sys.exit(1)
+v = struct.unpack('<I', b[0x43:0x47])[0]
+print(f'{v >> 16:04X}-{v & 0xFFFF:04X}')
 PYEOF
 }
 
@@ -434,22 +539,36 @@ golden_update_bls_if_present() { # $1 entries dir (default /boot/loader/entries)
 
 golden_update_bls_cmdline() { # $1 entries dir (default /boot/loader/entries)
     local dir=${1:-/boot/loader/entries}
+    local drop_words=${GRUB_DROP_WORDS:-}
     [ -d "$dir" ] || return 0
-    if command -v grubby >/dev/null 2>&1 &&
-        grubby --update-kernel=ALL --args="$GRUB_ARGS" >/dev/null; then
-        echo "    grubby: BLS kernel options updated"
-        return 0
+    if command -v grubby >/dev/null 2>&1; then
+        if [ -n "$drop_words" ]; then
+            grubby --update-kernel=ALL --args="$GRUB_ARGS" \
+                --remove-args="$drop_words" >/dev/null 2>&1 && \
+                echo "    grubby: BLS kernel options updated" || true
+        else
+            grubby --update-kernel=ALL --args="$GRUB_ARGS" >/dev/null 2>&1 && \
+                echo "    grubby: BLS kernel options updated" || true
+        fi
     fi
-    python3 - "$GRUB_ARGS" "$dir" <<'PYEOF'
+    python3 - "$GRUB_ARGS" "$dir" "$drop_words" <<'PYEOF'
 import glob, os, sys
 extra = sys.argv[1].split()
+drop = set(sys.argv[3].split())
 
 def merge(value):
-    tokens = value.split()
+    out = []
+    seen = set()
+    for token in value.split():
+        if token in drop or token in seen:
+            continue
+        seen.add(token)
+        out.append(token)
     for token in extra:
-        if token not in tokens:
-            tokens.append(token)
-    return " ".join(tokens)
+        if token not in seen:
+            seen.add(token)
+            out.append(token)
+    return " ".join(out)
 
 for path in glob.glob(os.path.join(sys.argv[2], '*.conf')):
     with open(path) as fh:
@@ -463,7 +582,8 @@ for path in glob.glob(os.path.join(sys.argv[2], '*.conf')):
         fh.writelines(out)
     print(f'    BLS options updated: {path}')
 
-# Keep future kernel package updates on the same command line.
+# Keep future kernel package updates on the same command line, on both the
+# grubby and the fallback paths.
 cmdline = os.environ.get('GOLDEN_KERNEL_CMDLINE', '/etc/kernel/cmdline')
 if os.path.isfile(cmdline):
     with open(cmdline) as fh:
@@ -478,9 +598,10 @@ PYEOF
 # Install the signed chain: BOOTX64.EFI (shim) -> grubx64.efi (distro GRUB)
 # -> the distro GRUB config on its own filesystem. The ESP config contains no
 # kernel command line of its own; the distro config is authoritative.
-install_sb_chain() { # $1 ESP mount, $2 shim, $3 GRUB
-    local esp=$1 shim=$2 grub=$3 cfg=${GRUB_CFG:-/boot/grub2/grub.cfg}
-    local src mnt uuid rel
+# Resolve the distro GRUB config to its filesystem UUID and path relative to
+# the mount point; prints "UUID REL" or fails with an error.
+golden_sb_chain_config() { # $1 config path
+    local cfg=$1 src mnt uuid rel
     [ -f "$cfg" ] || {
         echo "ERROR: distro GRUB config not found: $cfg" >&2
         return 1
@@ -501,70 +622,195 @@ install_sb_chain() { # $1 ESP mount, $2 shim, $3 GRUB
     /*) ;;
     *) rel="/$rel" ;;
     esac
-    install -m 0644 "$shim" "$esp/EFI/BOOT/BOOTX64.EFI"
-    install -m 0644 "$grub" "$esp/EFI/BOOT/grubx64.efi"
-    [ -n "$SB_GRUB_ALIAS" ] && install -m 0644 "$grub" "$esp/EFI/BOOT/$SB_GRUB_ALIAS"
-    cat >"$esp/EFI/BOOT/grub.cfg" <<EOF
+    printf '%s %s\n' "$uuid" "$rel"
+}
+
+install_sb_chain() { # $1 ESP mount, $2 shim, $3 GRUB
+    local esp=$1 shim=$2 grub=$3 cfg=${GRUB_CFG:-/boot/grub2/grub.cfg}
+    local uuid rel resolved
+    resolved=$(golden_sb_chain_config "$cfg") || return 1
+    uuid=${resolved%% *}
+    rel=${resolved#* }
+    install -m 0644 "$shim" "$esp/EFI/BOOT/BOOTX64.EFI" || return 1
+    install -m 0644 "$grub" "$esp/EFI/BOOT/grubx64.efi" || return 1
+    if [ -n "$SB_GRUB_ALIAS" ]; then
+        install -m 0644 "$grub" "$esp/EFI/BOOT/$SB_GRUB_ALIAS" || return 1
+    fi
+    cat >"$esp/EFI/BOOT/grub.cfg" <<EOF || return 1
 search --no-floppy --fs-uuid --set=root $uuid
 configfile $rel
 EOF
     echo "    SB chain: shim + distro GRUB; configfile $rel on UUID=$uuid"
 }
 
+# Return 0 when an established TCP connection uses port 4420 on either side
+# (the local host as server or as a client connecting to a remote 4420).
+golden_4420_active() {
+    local rows
+    rows=$(ss -tn 2>/dev/null | awk '
+        $1 == "State" { next }
+        $1 ~ /^ESTAB/ {
+            for (i = 2; i <= NF; i++) {
+                if ($i ~ /:4420$/) { print; next }
+            }
+        }') || true
+    [ -n "$rows" ]
+}
+
 phase_e() {
     log "[E] disk layout (4K native GPT + 4K FAT32 ESP)"
     local rootdev disk esp espsize
-    # 兼容链：个别环境 lsblk 不支持 SOURCE 列（或 chroot 内无设备上下文）时降级 findmnt，
-    # 均失败则跳过 root UUID 校验（保持安全）
+    local esp_mounted=0
+    local tmp_files=()
+    local sb_chain=0 shim="" grub_bin="" grub_boot=""
+    local rootuuid="" grub_args
+
+    phase_e_cleanup() {
+        local f
+        for f in ${tmp_files[@]+"${tmp_files[@]}"}; do
+            [ -n "$f" ] && rm -f "$f"
+        done
+        if [ "$esp_mounted" = 1 ] && findmnt /boot/efi >/dev/null 2>&1; then
+            umount /boot/efi 2>/dev/null || true
+        fi
+    }
+    phase_e_fail() {
+        echo "ERROR: $*" >&2
+        phase_e_cleanup
+        exit 1
+    }
+
+    # Fallback chain: where lsblk lacks the SOURCE column (or a chroot has no device context), fall back to findmnt;
+    # if both fail, skip the root UUID check (stays safe)
     rootdev=$(lsblk -no SOURCE / 2>/dev/null || findmnt -no SOURCE / 2>/dev/null || true)
     esp=$(find_esp)
-    [ -b "$esp" ] || { echo "ERROR: cannot locate the ESP partition"; exit 1; }
+    [ -b "$esp" ] || phase_e_fail "cannot locate the ESP partition"
 
-    [ "$DO_DISK" = 1 ] && [ "$YES" != 1 ] && {
-        read -r -p "    Rewrite the GPT with 4K sectors and rebuild the ESP; its content will be refreshed. Continue? [y/N] " ans || ans=
-        case "$ans" in y | Y) ;; *) DO_DISK=0 ;; esac
-    }
-    if [ "$DO_DISK" = 1 ]; then
-        if [ "$(ss -tn 2>/dev/null | awk 'NR>1 {print $4}' | grep -c ':4420$' || true)" -gt 0 ]; then
-            echo "ERROR: active NVMe/TCP connection on :4420, disconnect it first"; exit 1
+    # Safety gates run before any ESP rebuild or refresh, including
+    # --skip-disk and an interactive decline.
+    if golden_4420_active; then
+        phase_e_fail "active NVMe/TCP connection on :4420, disconnect it first"
+    fi
+    espsize=$(lsblk -bno SIZE "$esp" 2>/dev/null || true)
+    case "$espsize" in
+    '' | *[!0-9]*) phase_e_fail "cannot read the size of the ESP ($esp)" ;;
+    esac
+    # 4K FAT32 needs >= 65525 clusters (4K clusters -> about 256 MiB); refuse if smaller (do not grow the partition)
+    if [ "$espsize" -lt $((256 * 1024 * 1024)) ]; then
+        phase_e_fail "ESP is only $((espsize / 1024 / 1024)) MiB; 4K FAT32 needs >= 256 MiB, enlarge it first"
+    fi
+
+    # Validate every prerequisite and prepare build artefacts before the ESP
+    # is rebuilt or emptied, so a failure leaves the existing ESP intact.
+    [ -f "$VMLINUZ_SRC" ] || phase_e_fail "$VMLINUZ_SRC missing"
+    [ -f "$INITRD_SRC" ] || phase_e_fail "$INITRD_SRC missing"
+
+    if [ -n "${EMBED_B64_SHIM:-}" ] && [ -n "${EMBED_B64_GRUB:-}" ]; then
+        sb_chain=1
+        golden_sb_chain_config "${GRUB_CFG:-/boot/grub2/grub.cfg}" >/dev/null || {
+            phase_e_cleanup
+            exit 1
+        }
+        shim=$(mktemp /tmp/shim.XXXXXX.efi) || phase_e_fail "cannot create the shim temporary file"
+        tmp_files+=("$shim")
+        grub_bin=$(mktemp /tmp/grubx64.XXXXXX.efi) || phase_e_fail "cannot create the GRUB temporary file"
+        tmp_files+=("$grub_bin")
+        printf '%s' "$EMBED_B64_SHIM" | base64 -d >"$shim" || phase_e_fail "cannot decode the embedded shim"
+        printf '%s' "$EMBED_B64_GRUB" | base64 -d >"$grub_bin" || phase_e_fail "cannot decode the embedded GRUB"
+        [ -s "$shim" ] || phase_e_fail "the embedded shim is empty"
+        [ -s "$grub_bin" ] || phase_e_fail "the embedded GRUB image is empty"
+    else
+        local grub_mods="normal search search_fs_uuid part_gpt part_msdos ext2 fat linux xzio gzio serial terminal echo ls configfile test"
+        if [ -n "${GRUB_EFI:-}" ]; then
+            [ -f "$GRUB_EFI" ] || phase_e_fail "--grub-efi file missing: $GRUB_EFI"
+            grub_boot=$GRUB_EFI
+        elif [ -n "${EMBED_B64_BOOTX64:-}" ]; then
+            # Default: the script's embedded GRUB 2.14 image (measured boot baseline), zero host dependencies
+            grub_boot=$(mktemp /tmp/BOOTX64.XXXXXX.EFI) || phase_e_fail "cannot create the GRUB temporary file"
+            tmp_files+=("$grub_boot")
+            echo "$EMBED_B64_BOOTX64" | base64 -d > "$grub_boot" || phase_e_fail "cannot decode the embedded GRUB image"
+            [ -s "$grub_boot" ] || phase_e_fail "the embedded GRUB image is empty"
+            echo "    using the embedded GRUB 2.14 image"
+        else
+            # Distro grub-mkimage version gate: the image built by Debian 12's 2.06 hangs on the SAN boot path
+            # (a distro defect unrelated to 4K logical blocks)
+            local gver
+            gver=$("$GRUB_MKIMAGE" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -1) || gver=""
+            # Version comparison uses awk numeric comparison (the Debian side previously used dpkg --compare-versions,
+            # with identical results for 2.x forms); images < 2.12 hang on the SAN boot path.
+            if [ -z "$gver" ] || ! awk -v v="$gver" 'BEGIN { exit !(v + 0 >= 2.12) }'; then
+                {
+                    echo "ERROR: golden image $GRUB_MKIMAGE version ${gver:-unknown} < 2.12; its BOOTX64.EFI hangs on the SAN boot path. Options:"
+                    echo "       a) build it on the host (grub 2.14+) and inject with --grub-efi;"
+                    echo "       b) upgrade grub2/grub-efi to >= 2.12 in the image and rerun."
+                } >&2
+                phase_e_cleanup
+                exit 1
+            fi
+            grub_boot=$(mktemp /tmp/BOOTX64.XXXXXX.EFI) || phase_e_fail "cannot create the GRUB temporary file"
+            tmp_files+=("$grub_boot")
+            if ! "$GRUB_MKIMAGE" -O x86_64-efi -o "$grub_boot" -p /EFI/BOOT $grub_mods; then
+                echo "WARN: $GRUB_MKIMAGE with echo failed, retrying without it"
+                grub_mods=${grub_mods/ echo/}
+                "$GRUB_MKIMAGE" -O x86_64-efi -o "$grub_boot" -p /EFI/BOOT $grub_mods || \
+                    phase_e_fail "$GRUB_MKIMAGE failed"
+            fi
+            echo "    BOOTX64.EFI generated ($GRUB_MKIMAGE $gver)"
         fi
-        # 盘 = root 所在整盘。LVM/dm root 的 PKNAME 为空；RHEL/SUSE 安装器默认
-        # LVM 布局，故退化为 ESP 分区所在盘（母盘同盘布局，E 的目标就是引导盘）。
+        case "$rootdev" in
+        UUID=*) rootuuid=${rootdev#UUID=} ;;
+        *) rootuuid=$(blkid -s UUID -o value "$rootdev" 2>/dev/null || true) ;;
+        esac
+        [ -n "$rootuuid" ] || phase_e_fail "cannot read the root filesystem UUID ($rootdev)"
+    fi
+    grub_args=$(golden_grub_args)
+
+    if [ "$YES" != 1 ]; then
+        if [ "$DO_DISK" = 1 ]; then
+            read -r -p "    Rewrite the GPT with 4K sectors and rebuild the ESP; its content will be refreshed. Continue? [y/N] " ans || ans=
+        else
+            read -r -p "    Refresh the ESP content (/boot/efi will be cleared). Continue? [y/N] " ans || ans=
+        fi
+        case "$ans" in
+        y | Y) ;;
+        *) phase_e_fail "ESP/disk update declined by operator" ;;
+        esac
+    fi
+    if [ "$DO_DISK" = 1 ]; then
+        # Disk = the whole disk holding root. For LVM/dm root PKNAME is empty; RHEL/SUSE installers default
+        # to LVM, so fall back to the disk holding the ESP partition (same-disk golden layout, E targets the boot disk).
         disk=$(root_disk "$rootdev")
         if [ "$PHASE_E_LVM_FALLBACK" = 1 ]; then
             [ -n "$disk" ] || disk=$(root_disk "$esp")
-            [ -b "$disk" ] || { echo "ERROR: cannot locate the boot disk (root=$rootdev esp=$esp)"; exit 1; }
+            [ -b "$disk" ] || phase_e_fail "cannot locate the boot disk (root=$rootdev esp=$esp)"
         else
-            [ -b "$disk" ] || { echo "ERROR: cannot locate the disk holding root ($disk)"; exit 1; }
+            [ -b "$disk" ] || phase_e_fail "cannot locate the disk holding root ($disk)"
         fi
-        espsize=$(lsblk -bno SIZE "$esp")
         echo "    root: $rootdev  disk: $disk  ESP: $esp ($((espsize / 1024 / 1024)) MiB)"
-
-        # 4K FAT32 需要 >= 65525 簇（4K 簇 → 约 256 MiB），不足则拒绝（不自动扩分区）
-        if [ "$espsize" -lt $((256 * 1024 * 1024)) ]; then
-            echo "ERROR: ESP is only $((espsize / 1024 / 1024)) MiB; 4K FAT32 needs >= 256 MiB (doc 6.2), enlarge it first"; exit 1
-        fi
 
         local sec
         sec=$(gpt_sector "$disk")
         case "$sec" in
         4096) echo "    GPT already uses 4K sectors, skipping the conversion" ;;
-        512)  convert_gpt_4k "$disk" ;;
-        none) echo "ERROR: no GPT found on $disk (neither 512 nor 4K)"; exit 1 ;;
+        512)  convert_gpt_4k "$disk" || phase_e_fail "GPT 512 -> 4K conversion failed on $disk" ;;
+        none) phase_e_fail "no GPT found on $disk (neither 512 nor 4K)" ;;
         esac
 
-        # ESP 重建（4K FAT32，固定 volid；fstab 已注释故系统内不再挂载）
-        umount /boot/efi 2>/dev/null || true
-        if esp_is_4k_volid "$esp"; then
+        # ESP rebuild (4K FAT32, fixed volid; fstab is commented so it is no longer mounted at runtime)
+        esp_mounted=1
+        if findmnt /boot/efi >/dev/null 2>&1; then
+            umount /boot/efi || phase_e_fail "cannot unmount /boot/efi before rebuilding the ESP"
+        fi
+        if esp_is_4k_volid "$esp" "$ESP_VOLID"; then
             echo "    ESP already 4K FAT32 (volid $ESP_VOLID), skipping mkfs"
         else
-            # Debian/Ubuntu 的 cloud img ESP 可能只有 ~106 MiB 且被识别为 FAT16，
-            # 故 Debian 变体显式 -F 32；RHEL/SUSE 用默认探测。
-            mkfs.fat $MKFS_FAT_OPTS "$esp" >/dev/null
-            # FAT32 的 volid 固定在 BPB 偏移 0x43（与 sector size 无关）;
-            # mkfs.fat 4.2 的 -i 不生效,因此格式化后直接补写。注意: 偏移 39(0x27)
-            # 是历史错误位置,会破坏 FAT32 sectors 字段导致 EDK2 拒挂(0x7f22208e)。
-            python3 - "$esp" "$ESP_VOLID" <<'PYEOF'
+            # The Debian/Ubuntu cloud image ESP may be only ~106 MiB and detected as FAT16,
+            # so Debian variants pass -F 32 explicitly; RHEL/SUSE use the default probe.
+            mkfs.fat $MKFS_FAT_OPTS "$esp" >/dev/null || phase_e_fail "mkfs.fat failed on $esp"
+            # The FAT32 volid sits at BPB offset 0x43 (independent of sector size);
+            # mkfs.fat 4.2's -i has no effect, so write it directly after formatting. Note: offset 39 (0x27)
+            # is a historical wrong location that corrupts the FAT32 sectors field and makes EDK2 refuse the mount (0x7f22208e).
+            python3 - "$esp" "$ESP_VOLID" <<'PYEOF' || phase_e_fail "cannot write the ESP volume id $ESP_VOLID"
 import struct, sys
 with open(sys.argv[1], 'r+b') as f:
     f.seek(0x43)
@@ -572,96 +818,65 @@ with open(sys.argv[1], 'r+b') as f:
 v = sys.argv[2]
 print(f'    volid written at BPB 0x43 ({v[:4]}-{v[4:]})')
 PYEOF
+            esp_is_4k_volid "$esp" "$ESP_VOLID" || \
+                phase_e_fail "ESP volume id verification failed (expected $ESP_VOLID)"
             echo "    ESP rebuilt as 4K FAT32 (volid $ESP_VOLID)"
         fi
     else
-        # --skip-disk 只跳过 GPT/ESP 重建，ESP 内容仍每次刷新：
-        # 新 initrd 不落 ESP 是"改动不生效"的最常见来源（AGENTS §9）。
+        # --skip-disk only skips the GPT/ESP rebuild; the ESP content is still refreshed every run:
+        # a new initrd not copied to the ESP is the most common reason changes do not take effect.
         echo "    --skip-disk: GPT conversion and ESP rebuild skipped, content refreshed"
     fi
 
-    [ -f "$VMLINUZ_SRC" ] || { echo "ERROR: $VMLINUZ_SRC missing"; exit 1; }
-    [ -f "$INITRD_SRC" ] || { echo "ERROR: $INITRD_SRC missing"; exit 1; }
+    # Use the volume id actually present on the ESP for GRUB's fs-uuid search.
+    ESP_UUID=$(esp_volid_uuid "$esp" 2>/dev/null || true)
+    [ -n "$ESP_UUID" ] || phase_e_fail "cannot read the ESP volume UUID from $esp"
 
     if ! findmnt /boot/efi >/dev/null 2>&1; then
-        mkdir -p /boot/efi
-        mount "$esp" /boot/efi
+        mkdir -p /boot/efi || phase_e_fail "cannot create /boot/efi"
+        mount "$esp" /boot/efi || phase_e_fail "cannot mount the ESP at /boot/efi"
         echo "    mounted ESP at /boot/efi"
     fi
-    find /boot/efi -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-    mkdir -p /boot/efi/EFI/BOOT
+    esp_mounted=1
+    find /boot/efi -mindepth 1 -maxdepth 1 -exec rm -rf {} + || phase_e_fail "cannot clear /boot/efi"
+    mkdir -p /boot/efi/EFI/BOOT || phase_e_fail "cannot create /boot/efi/EFI/BOOT"
 
-    if [ -n "${EMBED_B64_SHIM:-}" ] && [ -n "${EMBED_B64_GRUB:-}" ]; then
-        local shim grub
-        shim=$(mktemp /tmp/shim.XXXXXX.efi)
-        grub=$(mktemp /tmp/grubx64.XXXXXX.efi)
-        printf '%s' "$EMBED_B64_SHIM" | base64 -d >"$shim"
-        printf '%s' "$EMBED_B64_GRUB" | base64 -d >"$grub"
-        if ! install_sb_chain /boot/efi "$shim" "$grub"; then
-            rm -f "$shim" "$grub"
-            exit 1
+    if [ "$sb_chain" = 1 ]; then
+        if ! install_sb_chain /boot/efi "$shim" "$grub_bin"; then
+            phase_e_fail "cannot install the Secure Boot chain on the ESP"
         fi
-        rm -f "$shim" "$grub"
     else
-        cp -a "$VMLINUZ_SRC" "/boot/efi/$VMLINUZ_ESP_NAME"
-        cp -a "$INITRD_SRC" "/boot/efi/$INITRD_ESP_NAME"
+        cp -a "$VMLINUZ_SRC" "/boot/efi/$VMLINUZ_ESP_NAME" || phase_e_fail "cannot copy $VMLINUZ_SRC to the ESP"
+        cp -a "$INITRD_SRC" "/boot/efi/$INITRD_ESP_NAME" || phase_e_fail "cannot copy $INITRD_SRC to the ESP"
 
-        local grub_mods="normal search search_fs_uuid part_gpt part_msdos ext2 fat linux xzio gzio serial terminal echo ls configfile test"
-        if [ -z "${GRUB_EFI:-}" ] && [ -n "$EMBED_B64_BOOTX64" ]; then
-            # 默认: 脚本内嵌的 GRUB 2.14 产物(实测引导基线),零宿主依赖
-            GRUB_EFI=$(mktemp /tmp/BOOTX64.XXXXXX.EFI)
-            echo "$EMBED_B64_BOOTX64" | base64 -d > "$GRUB_EFI"
-            echo "    using the embedded GRUB 2.14 image"
-        fi
-        if [ -n "${GRUB_EFI:-}" ]; then
-            [ -f "$GRUB_EFI" ] || { echo "ERROR: --grub-efi file missing: $GRUB_EFI"; exit 1; }
-            install -m 0644 "$GRUB_EFI" /boot/efi/EFI/BOOT/BOOTX64.EFI
+        if [ -n "$GRUB_EFI" ]; then
+            install -m 0644 "$grub_boot" /boot/efi/EFI/BOOT/BOOTX64.EFI || phase_e_fail "cannot install BOOTX64.EFI"
             echo "    BOOTX64.EFI injected from $GRUB_EFI"
         else
-            # 发行版 grub-mkimage 版本门控：Debian 12 自带 2.06 的产物在 SAN 引导路径
-            # 实测卡死（发行版缺陷，与 4K 逻辑块无关；2026-09-04 实测，见文档 6.3）
-            local gver
-            gver=$("$GRUB_MKIMAGE" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -1) || gver=""
-            # 版本比较统一用 awk 数值比较（Debian 侧原先用 dpkg --compare-versions，
-            # 对 2.x 形式结果一致）；< 2.12 的产物在 SAN 引导路径实测卡死。
-            if [ -z "$gver" ] || ! awk -v v="$gver" 'BEGIN { exit !(v + 0 >= 2.12) }'; then
-                echo "ERROR: golden image $GRUB_MKIMAGE version ${gver:-unknown} < 2.12; its BOOTX64.EFI hangs on the SAN boot path. Options:" >&2
-                echo "       a) build it on the host (grub 2.14+) and inject with --grub-efi;" >&2
-                echo "       b) upgrade grub2/grub-efi to >= 2.12 in the image and rerun." >&2
-                exit 1
+            install -m 0644 "$grub_boot" /boot/efi/EFI/BOOT/BOOTX64.EFI || phase_e_fail "cannot install BOOTX64.EFI"
+            if [ -z "${EMBED_B64_BOOTX64:-}" ]; then
+                echo "    BOOTX64.EFI generated ($GRUB_MKIMAGE ${gver:-})"
             fi
-            if ! "$GRUB_MKIMAGE" -O x86_64-efi -o /boot/efi/EFI/BOOT/BOOTX64.EFI -p /EFI/BOOT $grub_mods; then
-                echo "WARN: $GRUB_MKIMAGE with echo failed, retrying without it"
-                grub_mods=${grub_mods/ echo/}
-                "$GRUB_MKIMAGE" -O x86_64-efi -o /boot/efi/EFI/BOOT/BOOTX64.EFI -p /EFI/BOOT $grub_mods
-            fi
-            echo "    BOOTX64.EFI generated ($GRUB_MKIMAGE $gver)"
         fi
 
-        local rootuuid rd_lvm="" vglv
-        rootuuid=$(blkid -s UUID -o value "$rootdev")
-        # LVM root（RHEL/SUSE 安装器默认布局）：需显式激活 VG/LV，否则 dracut 找不到 root
-        if [ "$PHASE_E_LVM_PARAM" = 1 ] && lvs --noheadings -o vg_name,lv_name "$rootdev" >/dev/null 2>&1; then
-            vglv=$(lvs --noheadings -o vg_name,lv_name "$rootdev" 2>/dev/null | awk '{print $1"/"$2}')
-            [ -n "$vglv" ] && rd_lvm="rd.lvm.lv=$vglv"
-        fi
-        cat > /boot/efi/EFI/BOOT/grub.cfg <<EOF
+        cat > /boot/efi/EFI/BOOT/grub.cfg <<EOF || phase_e_fail "cannot write /boot/efi/EFI/BOOT/grub.cfg"
 set default=0
 set timeout=5
 menuentry '${MENU_LABEL} (SAN, ${KVER})' {
     search --no-floppy --fs-uuid --set=root ${ESP_UUID}
-    linux /${VMLINUZ_ESP_NAME} root=UUID=${rootuuid} ro ${CONSOLE} ${GRUB_ARGS}${rd_lvm:+ $rd_lvm}
+    linux /${VMLINUZ_ESP_NAME} root=UUID=${rootuuid} ro ${grub_args}
     initrd /${INITRD_ESP_NAME}
 }
 EOF
-        echo "    grub.cfg written (ESP UUID=$ESP_UUID, root UUID=$rootuuid${rd_lvm:+, $rd_lvm})"
+        echo "    grub.cfg written (ESP UUID=$ESP_UUID, root UUID=$rootuuid)"
     fi
-
-    umount /boot/efi
+    if ! umount /boot/efi; then
+        phase_e_fail "cannot unmount /boot/efi"
+    fi
     echo "    ESP content ready, unmounted"
+    phase_e_cleanup
 }
-
-# 512 扇区 GPT → 4K 原生 GPT（设备版；与 diag/convert-gpt-4k.sh 同源，仅输入为块设备）
+# 512-sector GPT -> 4K-native GPT (device version; same logic as diag/convert-gpt-4k.sh, input is a block device)
 convert_gpt_4k() {
     local disk=$1 bak size
     bak=/root/golden-image-gpt-512-$(date +%Y%m%d%H%M%S).bak
@@ -776,9 +991,9 @@ phase_f() {
     else
         echo "    identity: no hostnqn/dhchap/secret/tls_psk hard-coded in system config"
     fi
-    # 连接信息（target 地址/端口/NQN）只允许出现在内存中的 NBCT。
-    # 先收齐再判断：head 早退会让上游 grep 收到 SIGPIPE，在 pipefail 下
-    # 把“有命中”误判成失败。
+    # Connection data (target address/port/NQN) may only come from the in-memory NBCT.
+    # Collect everything first, then decide: an early head exit gives upstream grep SIGPIPE, which under pipefail
+    # misreports a real match as failure.
     local conn_hits
     conn_hits=$(grep -rlnE 'nvme://|traddr|trsvcid|tls_psk|nvmeof-secret' /etc 2>/dev/null \
         | grep -vE '^/etc/(ssl|pki|crypto-policies)/' | head -5) || true
@@ -796,7 +1011,7 @@ phase_f() {
 
 ==> Customization complete. Acceptance checklist (one cold SAN boot after distribution):
   1. firmware: sanboot handshake (DH-HMAC-CHAP or TLS 1.3 PSK), then the SAN device registers
-  2. kernel: nvmeof-connect connects each NBCT entry (--dhchap-secret / --tls);
+  2. kernel: nvmeof-connect connects each NBCT entry (temporary JSON config for DH-HMAC-CHAP / --tls);
      the target dmesg shows "Created nvm controller ... , TLS." (once per stage)
   3. nvme0n1 partitions -> rootfs mounted -> login:
   4. no keep-alive errors, no emergency mode
@@ -807,7 +1022,7 @@ EOF
 
 # ------------------------------------------------------- dracut 95nvmeof -------
 # Shared runtime hook. Distribution differences are parameters, not forks:
-#   $2 = unit that owns initrd DHCP (NetworkManager.service / systemd-networkd.service)
+#   $2 = initrd unit that owns DHCP (nm-initrd.service / systemd-networkd.service)
 #   $3 = shell used to run nvmeof-connect (bash on RHEL/SUSE, dash on Fedora)
 golden_write_nvmeof_hook() {
     local mod=$1 nm_unit=$2 nvmeof_sh=$3 net_mode=nm
@@ -898,15 +1113,29 @@ main() {
     [ -x /usr/libexec/nvmeof-connect ] || { log "ERROR: nvmeof-connect missing"; return 1; }
 
     TBL=/sys/firmware/acpi/tables
-    if [ ! -e "\$TBL/NBFT" ] && ! ls "\$TBL"/NBCT* >/dev/null 2>&1; then
+    if ! ls "\$TBL"/NBFT* >/dev/null 2>&1 && ! ls "\$TBL"/NBCT* >/dev/null 2>&1; then
         log "no NBFT/NBCT table, skipping"
         : > /run/nvmeof-done
         return 0
     fi
-    if ! TARGET_FAMILY="\$(nvmeof_run_connect --target-adrfam 2>/dev/null)"; then
+    local target_rc=0
+    TARGET_FAMILY="\$(nvmeof_run_connect --target-adrfam 2>/dev/null)" || target_rc=\$?
+    case "\$target_rc" in
+    0) ;;
+    1)
+        log "no NVMe-oF target in NBFT/NBCT; skipping"
+        : > /run/nvmeof-done
+        return 0
+        ;;
+    2)
         log "ERROR: cannot determine a single target address family (mixed IPv4/IPv6 targets unsupported)"
         return 1
-    fi
+        ;;
+    *)
+        log "ERROR: invalid NBFT/NBCT table"
+        return 1
+        ;;
+    esac
     case "\$TARGET_FAMILY" in
     ipv4|ipv6) ;;
     *)
@@ -924,17 +1153,22 @@ main() {
     if nvmeof_nbft_needs_dhcp; then
         if [ "\$NET_MODE" = "networkd" ]; then
             configure_networkd
-            systemctl restart systemd-networkd.service >/dev/null 2>&1 || true
+            systemctl restart ${nm_unit} >/dev/null 2>&1 || \\
+                log "WARNING: failed to restart ${nm_unit}"
         elif [ "\$TARGET_FAMILY" = "ipv6" ]; then
             configure_nm
-            systemctl restart NetworkManager.service >/dev/null 2>&1 || true
+            systemctl restart ${nm_unit} >/dev/null 2>&1 || \\
+                log "WARNING: failed to restart ${nm_unit}"
         else
             systemctl start ${nm_unit} >/dev/null 2>&1 || true
         fi
     else
         log "static NBFT configuration; skip DHCP setup"
     fi
-    nvmeof_apply_static_nbft
+    if ! nvmeof_apply_static_nbft; then
+        log "ERROR: static NBFT configuration failed"
+        return 1
+    fi
     if ! nvmeof_wait_net "\$TARGET_FAMILY"; then
         log "ERROR: no \$TARGET_FAMILY address after 120s; refusing to connect"
         if [ "\$TARGET_FAMILY" = "ipv6" ]; then
@@ -948,12 +1182,14 @@ main() {
 
     modprobe -q nvme_tcp 2>/dev/null || modprobe -q nvme-tcp 2>/dev/null || \\
         log "WARNING: nvme_tcp module not found"
-    modprobe -q tls 2>/dev/null || true
-    modprobe -q nvme-keyring 2>/dev/null || modprobe -q nvme_keyring 2>/dev/null || true
-    nvmeof_start_tlshd || log "WARNING: tlshd unavailable; TLS sessions will fail"
+    modprobe -q nvme_auth 2>/dev/null || modprobe -q nvme-auth 2>/dev/null || \\
+        log "WARNING: nvme_auth module not found"
+    modprobe -q tls 2>/dev/null || log "WARNING: tls module not found"
+    modprobe -q nvme_keyring 2>/dev/null || modprobe -q nvme-keyring 2>/dev/null || \\
+        log "WARNING: nvme_keyring module not found"
 
     rc=0
-    out=\$(nvmeof_run_connect --connect --verbose 2>&1) || rc=\$?
+    out=\$(nvmeof_connect_session --connect --verbose 2>&1) || rc=\$?
     [ -n "\$out" ] && printf '%s\n' "\$out" | while IFS= read -r l; do
         [ -n "\$l" ] && log "\$l"
     done
@@ -990,16 +1226,22 @@ golden_write_dracut_module_nm() {
 #!/bin/bash
 # 95nvmeof - NBFT/NBCT consumer (golden image injection, not shipped by the distro).
 # Unlike the native 95nvmf it reads DH-HMAC-CHAP credentials and TLS-PSK from
-# NBCT and connects them one by one (--dhchap-secret / --tls).
+# NBCT and connects them one by one (temporary JSON config for DH-HMAC-CHAP / --tls).
 check() { [ -x /usr/libexec/nvmeof-connect ] || return 1; return 0; }
 depends() { echo "rootfs-block network network-manager"; }
 install() {
-    # dd extracts the fixed-width NBCT fields; keyctl/tlshd are required for
-    # kernel-side TLS; ${NVMEOF_SHELL} runs nvmeof-connect (see hook header).
-    inst_multiple -o nvme jq ip udevadm modprobe grep awk sed cut tr dd head wc od stat keyctl tlshd ${NVMEOF_SHELL}
+    # dd extracts the fixed-width NBCT fields; keyctl/tlshd and jq/ip are
+    # required for kernel-side TLS; ${NVMEOF_SHELL} runs nvmeof-connect.
+    # Required components are not optional: a missing tool must fail the build.
+    inst_multiple nvme jq ip udevadm modprobe grep awk sed cut tr dd head wc od stat rm keyctl tlshd ${NVMEOF_SHELL}
     inst_simple /usr/libexec/nvmeof-connect
     inst_simple /usr/libexec/nvmeof-runtime
-    inst_multiple -o /etc/tlshd.conf /etc/tlshd/config
+    inst_simple /etc/tlshd/config
+    inst_multiple -o /etc/tlshd.conf
+    # tlshd reverse-resolves the target address through NSS before the TLS
+    # handshake; ship files/dns NSS modules and nsswitch.conf in the image.
+    inst_libdir_file "libnss_files.so.2" "libnss_dns.so.2"
+    inst_simple /etc/nsswitch.conf
     # GnuTLS @SYSTEM priority comes from crypto-policies; without it tlshd exits
     # with gnutls -50 (EINVAL) and kernel TLS fails.
     if [ -e /etc/crypto-policies/back-ends/gnutls.config ]; then
@@ -1017,7 +1259,7 @@ install() {
     inst_hook pre-mount 30 "\$moddir/nvmeof.sh"
 }
 EOF
-    golden_write_nvmeof_hook "$mod" NetworkManager.service "$NVMEOF_SHELL"
+    golden_write_nvmeof_hook "$mod" nm-initrd.service "$NVMEOF_SHELL"
     chmod 0755 "$mod/module-setup.sh"
 }
 
@@ -1060,10 +1302,11 @@ golden_verify_initramfs() {
     [ -f "$img" ] || { echo "ERROR: $label: $img is missing"; exit 1; }
     [ -f "$listing" ] || { echo "ERROR: $label: initramfs listing $listing is missing"; exit 1; }
     for pat in '(^|/)nvmeof-connect$' '(^|/)nvmeof-runtime$' '(^|/)tlshd$' '(^|/)keyctl$' \
-        '(^|/)nvme$' '/nvme\.ko' '/nvme[-_]tcp\.ko' 'net/tls/tls' \
-        '/virtio_net\.ko' '/ipv6\.ko' '/gcm\.ko' '/ccm\.ko' \
+        '(^|/)jq$' '(^|/)ip$' '(^|/)nvme$' '/nvme\.ko' '/nvme[-_]tcp\.ko' \
+        'net/tls/tls' '/virtio_net\.ko' '/ipv6\.ko' '/gcm\.ko' '/ccm\.ko' \
         '/chacha20poly1305\.ko' '/aesni[-_]intel\.ko' \
-        '/ghash[-_]clmulni[-_]intel\.ko'; do
+        '/ghash[-_]clmulni[-_]intel\.ko' '(^|/)etc/tlshd/config$' \
+        '(^|/)etc/nsswitch.conf$' 'libnss_files\.so' 'libnss_dns\.so'; do
         n=$(grep -Ec "$pat" "$listing" || true)
         if [ "$n" -eq 0 ] && grep -qE "$pat" "/lib/modules/$kver/modules.builtin" 2>/dev/null; then
             echo "    $label: $pat built into the kernel"
@@ -1126,10 +1369,10 @@ $(golden_available_modules lvm)"
     rm -f "$list"
 }
 
-# dracut 的 kernel-network-modules 按 eth 符号扫描整个 drivers/net（只排除
-# wireless/isdn/uwb），--drivers 无法约束它，USB 网卡驱动因此进入 initramfs。
-# 该模块是 network-manager/systemd-networkd 的依赖，不能 --omit；用同一份有线
-# 白名单覆盖其 installkernel，保留依赖解析与内核网络基础模块。
+# dracut's kernel-network-modules scans all of drivers/net for eth symbols (excluding only
+# wireless/isdn/uwb), so --drivers cannot constrain it and USB NIC drivers end up in the initramfs.
+# The module is a dependency of network-manager/systemd-networkd and cannot be --omit'd; override its
+# installkernel with the same wired whitelist, keeping dependency resolution and the core network modules.
 golden_dracut_wired_network_module() {
     local drivers=$1 mod=
     for mod in /usr/lib/dracut/modules.d/*kernel-network-modules; do
@@ -1173,10 +1416,10 @@ phase_b_dracut_nm() {
     golden_write_dracut_module_nm /usr/lib/dracut/modules.d/95nvmeof
     # --no-hostonly keeps the image portable; --drivers replaces its full
     # driver set with the shared wired NIC and storage/crypto whitelist.
-    # --omit nvmf：发行版原生 95nvmf 只做无凭据的 connect-all --nbft，
-    # 与本模块的 NBCT 带凭据连接互斥，必须排除以免先发明文/无认证握手。
-    # --omit drm plymouth：initrd 只用串口控制台，drm 会拉入 amdgpu 等 GPU
-    # 驱动，plymouth 依赖 drm，必须一并排除以保持模块闭包一致。
+    # --omit nvmf: the distro's native 95nvmf only runs a credential-less connect-all --nbft,
+    # which conflicts with this module's credential-bearing NBCT connections; omit it to avoid an unauthenticated handshake first.
+    # --omit drm plymouth: the initrd uses only the serial console; drm pulls in GPU drivers such as amdgpu,
+    # and plymouth depends on drm, so omit both to keep the module closure consistent.
     local drivers img=$INITRD_SRC list nvmeof_count nm_count tls_count
     drivers=$(golden_dracut_wired_drivers)
     [ -n "$drivers" ] || { echo "ERROR: no wired dracut drivers available"; exit 1; }

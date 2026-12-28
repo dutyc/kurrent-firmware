@@ -112,8 +112,8 @@ print(json.dumps(value, sort_keys=True) if isinstance(value, dict) else value)
 PY
 }
 
-assert_fixed() { # value bare host
-    local value=$1 bare=$2 host=$3
+assert_fixed() { # value bare host family
+    local value=$1 bare=$2 host=$3 family=$4
     if run_build CONTROLLER_IP="$value"; then
         pass "build-sb accepts $value"
     else
@@ -124,10 +124,16 @@ assert_fixed() { # value bare host
     local cfg=$TMP/src/src/embed/secureboot/sb-boot.ipxe.cfg
     if grep -Fxq "set controller_ip $bare" "$cfg" &&
        grep -Fxq "set controller_uri_host $host" "$cfg" &&
+       grep -Fxq "set controller_adrfam $family" "$cfg" &&
        grep -Fxq 'goto controller-ready' "$cfg" &&
        grep -Fq 'set https-url https://${controller_uri_host}:${https-port}/' "$cfg" &&
-       grep -Fq 'set storager-ip ${controller_ip}' "$cfg" &&
-       grep -Fq 'set storager-uri-host ${controller_uri_host}' "$cfg" &&
+       grep -Fq 'isset ${storager-ip} || set storager-ip ${controller_ip}' "$cfg" &&
+       grep -Fq 'set data-plane-v4-check:ipv4 ${storager-ip} && goto data-plane-ipv4 ||' "$cfg" &&
+       grep -Fq 'set data-plane-v6-check:ipv6 ${storager-ip} && goto data-plane-ipv6 ||' "$cfg" &&
+       grep -Fq 'set storager-uri-host [${storager-ip}]' "$cfg" &&
+       grep -Fxq 'set data-plane-adrfam ipv4' "$cfg" &&
+       grep -Fxq 'set data-plane-adrfam ipv6' "$cfg" &&
+       grep -Fxq 'goto no-data-plane' "$cfg" &&
        ! grep -Fq '@CONTROLLER' "$cfg"; then
         pass "build-sb renders bare/storager and bracketed/URL forms for $value"
     else
@@ -149,8 +155,8 @@ assert_fixed() { # value bare host
     fi
 }
 
-assert_fixed "2001:0db8::1" "2001:db8::1" "[2001:db8::1]"
-assert_fixed "192.0.2.10" "192.0.2.10" "192.0.2.10"
+assert_fixed "2001:0db8::1" "2001:db8::1" "[2001:db8::1]" ipv6
+assert_fixed "192.0.2.10" "192.0.2.10" "192.0.2.10" ipv4
 
 if run_build; then
     pass "build-sb accepts unset CONTROLLER_IP"
@@ -159,10 +165,33 @@ else
     cat "$TMP/build.log" >&2
 fi
 cfg=$TMP/src/src/embed/secureboot/sb-boot.ipxe.cfg
-if grep -Fq 'isset ${next-server} && set controller_ip ${next-server} && set controller_uri_host ${next-server} && goto controller-ready ||' "$cfg" &&
-   grep -Fq 'isset ${netX.dhcpv6/bootfile-host} && set controller_ip ${netX.dhcpv6/bootfile-host} && set controller_uri_host ${netX.dhcpv6/bootfile-uri-host} && goto controller-ready ||' "$cfg" &&
+if grep -Fq 'isset ${next-server} && set controller_ip ${next-server} && set controller_uri_host ${next-server} && set controller_adrfam ipv4 && goto controller-primary ||' "$cfg" &&
+   grep -Fq 'isset ${netX.dhcpv6/bootfile-host} && set controller_ip ${netX.dhcpv6/bootfile-host} && set controller_uri_host ${netX.dhcpv6/bootfile-uri-host} && set controller_adrfam ipv6 && goto controller-ready ||' "$cfg" &&
    grep -Fxq 'goto no-controller' "$cfg" &&
+   grep -Fxq ':controller-primary' "$cfg" &&
+   grep -Fq 'set alt-controller-ip ${netX.dhcpv6/bootfile-host}' "$cfg" &&
    grep -Fxq ':controller-ready' "$cfg" &&
+   grep -Fxq ':phase-retry' "$cfg" &&
+   grep -Fq 'chain --autofree ${https-url}boot/phase || goto phase-retry' "$cfg" &&
+   grep -Fxq 'isset ${netX.dhcpv6/bootfile-host} && goto phase-alternate ||' "$cfg" &&
+   grep -Fxq 'ifconf -c ipv6 --timeout 3500 || goto phase-reopen' "$cfg" &&
+   grep -Fxq ':phase-alternate' "$cfg" &&
+   grep -Fxq ':phase-reopen' "$cfg" &&
+   grep -Fxq 'ifopen ||' "$cfg" &&
+   grep -Fq 'isset ${alt-controller-ip} || goto phase-done' "$cfg" &&
+   grep -Fq 'echo "boot/phase: retrying with DHCPv6 option 59 controller"' "$cfg" &&
+   grep -Fxq ':retry' "$cfg" &&
+   grep -Fxq 'iseq ${boot-vars-retry} 1 && goto bootvars ||' "$cfg" &&
+   grep -Fxq 'goto challenge' "$cfg" &&
+   grep -Fxq 'isset ${storager-ip} || set storager-ip ${controller_ip}' "$cfg" &&
+   grep -Fxq 'set data-plane-v4-check:ipv4 ${storager-ip} && goto data-plane-ipv4 ||' "$cfg" &&
+   grep -Fxq 'set data-plane-v6-check:ipv6 ${storager-ip} && goto data-plane-ipv6 ||' "$cfg" &&
+   grep -Fxq 'set storager-uri-host ${storager-ip}' "$cfg" &&
+   grep -Fxq 'set storager-uri-host [${storager-ip}]' "$cfg" &&
+   grep -Fxq 'set data-plane-adrfam ipv4' "$cfg" &&
+   grep -Fxq 'set data-plane-adrfam ipv6' "$cfg" &&
+   grep -Fxq ':no-data-plane' "$cfg" &&
+   grep -Fxq 'exit 1' "$cfg" &&
    grep -Fxq 'set https-port 4443' "$cfg" &&
    grep -Fq 'set https-url https://${controller_uri_host}:${https-port}/' "$cfg" &&
    grep -Fq 'DHCPv6 option 59 URL: ${netX.dhcpv6/filename}' "$cfg" &&
@@ -279,19 +308,61 @@ else
     cat "$TMP/build.log" >&2
 fi
 
+if grep -Fxq 'isset ${menu-timeout} || set menu-timeout 5000' "$TMP/src/src/embed/secureboot/sb-menu-noshell.ipxe" &&
+   grep -Fxq 'isset ${menu-timeout} || set menu-timeout 0' "$TMP/src/src/embed/secureboot/sb-menu.ipxe" &&
+   grep -Fxq 'isset ${storager-ip} || goto failed' "$TMP/src/src/embed/secureboot/sb-menu.ipxe" &&
+   grep -Fxq 'isset ${data-plane-adrfam} || goto failed' "$TMP/src/src/embed/secureboot/sb-menu.ipxe" &&
+   grep -Fxq 'iseq ${data-plane-adrfam} ipv4 && goto data-plane-v4 ||' "$TMP/src/src/embed/secureboot/sb-menu.ipxe" &&
+   grep -Fxq 'set data-plane-v4-check:ipv4 ${storager-ip} || goto failed' "$TMP/src/src/embed/secureboot/sb-menu.ipxe" &&
+   grep -Fxq 'set data-plane-v6-check:ipv6 ${storager-ip} || goto failed' "$TMP/src/src/embed/secureboot/sb-menu.ipxe" &&
+   grep -Fxq 'set storager-uri-host ${storager-ip}' "$TMP/src/src/embed/secureboot/sb-menu.ipxe" &&
+   grep -Fxq 'set storager-uri-host [${storager-ip}]' "$TMP/src/src/embed/secureboot/sb-menu.ipxe" &&
+   grep -Fxq 'iseq ${data-plane-adrfam} ipv6 || set netX/gateway ${storager-ip} || goto failed' "$TMP/src/src/embed/secureboot/sb-menu.ipxe" &&
+   grep -Fxq 'isset ${menu-timeout} || set menu-timeout 5000' "$ROOT/embed/secureboot/sb-menu-noshell.ipxe"; then
+    pass "rendered menu scripts guard data-plane defaults and finite no-shell timeout"
+else
+    bad "rendered menu script guards or no-shell menu timeout regressed"
+fi
+
+if run_build \
+    SB_PK_KEY="$TMP/pk.key" SB_PK_CERT="$TMP/pk.crt"; then
+    bad "build-sb accepted a partial PK/KEK enrollment set"
+else
+    if grep -Fq 'must be set together' "$TMP/build.log"; then
+        pass "build-sb rejects a partial PK/KEK enrollment set"
+    else
+        bad "build-sb failed partial enrollment without the expected error"
+        cat "$TMP/build.log" >&2
+    fi
+fi
+
 if run_build \
     SB_PK_KEY="$TMP/pk.key" SB_PK_CERT="$TMP/pk.crt" \
     SB_KEK_KEY="$TMP/kek.key" SB_KEK_CERT="$TMP/kek.crt" \
     SB_MS_UEFI_CA_CERT="$TMP/ms.crt"; then
     header=$TMP/src/src/include/ipxe/sbenroll_data.h
     if grep -Fq '#define SBENROLL_ENROLL_DATA 1' "$header" &&
+       grep -Fq 'static const uint8_t sbenroll_pk_esl[]' "$header" &&
        grep -Fq 'static const uint8_t sbenroll_pk_auth[]' "$header" &&
+       grep -Fq 'static const uint8_t sbenroll_kek_esl[]' "$header" &&
        grep -Fq 'static const uint8_t sbenroll_kek_auth[]' "$header" &&
-       grep -Fq 'static const uint8_t sbenroll_db_auth[]' "$header"; then
-        pass "build-sb generates the PK/KEK/db enrollment header"
+       grep -Fq 'static const uint8_t sbenroll_kek_append_auth[]' "$header" &&
+       grep -Fq 'static const uint8_t sbenroll_db_esl[]' "$header" &&
+       grep -Fq 'static const uint8_t sbenroll_db_auth[]' "$header" &&
+       grep -Fq 'static const uint8_t sbenroll_db_append_auth[]' "$header" &&
+       grep -Fq 'static const uint8_t sbenroll_db_cert_esl[]' "$header" &&
+       grep -Fq 'static const uint8_t sbenroll_db_ms_ca_esl[]' "$header" &&
+       grep -Fq 'static const uint8_t sbenroll_db_cert_append_auth[]' "$header" &&
+       grep -Fq 'static const uint8_t sbenroll_db_ms_ca_append_auth[]' "$header" &&
+       grep -Fq 'Generating sbenroll enrollment descriptors' "$TMP/build.log" &&
+       grep -Fq 'sbenroll: db_auth ' "$TMP/build.log" &&
+       ! grep -Fq 'PRIVATE KEY' "$header" &&
+       ! grep -Fq 'BEGIN CERTIFICATE' "$header"; then
+        pass "build-sb generates the PK/KEK/db enrollment header with public data only"
     else
-        bad "build-sb enrollment header is incomplete"
+        bad "build-sb enrollment header or build log is incomplete"
         sed -n '1,12p' "$header" >&2
+        grep -a 'sbenroll' "$TMP/build.log" >&2 || true
     fi
 else
     bad "build-sb failed with PK/KEK enrollment certificates"

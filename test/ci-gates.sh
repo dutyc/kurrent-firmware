@@ -197,8 +197,17 @@ gate_boot() {
     # them from the root filesystem before root is mounted).
     local rc=0 hook=initramfs-nvmeof/initramfs/hooks/nvmeof
     local localtop=initramfs-nvmeof/initramfs/scripts/local-top/nvmeof
-    grep -q -- 'tlshd -c /etc/tlshd/config' "$localtop" || {
-        echo "ERROR: $localtop does not pass the shipped tlshd config" >&2
+    local runtime=initramfs-nvmeof/nvmeof-runtime
+    grep -q -- 'nvmeof_connect_session()' "$runtime" || {
+        echo "ERROR: $runtime does not provide the shared session helper" >&2
+        rc=1
+    }
+    grep -q -- 'tlshd "$extra" -c "$conf"' "$runtime" || {
+        echo "ERROR: $runtime does not pass the shipped tlshd config" >&2
+        rc=1
+    }
+    grep -q -- 'keyctl session -' "$runtime" || {
+        echo "ERROR: $runtime does not run tlshd and connect in one session" >&2
         rc=1
     }
     grep -q -- 'cp -a /etc/tlshd/config' "$hook" || {
@@ -212,8 +221,15 @@ gate_boot() {
             rc=1
         }
     done
-    grep -q -- 'instmods gcm ccm chacha20poly1305 ghash_generic' golden/shared/golden-common.sh || {
-        echo "ERROR: dracut hook does not add the kTLS ciphers" >&2
+    for setup in golden/shared/golden-common.sh \
+        golden/fedora44/golden-image-setup-fedora44.sh; do
+        grep -q -- 'instmods gcm ccm chacha20poly1305 ghash_generic' "$setup" || {
+            echo "ERROR: $setup does not add the kTLS ciphers" >&2
+            rc=1
+        }
+    done
+    grep -q -- 'nvmeof_connect_session --connect' golden/shared/golden-common.sh || {
+        echo "ERROR: dracut hook does not use the shared session helper" >&2
         rc=1
     }
     # Arch runs mkinitcpio hooks instead; the same kernel-stage TLS contract
@@ -230,12 +246,8 @@ gate_boot() {
             rc=1
         }
     done
-    grep -q -- 'tlshd -c /etc/tlshd/config' "$arch_hook" || {
-        echo "ERROR: $arch_hook does not pass the shipped tlshd config" >&2
-        rc=1
-    }
-    grep -q -- 'keyctl session -' "$arch_hook" || {
-        echo "ERROR: $arch_hook does not run tlshd and the connect step in one session" >&2
+    grep -q -- 'nvmeof_connect_session --connect' "$arch_hook" || {
+        echo "ERROR: $arch_hook does not use the shared session helper" >&2
         rc=1
     }
     # The shared runtime carries NBFT/NBCT parsing, static network setup,

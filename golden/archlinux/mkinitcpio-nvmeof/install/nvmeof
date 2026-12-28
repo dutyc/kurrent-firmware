@@ -3,8 +3,8 @@
 #
 # Unlike the distribution's native nvmf hook, this one reads DH-HMAC-CHAP
 # secrets and TLS PSKs from NBCT and connects each entry with
-# `nvme connect --dhchap-secret/--tls` instead of an unauthenticated
-# `connect-all --nbft`.
+# `nvme connect --config` (temporary DH-HMAC-CHAP JSON config) or `--tls`
+# instead of an unauthenticated `connect-all --nbft`.
 build() {
     # Host-side NVMe/TCP and TLS handshake modules. modprobe names use
     # underscores; the files are nvme-tcp.ko / nvme-keyring.ko.
@@ -72,6 +72,7 @@ build() {
     add_binary /usr/bin/head
     add_binary /usr/bin/wc
     add_binary /usr/bin/stat
+    add_binary /usr/bin/rm
     add_binary /usr/bin/find
     add_binary /usr/bin/readlink
     add_binary /usr/bin/modprobe
@@ -109,12 +110,19 @@ build() {
     # tlshd resolves the target with getnameinfo(NI_NAMEREQD); the initramfs
     # has no PTR data, so the NSS modules and a minimal nsswitch.conf must be
     # present for the reverse lookup of the address pinned in /etc/hosts.
-    for _lib in $(ldconfig -p 2>/dev/null | awk '$1 ~ /^libnss_(files|dns)\.so\.2$/ { print $NF }'); do
-        add_file "$_lib" "$_lib"
+    for _lib in libnss_files.so.2 libnss_dns.so.2; do
+        _libpath=$(ldconfig -p 2>/dev/null | awk -v l="$_lib" '$1 == l { print $NF; exit }')
+        if [ -z "$_libpath" ]; then
+            echo "ERROR: $_lib not found for initramfs NSS" >&2
+            exit 1
+        fi
+        add_file "$_libpath" "$_libpath"
     done
-    if [ -e /etc/nsswitch.conf ]; then
-        add_file /etc/nsswitch.conf /etc/nsswitch.conf
+    if [ ! -r /etc/nsswitch.conf ]; then
+        echo "ERROR: /etc/nsswitch.conf missing for initramfs NSS" >&2
+        exit 1
     fi
+    add_file /etc/nsswitch.conf /etc/nsswitch.conf
     if [ -e /etc/hosts ]; then
         add_file /etc/hosts /etc/hosts
     fi

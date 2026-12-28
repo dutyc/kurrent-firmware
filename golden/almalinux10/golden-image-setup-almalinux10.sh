@@ -1,52 +1,51 @@
 #!/bin/bash
 # shellcheck disable=SC2034,SC1090 # variables shared with golden-common; dynamic library path
-# golden-image-setup-almalinux10.sh - 一键母盘定制（AlmaLinux 10.2 / RHEL 系 → NVMe-oF SAN 引导母盘）
+# golden-image-setup-almalinux10.sh - one-shot golden image customization (AlmaLinux 10.2 / RHEL family -> NVMe-oF SAN boot golden image)
 #
-# 对应 docs/zh/distributions.md 的 A-F 六阶段：
-#   A. 系统与内核   自带内核 6.12（CONFIG_NVME_AUTH=m / CONFIG_NVME_TCP_TLS=y）
-#   B. initramfs     dracut 95nvmeof（NBCT 凭据消费 + 内核段 TLS）；网络由
-#                    NetworkManager（nm-initrd-generator + ip=dhcp）承担
-#   C. 系统配置     fstab（/ 用 UUID、注释 /boot/efi）、hostname 去标识
-#   D. GRUB 启动参数（net.ifnames=0 ip=dhcp rd.neednet=1 nvmeof_auto）
-#   E. 磁盘格式     4K 原生 GPT + 4K FAT32 ESP + GRUB 2.14（SAN 形态，交互确认）
-#   F. 无状态校验   盘内零身份硬编码 + 验收清单
+# Implements the A-F stages described in docs/en/distributions.md:
+#   A. System and kernel   bundled kernel 6.12 (CONFIG_NVME_AUTH=m / CONFIG_NVME_TCP_TLS=y)
+#   B. initramfs           dracut 95nvmeof (NBCT credentials + kernel-stage TLS); network via
+#                          NetworkManager (nm-initrd-generator + ip=dhcp)
+#   C. System configuration  fstab (root by UUID, /boot/efi commented), hostname de-identified
+#   D. GRUB boot parameters  (net.ifnames=0 ip=dhcp rd.neednet=1 nvmeof_auto)
+#   E. Disk layout           4K-native GPT + 4K FAT32 ESP + GRUB 2.14 (SAN form, interactive confirmation)
+#   F. Statelessness check   no identity hard-coded on disk + acceptance checklist
 #
-# RHEL 系（AlmaLinux 10.2 实测）适配要点：
-#   - dracut-107 无 systemd-networkd；initrd 网络由 NetworkManager 承担
-#     （dracut-network 提供 35network-manager + nm-initrd-generator）；
-#   - 发行版无 dash：nvmeof-connect 字段提取显式去 NUL，bash 下语义一致；
-#   - 内核段 TLS：tlshd（ktls-utils）与 keyctl 进 initrd，连接改用 --tls；
-#   - 内核/initrd 路径 /boot/vmlinuz-<ver>、/boot/initramfs-<ver>.img，
-#     GRUB 工具为 grub2-mkimage / grub2-mkconfig；
-#   - 原生 dracut 95nvmf 会做无凭据的 connect-all --nbft，构建时显式 --omit。
+# RHEL-family notes (measured on AlmaLinux 10.2):
+#   - dracut-107 has no systemd-networkd; initrd networking is owned by NetworkManager
+#     (dracut-network provides 35network-manager + nm-initrd-generator);
+#   - the distro has no dash: nvmeof-connect strips NUL explicitly, identical semantics under bash;
+#   - kernel-stage TLS: tlshd (ktls-utils) and keyctl enter the initrd, and connections use --tls;
+#   - kernel/initrd paths are /boot/vmlinuz-<ver> and /boot/initramfs-<ver>.img;
+#     GRUB tools are grub2-mkimage / grub2-mkconfig;
+#   - the native dracut 95nvmf runs a credential-less connect-all --nbft, so omit it explicitly at build time.
 #
-# 用法（在母盘系统内以 root 运行）：
+# Usage (inside the golden image, as root):
 #   sudo bash golden/almalinux10/golden-image-setup-almalinux10.sh
 #   sudo bash golden/almalinux10/golden-image-setup-almalinux10.sh --skip-disk --yes
 #
-# 选项：
-#   -d DIR        initramfs-nvmeof 组件目录（默认脚本同仓库的 ../../initramfs-nvmeof;
-#                 仓库组件不可用时自动释放脚本内嵌组件，单文件即可分发到母盘运行）
-#   -k VER        内核版本（默认 uname -r）
-#   --skip-disk   跳过 E 的 GPT/ESP 重建（仍刷新 ESP 内容与 grub.cfg）
-#   --no-serial   grub.cfg 不加 console=ttyS0,115200（无串口场景）
-#   --yes         跳过 E 阶段交互确认
-#   --grub-efi F  注入宿主预构建 BOOTX64.EFI（跳过母盘内 grub2-mkimage）
-#   --mirror URL  dnf 镜像（默认 https://repo.huaweicloud.com/almalinux）
-#   --keep-sources 保留母盘原 dnf 源（不切镜像）
-#   -h, --help    显示帮助
+# Options:
+#   -d DIR        initramfs-nvmeof component directory (default: ../../initramfs-nvmeof
+#                 next to the script; falls back to the embedded copies for single-file distribution)
+#   -k VER        kernel version (default: uname -r)
+#   --skip-disk   skip the GPT/ESP rebuild in stage E (ESP content and grub.cfg are still refreshed)
+#   --no-serial   do not add console=ttyS0,115200 to grub.cfg
+#   --yes         skip the stage E confirmation
+#   --grub-efi F  inject a host-built BOOTX64.EFI (skips grub2-mkimage inside the image)
+#   --mirror URL  dnf mirror (default: https://repo.huaweicloud.com/almalinux)
+#   --keep-sources  keep the image's dnf sources (do not switch mirrors)
+#   -h, --help    show this help
 # ==== END USAGE ====
 #
-# 幂等：重复运行安全（已处理的步骤自动跳过；E 阶段重跑会刷新 ESP 内容）。
-# 注意：E 阶段把盘转为 4K 语义后，512 逻辑块环境不再可读，仅 SAN（nvmet 4K 块）
-#       或 4Kn 环境可引导——这是母盘 SAN 形态的预期结果。
+# Idempotent: rerunning is safe (finished steps are skipped; stage E refreshes the ESP content).
+# Note: stage E converts the disk to 4K semantics, after which 512-byte logical-block environments
+#       are no longer readable; only SAN (nvmet 4K blocks) or 4Kn environments can boot, which is the intended golden-image SAN form.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# COMPONENT_DIR 在参数解析后推导：-d 必须优先于默认值生效
+# COMPONENT_DIR is derived after option parsing: -d must take precedence over the default
 KVER=$(uname -r)
-ESP_VOLID=855B91DF
-ESP_UUID=855B-91DF
+ESP_VOLID=${ESP_VOLID:-855B91DF}
 CONSOLE=console=ttyS0,115200
 GRUB_ARGS="net.ifnames=0 biosdevname=0 ip=dhcp rd.neednet=1 nvmeof_auto systemd.mask=NetworkManager.service"
 DO_DISK=1
@@ -58,11 +57,11 @@ MENU_LABEL="AlmaLinux 10"
 INITRD_SRC_TEMPLATE="/boot/initramfs-@KVER@.img"
 INITRD_ESP_NAME_TEMPLATE="initramfs-@KVER@.img"
 IDENTITY_DIRS=(/etc/NetworkManager/system-connections)
-NVMEOF_SHELL=bash   # 发行版基础仓库无 dash；nvmeof-connect 显式剥离 NUL，bash 语义已验证
+NVMEOF_SHELL=bash   # the base distribution repo has no dash; nvmeof-connect strips NUL explicitly, bash semantics verified
 
 # ==== EMBEDDED initramfs-nvmeof components ====
-# 由 golden/shared/embed-components.py 从仓库 initramfs-nvmeof/ 生成(勿手改);
-# 仓库组件目录不可用时释放到临时目录使用,使本脚本可单文件分发到母盘运行。
+# Generated by golden/shared/embed-components.py from initramfs-nvmeof/ (do not edit by hand);
+# the embedded copies are extracted to a temporary directory when the repository tree is unavailable, so this script can be distributed as a single file.
 EMBED_B64_CONNECT=''
 EMBED_B64_RUNTIME=''
 EMBED_B64_HOOK=''
@@ -93,9 +92,9 @@ golden_init "$@"
 
 # ---------------------------------------------------------------- A ----------
 phase_a() {
-    log "[A] 系统与内核（自带 6.12 内核，NVMe/TCP TLS 已启用）"
+    log "[A] system and kernel (bundled 6.12 kernel, NVMe/TCP TLS enabled)"
     apply_sources
-    # 禁用安装介质残留 repo（无光驱环境 dnf 会因 baseurl 不可达报错）
+    # Disable repo remnants from the installation media (without an optical drive dnf fails on the unreachable baseurl)
     for rf in /etc/yum.repos.d/*.repo; do
         [ -f "$rf" ] || continue
         if grep -qE 'InstallMedia|^baseurl=.*cdrom:|^baseurl="cdrom:' "$rf" 2>/dev/null; then
@@ -103,31 +102,31 @@ phase_a() {
             echo "    disabled media repo: $rf"
         fi
     done
-    # RHEL 系 initrd 网络栈：dracut-network 提供 35network-manager / 40network，
-    # NetworkManager 与 nm-initrd-generator 是 ip=dhcp 的实际承担者。
+    # RHEL-family initrd network stack: dracut-network provides 35network-manager / 40network,
+    # and NetworkManager with nm-initrd-generator actually implements ip=dhcp.
     dnf install -y nvme-cli jq grub2-tools dosfstools dracut-network NetworkManager \
         iproute python3 tar xz xfsprogs e2fsprogs keyutils ktls-utils
-    # 内核段 TLS 工具链（缺一即失败，不静默退回明文）
+    # Kernel-stage TLS toolchain (missing either fails closed; no unencrypted fallback)
     [ -x /usr/sbin/tlshd ] || { echo "ERROR: ktls-utils/tlshd not installed; kernel-stage TLS unavailable"; exit 1; }
     [ -x /usr/bin/keyctl ] || { echo "ERROR: keyutils/keyctl not installed; TLS-PSK injection unavailable"; exit 1; }
-    # 内核配置校验：认证与 TLS 都是模块内建能力
+    # Kernel config check: authentication and TLS are both built-in module capabilities
     CONF="/boot/config-${KVER}"
-    [ -f "$CONF" ] || { echo "ERROR: $CONF 不存在"; exit 1; }
-    grep -q '^CONFIG_NVME_AUTH=m' "$CONF" || { echo "ERROR: $CONF 中 CONFIG_NVME_AUTH 不是 =m"; exit 1; }
-    grep -q '^CONFIG_NVME_TCP_TLS=y' "$CONF" || { echo "ERROR: $CONF 中 CONFIG_NVME_TCP_TLS 不是 =y"; exit 1; }
+    [ -f "$CONF" ] || { echo "ERROR: $CONF does not exist"; exit 1; }
+    grep -q '^CONFIG_NVME_AUTH=m' "$CONF" || { echo "ERROR: CONFIG_NVME_AUTH is not =m in $CONF"; exit 1; }
+    grep -q '^CONFIG_NVME_TCP_TLS=y' "$CONF" || { echo "ERROR: CONFIG_NVME_TCP_TLS is not =y in $CONF"; exit 1; }
     echo "    CONFIG_NVME_AUTH=m / CONFIG_NVME_TCP_TLS=y OK"
 }
 
 apply_sources() {
     if [ "$KEEP_SOURCES" = 1 ]; then
-        echo "    保留母盘原 dnf 源(--keep-sources)"
+        echo "    keeping the image's dnf sources (--keep-sources)"
         return
     fi
     local m=${MIRROR:-https://repo.huaweicloud.com/almalinux}
-    echo "    切换 dnf 源 -> $m"
-    # AlmaLinux repo 的节名是小写（baseos/appstream/crb），镜像目录是
-    # CamelCase（BaseOS/AppStream/CRB）；直接按节名拼 baseurl 会 404，
-    # 故用显式映射改写核心节，并停用 debuginfo/source/附加仓库。
+    echo "    switching dnf sources -> $m"
+    # AlmaLinux repo section names are lowercase (baseos/appstream/crb) while the mirror directories are
+    # CamelCase (BaseOS/AppStream/CRB); building baseurl from the section name returns 404,
+    # so rewrite the core sections with an explicit mapping and disable debuginfo/source/addon repos.
     python3 - "$m" <<'PYEOF'
 import glob, re, sys
 mirror = sys.argv[1].rstrip('/')

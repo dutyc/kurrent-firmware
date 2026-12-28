@@ -4,9 +4,10 @@
 #
 # The adapters (initramfs-tools local-top, mkinitcpio, dracut 95nvmeof) keep
 # only framework-specific glue; NBFT record parsing, network application,
-# readiness waits, tlshd startup and NVMe-oF connection logging live here.
-# Adapters set NVMEOF_CONNECT / NVMEOF_CONNECT_SHELL before sourcing and may
-# override nvmeof_log, nvmeof_warn and nvmeof_wait_tick.
+# readiness waits, the shared tlshd/connect keyring session and NVMe-oF
+# connection logging live here.  Adapters set NVMEOF_CONNECT /
+# NVMEOF_CONNECT_SHELL before sourcing and may override nvmeof_log,
+# nvmeof_warn and nvmeof_wait_tick.
 
 NVMEOF_CONNECT=${NVMEOF_CONNECT:-/usr/local/sbin/nvmeof-connect}
 NVMEOF_CONNECT_SHELL=${NVMEOF_CONNECT_SHELL:-}
@@ -15,6 +16,7 @@ NVMEOF_RECORDS=${NVMEOF_RECORDS:-}
 NVMEOF_ENTRY_COUNT=${NVMEOF_ENTRY_COUNT:-0}
 NVMEOF_READY_IFACE=${NVMEOF_READY_IFACE:-}
 NVMEOF_FIRST_IFACE=${NVMEOF_FIRST_IFACE:-}
+NVMEOF_IFACE_WAIT=${NVMEOF_IFACE_WAIT:-30}
 
 if ! command -v nvmeof_log >/dev/null 2>&1; then
     nvmeof_log() { echo "nvmeof: $*" >&2; }
@@ -92,32 +94,84 @@ nvmeof_nbft_needs_dhcp() {
     [ "$NVMEOF_NEEDS_DHCP" -eq 1 ]
 }
 
+nvmeof_ifname_by_mac() {
+    local want=$1 dev addr
+    [ -n "$want" ] || return 1
+    for dev in /sys/class/net/*; do
+        [ -r "${dev}/address" ] || continue
+        addr=$(cat "${dev}/address" 2>/dev/null) || continue
+        [ "$addr" = "$want" ] || continue
+        printf '%s\n' "${dev##*/}"
+        return 0
+    done
+    return 1
+}
+
+# Resolve an NBFT interface name, waiting for the device and MAC to appear.
+nvmeof_resolve_iface() {
+    local iface=${1:-} mac=${2:-} resolved t=0
+    if [ -n "$iface" ]; then
+        printf '%s\n' "$iface"
+        return 0
+    fi
+    [ -n "$mac" ] || return 1
+    while :; do
+        if resolved="$(nvmeof_ifname_by_mac "$mac")"; then
+            printf '%s\n' "$resolved"
+            return 0
+        fi
+        t=$((t + 1))
+        [ "$t" -lt "$NVMEOF_IFACE_WAIT" ] || return 1
+        sleep 1
+    done
+}
+
 nvmeof_apply_static_ip() {
     local iface=$1 family=$2 ipaddr=$3 prefix=$4 netmask=$5 gateway=$6 prefix_len
     [ -n "$iface" ] && [ -n "$ipaddr" ] || return 0
     if [ "$family" = ipv6 ]; then
         prefix_len=${prefix:-128}
-        ip link set dev "$iface" up || nvmeof_warn "cannot bring up $iface"
-        ip -6 addr replace "$ipaddr/$prefix_len" dev "$iface" nodad 2>/dev/null || \
-            ip -6 addr add "$ipaddr/$prefix_len" dev "$iface" nodad 2>/dev/null || \
-            nvmeof_warn "cannot configure $ipaddr on $iface"
+        if ! ip link set dev "$iface" up; then
+            nvmeof_warn "cannot bring up $iface"
+            return 1
+        fi
+        if ! ip -6 addr replace "$ipaddr/$prefix_len" dev "$iface" nodad 2>/dev/null; then
+            if ! ip -6 addr add "$ipaddr/$prefix_len" dev "$iface" nodad 2>/dev/null; then
+                nvmeof_warn "cannot configure $ipaddr on $iface"
+                return 1
+            fi
+        fi
         if [ -n "$gateway" ] && [ "$gateway" != "::" ] && \
            [ "$gateway" != "0.0.0.0" ]; then
-            ip -6 route replace default via "$gateway" dev "$iface" 2>/dev/null || \
-                ip -6 route add default via "$gateway" dev "$iface" 2>/dev/null || true
+            if ! ip -6 route replace default via "$gateway" dev "$iface" 2>/dev/null; then
+                if ! ip -6 route add default via "$gateway" dev "$iface" 2>/dev/null; then
+                    nvmeof_warn "cannot configure IPv6 route via $gateway on $iface"
+                    return 1
+                fi
+            fi
         fi
     else
-        [ -n "$prefix" ] || {
-            nvmeof_warn "static IPv4 entry for $iface lacks a prefix, skipping"
-            return 0
-        }
-        ip link set dev "$iface" up || nvmeof_warn "cannot bring up $iface"
-        ip addr replace "$ipaddr/$prefix" dev "$iface" 2>/dev/null || \
-            ip addr add "$ipaddr" netmask "$netmask" dev "$iface" 2>/dev/null || \
-            nvmeof_warn "cannot configure $ipaddr on $iface"
+        if [ -z "$prefix" ]; then
+            nvmeof_warn "static IPv4 entry for $iface lacks a prefix"
+            return 1
+        fi
+        if ! ip link set dev "$iface" up; then
+            nvmeof_warn "cannot bring up $iface"
+            return 1
+        fi
+        if ! ip addr replace "$ipaddr/$prefix" dev "$iface" 2>/dev/null; then
+            if ! ip addr add "$ipaddr" netmask "$netmask" dev "$iface" 2>/dev/null; then
+                nvmeof_warn "cannot configure $ipaddr on $iface"
+                return 1
+            fi
+        fi
         if [ -n "$gateway" ] && [ "$gateway" != "0.0.0.0" ]; then
-            ip route replace default via "$gateway" 2>/dev/null || \
-                ip route add default via "$gateway" 2>/dev/null || true
+            if ! ip route replace default via "$gateway" dev "$iface" 2>/dev/null; then
+                if ! ip route add default via "$gateway" dev "$iface" 2>/dev/null; then
+                    nvmeof_warn "cannot configure IPv4 route via $gateway on $iface"
+                    return 1
+                fi
+            fi
         fi
     fi
     return 0
@@ -136,15 +190,26 @@ nvmeof_apply_static_entry() {
         ;;
     esac
     if [ -n "$vlan" ]; then
-        nvmeof_warn "VLAN ${iface}.${vlan} unsupported, skipping"
-        return 0
+        nvmeof_warn "VLAN ${iface}.${vlan} unsupported"
+        return 1
     fi
     if [ -z "$iface" ]; then
-        nvmeof_warn "no interface for MAC ${mac}, skipping"
-        return 0
+        if [ -n "$mac" ]; then
+            iface="$(nvmeof_resolve_iface "$iface" "$mac")" || {
+                nvmeof_warn "no interface for MAC ${mac}"
+                return 1
+            }
+        else
+            nvmeof_warn "no interface for entry"
+            return 1
+        fi
     fi
-    if [ "$proto" = static ] && [ -n "$ipaddr" ]; then
-        nvmeof_apply_static_ip "$iface" "$family" "$ipaddr" "$prefix" "$netmask" "$gateway"
+    if [ "$proto" = static ]; then
+        if [ -z "$ipaddr" ]; then
+            nvmeof_warn "static entry for $iface has no address"
+            return 1
+        fi
+        nvmeof_apply_static_ip "$iface" "$family" "$ipaddr" "$prefix" "$netmask" "$gateway" || return 1
     fi
     return 0
 }
@@ -153,23 +218,75 @@ nvmeof_apply_static_nbft() {
     nvmeof_for_each_entry nvmeof_apply_static_entry
 }
 
+# Print interfaces named by NBFT records.  MAC-only records are resolved
+# against sysfs when possible; records without either field contribute nothing.
+nvmeof_boot_ifaces() {
+    local line f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        IFS='|' read -r f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 <<EOF
+$line
+EOF
+        if [ -z "$f1" ] && [ -n "$f2" ]; then
+            f1="$(nvmeof_ifname_by_mac "$f2" 2>/dev/null)" || f1=
+        fi
+        [ -n "$f1" ] && printf '%s\n' "$f1"
+    done <<EOF
+$NVMEOF_RECORDS
+EOF
+}
+
+nvmeof_has_boot_iface_info() {
+    local line f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        IFS='|' read -r f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 <<EOF
+$line
+EOF
+        if [ -n "$f1" ] || [ -n "$f2" ]; then
+            return 0
+        fi
+    done <<EOF
+$NVMEOF_RECORDS
+EOF
+    return 1
+}
+
+nvmeof_iface_family_ready() {
+    local family=$1 dev=$2
+    if [ "$family" = ipv6 ]; then
+        ip -6 addr show dev "$dev" 2>/dev/null | \
+            grep 'inet6 .*scope global' | grep -vq tentative
+    else
+        ip -4 addr show dev "$dev" 2>/dev/null | grep -q 'inet '
+    fi
+}
+
 nvmeof_ready_iface() {
-    local family=${1:-ipv4} d dev
+    local family=${1:-ipv4} d dev intended
+    intended="$(nvmeof_boot_ifaces)"
+    if [ -n "$intended" ]; then
+        for dev in $intended; do
+            [ -e "/sys/class/net/$dev" ] || continue
+            if nvmeof_iface_family_ready "$family" "$dev"; then
+                printf '%s\n' "$dev"
+                return 0
+            fi
+        done
+        return 1
+    fi
+    # With NBFT interface information present but not yet resolved, do not
+    # accept an unrelated NIC that happens to have an address.
+    if nvmeof_has_boot_iface_info; then
+        return 1
+    fi
     for d in /sys/class/net/*; do
         [ -e "$d" ] || continue
         dev=${d##*/}
         [ "$dev" = lo ] && continue
-        if [ "$family" = ipv6 ]; then
-            if ip -6 addr show dev "$dev" 2>/dev/null | \
-               grep 'inet6 .*scope global' | grep -vq tentative; then
-                printf '%s\n' "$dev"
-                return 0
-            fi
-        else
-            if ip -4 addr show dev "$dev" 2>/dev/null | grep -q 'inet '; then
-                printf '%s\n' "$dev"
-                return 0
-            fi
+        if nvmeof_iface_family_ready "$family" "$dev"; then
+            printf '%s\n' "$dev"
+            return 0
         fi
     done
     return 1
@@ -196,34 +313,51 @@ nvmeof_wait_net() {
     return 1
 }
 
-nvmeof_start_tlshd() {
-    local conf='' pid
-    [ -x /usr/sbin/tlshd ] || {
+# Run tlshd and nvmeof-connect in one fresh session keyring.  The initramfs
+# has no login session, so tlshd and the connect step must share a session for
+# nvmeof-connect to link the .nvme keyring into it.  Any connect arguments are
+# forwarded to nvmeof-connect.
+nvmeof_connect_session() {
+    local conf='' rc=0
+    if [ ! -x /usr/sbin/tlshd ]; then
         nvmeof_warn "tlshd missing, kernel TLS will fail"
         return 1
-    }
-    if [ -f /etc/tlshd/config ]; then
+    fi
+    if [ -r /etc/tlshd/config ]; then
         conf=/etc/tlshd/config
-    elif [ -f /etc/tlshd.conf ]; then
+    elif [ -r /etc/tlshd.conf ]; then
         conf=/etc/tlshd.conf
     else
         nvmeof_warn "no tlshd config, kernel TLS will fail"
         return 1
     fi
-    if [ -s /run/tlshd.pid ] && kill -0 "$(cat /run/tlshd.pid)" 2>/dev/null; then
-        return 0
-    fi
-    if [ "$NVMEOF_TLSHD_EXTRA_ARGS" = "-s" ]; then
-        /usr/sbin/tlshd -s -c "$conf" >/dev/kmsg 2>&1 &
-    else
-        /usr/sbin/tlshd -c "$conf" >/dev/kmsg 2>&1 &
-    fi
-    pid=$!
-    echo "$pid" > /run/tlshd.pid
-    sleep 1
-    if ! kill -0 "$pid" 2>/dev/null; then
-        nvmeof_warn "tlshd exited (check $conf), kernel TLS will fail"
+    if ! command -v keyctl >/dev/null 2>&1; then
+        nvmeof_warn "keyctl missing, TLS PSK injection will fail"
         return 1
     fi
-    return 0
+    keyctl session - sh -c '
+        conf=$1
+        extra=$2
+        csh=$3
+        conn=$4
+        shift 4
+        if [ -n "$extra" ]; then
+            /usr/sbin/tlshd "$extra" -c "$conf" >/dev/null 2>&1 &
+        else
+            /usr/sbin/tlshd -c "$conf" >/dev/null 2>&1 &
+        fi
+        pid=$!
+        echo "$pid" > /run/tlshd.pid
+        sleep 1
+        if ! kill -0 "$pid" 2>/dev/null; then
+            echo "nvmeof: WARNING: tlshd exited (check $conf)" >&2
+            exit 1
+        fi
+        if [ -n "$csh" ]; then
+            "$csh" "$conn" "$@"
+        else
+            "$conn" "$@"
+        fi
+    ' nvmeof-session "$conf" "$NVMEOF_TLSHD_EXTRA_ARGS" "$NVMEOF_CONNECT_SHELL" "$NVMEOF_CONNECT" "$@" || rc=$?
+    return "$rc"
 }

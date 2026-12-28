@@ -27,6 +27,12 @@ usr/libexec/nvmeof-connect
 usr/libexec/nvmeof-runtime
 usr/sbin/tlshd
 usr/bin/keyctl
+usr/bin/jq
+usr/sbin/ip
+etc/tlshd/config
+etc/nsswitch.conf
+lib/x86_64-linux-gnu/libnss_files.so.2
+lib/x86_64-linux-gnu/libnss_dns.so.2
 usr/sbin/nvme
 usr/lib/modules/$KV/kernel/drivers/nvme/host/nvme-tcp.ko
 usr/lib/modules/$KV/kernel/drivers/net/virtio_net.ko
@@ -75,4 +81,10 @@ check "wireless modules are rejected" "$TMP/full-wifi" fail
 { cat "$TMP/full"; \
   echo "lib/modules/$KV/kernel/drivers/gpu/drm/amd/amdgpu/amdgpu.ko"; } > "$TMP/full-gpu"
 check "GPU modules are rejected" "$TMP/full-gpu" fail
+for missing in jq ip 'etc/tlshd/config' 'etc/nsswitch.conf' \
+    'libnss_files.so.2' 'libnss_dns.so.2'; do
+    name=$(printf '%s' "$missing" | tr '/.' '__')
+    grep -Fv "$missing" "$TMP/full" > "$TMP/no-$name"
+    check "a missing $missing is rejected" "$TMP/no-$name" fail
+done
 echo "test-initramfs-guard: OK"

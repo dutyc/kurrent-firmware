@@ -25,11 +25,32 @@ goto start
 
 :boot-os
 echo Booting ${os} via NVMe-oF for ${initiator-iqn}
-# /boot-vars supplies the data-plane family and URI host; keep IPv4 defaults.
-isset ${data-plane-adrfam} || set data-plane-adrfam ipv4
-isset ${storager-uri-host} || set storager-uri-host ${storager-ip}
+# /boot-vars supplies the data-plane address; sb-boot sets the
+# controller-derived defaults when /boot-vars is unavailable. Derive the URI
+# host from storager-ip so an IPv6 data-plane address is bracketed and a
+# missing or inconsistent data-plane family fails closed.
+isset ${storager-ip} || goto failed
+isset ${data-plane-adrfam} || goto failed
+iseq ${data-plane-adrfam} ipv6 && goto data-plane-v6 ||
+iseq ${data-plane-adrfam} ipv4 && goto data-plane-v4 ||
+goto failed
+
+:data-plane-v4
+set data-plane-v4-check:ipv4 ${storager-ip} || goto failed
+set storager-uri-host ${storager-ip}
+goto data-plane-ready
+
+:data-plane-v6
+set data-plane-v6-check:ipv6 ${storager-ip} || goto failed
+set storager-uri-host [${storager-ip}]
+goto data-plane-ready
+
+:data-plane-ready
+set data-plane-v4-check
+set data-plane-v6-check
 # IPv4 uses the storage target as gateway; IPv6 uses RA/DHCPv6 routes.
-iseq ${data-plane-adrfam} ipv6 || set netX/gateway ${storager-ip}
+# A failed assignment must reach the failure path instead of aborting the script.
+iseq ${data-plane-adrfam} ipv6 || set netX/gateway ${storager-ip} || goto failed
 isset ${nvmeof-tls-port} || goto failed
 isset ${nvmeof-tls-psk} || goto failed
 isset ${disk-nqn} || goto failed

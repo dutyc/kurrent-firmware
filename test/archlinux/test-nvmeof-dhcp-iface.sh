@@ -20,8 +20,10 @@ fail=0
 new_env() {
     local tmp iface
     tmp=$(mktemp -d)
-    mkdir -p "$tmp/sys/net" "$tmp/usr/bin" "$tmp/bin" "$tmp/var-lib-dhcpcd" \
-        "$tmp/usr/local/sbin" "$tmp/run" "$tmp/tables" "$tmp/etc/tlshd"
+    mkdir -p "$tmp/sys/net" "$tmp/usr/bin" "$tmp/usr/sbin" "$tmp/bin" \
+        "$tmp/var-lib-dhcpcd" "$tmp/usr/local/sbin" "$tmp/run" "$tmp/tables" \
+        "$tmp/etc/tlshd"
+    : > "$tmp/keyctl.log"; : > "$tmp/etc/tlshd/config"
     : > "$tmp/tty"; : > "$tmp/kmsg"; : > "$tmp/leases4"; : > "$tmp/leases6"
     : > "$tmp/dhcpcd.log"; : > "$tmp/dhcpcd.args"; : > "$tmp/ip.log"
     for iface in "$@"; do mkdir -p "$tmp/sys/net/$iface"; done
@@ -64,13 +66,28 @@ case "$1" in
 --target-adrfam) printf '%s\n' "${STUB_TARGET_FAMILY:-ipv4}" ;;
 esac
 EOF
+    cat > "$tmp/usr/sbin/tlshd" <<'EOF'
+#!/bin/sh
+exec /bin/sleep 300
+EOF
+    cat > "$tmp/bin/keyctl" <<EOF
+#!/bin/sh
+echo "\$*" >> "$tmp/keyctl.log"
+if [ "\$1" = "session" ]; then
+    shift 2
+    exec "\$@"
+fi
+exit 0
+EOF
+    printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/sleep"
     chmod 755 "$tmp/bin/ip" "$tmp/usr/bin/dhcpcd" \
-        "$tmp/usr/local/sbin/nvmeof-connect"
+        "$tmp/usr/local/sbin/nvmeof-connect" "$tmp/usr/sbin/tlshd" \
+        "$tmp/bin/keyctl" "$tmp/bin/sleep"
     sed -e "s|/sys/class/net|$tmp/sys/net|g" \
         -e "s|/etc/tlshd|$tmp/etc/tlshd|g" \
         -e "s|/dev/kmsg|$tmp/kmsg|g" \
         -e "s|/var/lib/dhcpcd|$tmp/var-lib-dhcpcd|g" \
-        -e "s|/usr/sbin/tlshd|$tmp/no-tlshd|g" \
+        -e "s|/usr/sbin/tlshd|$tmp/usr/sbin/tlshd|g" \
         -e "s|/run/|$tmp/run/|g" \
         "$ROOT/initramfs-nvmeof/nvmeof-runtime" > "$tmp/nvmeof-runtime"
     sed -e "s|/sys/class/net|$tmp/sys/net|g" \
@@ -79,12 +96,12 @@ EOF
         -e "s|/usr/libexec/nvmeof-runtime|$tmp/nvmeof-runtime|g" \
         -e "s|/sys/firmware/acpi/tables|$tmp/tables|g" \
         -e "s|/proc/cmdline|$tmp/cmdline|g" \
-        -e "s|/usr/sbin/tlshd|$tmp/no-tlshd|g" \
+        -e "s|/usr/sbin/tlshd|$tmp/usr/sbin/tlshd|g" \
         -e "s|/dev/kmsg|$tmp/kmsg|g" \
         -e "s|/var/lib/dhcpcd|$tmp/var-lib-dhcpcd|g" \
         -e "s|/run/|$tmp/run/|g" \
         -e "s|/dev/ttyS0|$tmp/tty|g" \
-        "$HOOK_SRC" | sed -E "s|>+ *$tmp/tty|>> $tmp/tty|g" > "$tmp/nvmeof"
+        "$HOOK_SRC" > "$tmp/nvmeof"
     printf '%s\n' "$tmp"
 }
 
@@ -249,12 +266,15 @@ chmod 755 "$tmp/usr/local/sbin/nvmeof-connect"
 connect_rc=0
 PATH="$tmp/bin:$PATH" "$RUN_SHELL" -c "sleep() { :; }; . '$tmp/nvmeof'; connect_session" \
     </dev/null >/dev/null 2>&1 || connect_rc=$?
-if [ "$connect_rc" -ne 0 ] && [ "$(cat "$tmp/run/nvmeof-connect.rc" 2>/dev/null)" = 3 ]; then
-    echo "PASS: Arch connect_session propagates nvmeof-connect failure"
+if [ "$connect_rc" -ne 0 ] && [ "$(cat "$tmp/run/nvmeof-connect.rc" 2>/dev/null)" = 3 ] && \
+   grep -Fq 'session -' "$tmp/keyctl.log"; then
+    echo "PASS: Arch connect_session propagates nvmeof-connect failure under a shared session"
 else
     echo "FAIL: Arch connect_session hides nvmeof-connect failure (rc=$connect_rc)" >&2
     fail=1
 fi
+pid=$(cat "$tmp/run/tlshd.pid" 2>/dev/null || true)
+case "$pid" in ''|*[!0-9]*) ;; *) kill "$pid" 2>/dev/null || true ;; esac
 rm -rf "$tmp"
 
 # Static NBFT records: IPv6 must apply the prefix length and an IPv6 default
@@ -268,7 +288,25 @@ run_static_case "static IPv4 keeps netmask configuration and IPv4 route" ipv4 \
     192.0.2.20 24 255.255.255.0 192.0.2.1 eth0 \
     "link set dev eth0 up" \
     "addr replace 192.0.2.20/24 dev eth0" \
-    "route replace default via 192.0.2.1"
+    "route replace default via 192.0.2.1 dev eth0"
+
+# Without a serial console (/dev/ttyS0 absent or not openable) dhcpcd must
+# still run and obtain the lease instead of failing on the log redirection.
+tmp=$(new_env lo eth0)
+rm -f "$tmp/tty"
+sed -i "s|$tmp/tty|$tmp/no-serial/ttyS0|g" "$tmp/nvmeof"
+notty_rc=0
+PATH="$tmp/bin:$PATH" STUB_LEASE_ON=eth0 \
+    "$RUN_SHELL" -c "sleep() { :; }; . '$tmp/nvmeof'; run_dhcp ipv4" \
+    </dev/null >/dev/null 2>&1 || notty_rc=$?
+if [ "$notty_rc" -eq 0 ] && grep -qx eth0 "$tmp/dhcpcd.log" && \
+   [ -s "$tmp/kmsg" ] && [ ! -e "$tmp/no-serial" ]; then
+    echo "PASS: DHCP runs when no serial console is available"
+else
+    echo "FAIL: DHCP fails or skips dhcpcd without /dev/ttyS0 (rc=$notty_rc)" >&2
+    fail=1
+fi
+rm -rf "$tmp"
 
 [ "$fail" = 0 ] && echo "test-nvmeof-dhcp-iface: OK" || echo "test-nvmeof-dhcp-iface: FAILED" >&2
 exit "$fail"
