@@ -1,6 +1,6 @@
 # kurrent-firmware 0014: concurrent family initialization via ifconf --any
 #
-# Copyright (C) 2026 LECREATE <lecreate@foxmail.com>
+# Copyright (C) 2026 kurrent-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # src/usr/ifmgmt.c adds ifconf_any(): it starts every applicable network
@@ -14,13 +14,14 @@
 # src/tests/ifconf_test.c exercises the behavior with fake configurators:
 # cancellation preserves a completed success, marks pending jobs with
 # -ECANCELED, leaves a completed failure without success, and ifconf_any()
-# returns on the first success and cancels the remaining jobs.  The
+# returns on the first success and cancels the remaining jobs, including
+# when starting a later configurator fails or the wait times out.  The
 # self-test is registered in src/tests/tests.c; boot scripts use --any for
 # the concurrent pass, then fall back to DHCPv4 only when IPv6 produced an
 # address without DHCPv6 boot information.
 
 diff --git a/src/hci/commands/ifmgmt_cmd.c b/src/hci/commands/ifmgmt_cmd.c
-index f4b9fef3..e8f25816 100644
+index f4b9fef..e8f2581 100644
 --- a/src/hci/commands/ifmgmt_cmd.c
 +++ b/src/hci/commands/ifmgmt_cmd.c
 @@ -198,6 +198,8 @@ struct ifconf_options {
@@ -67,7 +68,7 @@ index f4b9fef3..e8f25816 100644
  		/* Close device on failure, to avoid memory exhaustion */
  		netdev_close ( netdev );
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index efcd8a36..5a9f426d 100644
+index efcd8a3..5a9f426 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
 @@ -468,6 +468,7 @@ FILE_SECBOOT ( PERMITTED );
@@ -79,7 +80,7 @@ index efcd8a36..5a9f426d 100644
  /** @} */
  
 diff --git a/src/include/ipxe/netdevice.h b/src/include/ipxe/netdevice.h
-index ebd54658..fa900b91 100644
+index ebd5465..fa900b9 100644
 --- a/src/include/ipxe/netdevice.h
 +++ b/src/include/ipxe/netdevice.h
 @@ -756,6 +756,7 @@ find_netdev_configurator ( const char *name );
@@ -91,7 +92,7 @@ index ebd54658..fa900b91 100644
  extern int netdev_configuration_ok ( struct net_device *netdev );
  
 diff --git a/src/include/usr/ifmgmt.h b/src/include/usr/ifmgmt.h
-index 3b489c02..0851f019 100644
+index 3b489c0..0851f01 100644
 --- a/src/include/usr/ifmgmt.h
 +++ b/src/include/usr/ifmgmt.h
 @@ -17,6 +17,7 @@ extern int ifopen ( struct net_device *netdev );
@@ -103,7 +104,7 @@ index 3b489c02..0851f019 100644
  extern void ifstat ( struct net_device *netdev );
  extern int iflinkwait ( struct net_device *netdev, unsigned long timeout,
 diff --git a/src/net/netdevice.c b/src/net/netdevice.c
-index af0debd5..8b367876 100644
+index af0debd..8b36787 100644
 --- a/src/net/netdevice.c
 +++ b/src/net/netdevice.c
 @@ -1356,6 +1356,22 @@ int netdev_configure_all ( struct net_device *netdev ) {
@@ -131,12 +132,12 @@ index af0debd5..8b367876 100644
   *
 diff --git a/src/tests/ifconf_test.c b/src/tests/ifconf_test.c
 new file mode 100644
-index 00000000..86e95c74
+index 0000000..d9c71a2
 --- /dev/null
 +++ b/src/tests/ifconf_test.c
-@@ -0,0 +1,337 @@
+@@ -0,0 +1,427 @@
 +/*
-+ * Copyright (C) 2026 LECREATE <lecreate@foxmail.com>
++ * Copyright (C) 2026 kurrent-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License as
@@ -203,6 +204,8 @@ index 00000000..86e95c74
 +	int complete;
 +	/** Status passed to an immediate completion */
 +	int complete_rc;
++	/** Configurator is applicable */
++	int enabled;
 +};
 +
 +static void fake_config_job_close ( struct fake_config *fake, int rc ) {
@@ -236,9 +239,12 @@ index 00000000..86e95c74
 +static struct fake_config fake_success;
 +static struct fake_config fake_pending;
 +static struct fake_config fake_fail;
++static struct fake_config fake_partial[2];
++static unsigned int fake_partial_started;
++static int fake_partial_enabled;
 +
 +static int fake_success_applies ( struct net_device *netdev __unused ) {
-+	return 1;
++	return fake_success.enabled;
 +}
 +
 +static int fake_success_start ( struct interface *job,
@@ -247,7 +253,7 @@ index 00000000..86e95c74
 +}
 +
 +static int fake_pending_applies ( struct net_device *netdev __unused ) {
-+	return 1;
++	return fake_pending.enabled;
 +}
 +
 +static int fake_pending_start ( struct interface *job,
@@ -256,7 +262,7 @@ index 00000000..86e95c74
 +}
 +
 +static int fake_fail_applies ( struct net_device *netdev __unused ) {
-+	return 1;
++	return fake_fail.enabled;
 +}
 +
 +static int fake_fail_start ( struct interface *job,
@@ -285,11 +291,46 @@ index 00000000..86e95c74
 +	.start = fake_fail_start,
 +};
 +
++static int fake_partial_applies ( struct net_device *netdev __unused ) {
++	return fake_partial_enabled;
++}
++
++static int fake_partial_start ( struct interface *job,
++				struct net_device *netdev __unused ) {
++	unsigned int index = fake_partial_started++;
++
++	if ( index == 0 )
++		return fake_config_start ( &fake_partial[0], job );
++	return -EIO;
++}
++
++static struct net_device_configurator fake_partial_a_configurator
++	__net_device_configurator = {
++	.name = "test-partial-a",
++	.applies = fake_partial_applies,
++	.start = fake_partial_start,
++};
++
++static struct net_device_configurator fake_partial_b_configurator
++	__net_device_configurator = {
++	.name = "test-partial-b",
++	.applies = fake_partial_applies,
++	.start = fake_partial_start,
++};
++
 +static void fake_reset ( struct fake_config *fake, int complete,
 +			 int complete_rc ) {
 +	memset ( fake, 0, sizeof ( *fake ) );
 +	fake->complete = complete;
 +	fake->complete_rc = complete_rc;
++	fake->enabled = 1;
++}
++
++static void fake_disable_all ( void ) {
++	fake_success.enabled = 0;
++	fake_pending.enabled = 0;
++	fake_fail.enabled = 0;
++	fake_partial_enabled = 0;
 +}
 +
 +static const char * fake_ntoa ( const void *ll_addr __unused ) {
@@ -448,6 +489,10 @@ index 00000000..86e95c74
 +	/* ifconf --any returns on the first success and cancels the rest */
 +	fake_reset ( &fake_success, 1, 0 );
 +	fake_reset ( &fake_pending, 0, 0 );
++	fake_reset ( &fake_fail, 0, 0 );
++	fake_disable_all ();
++	fake_success.enabled = 1;
++	fake_pending.enabled = 1;
 +	netdev = fake_netdev_new ();
 +	ok ( netdev != NULL );
 +	if ( ! netdev )
@@ -465,6 +510,52 @@ index 00000000..86e95c74
 +	ok ( netdev_configuration_ok ( netdev ) == 1 );
 +	ok ( netdev_configuration_in_progress ( netdev ) == 0 );
 +	netdev_put ( netdev );
++
++	/* ifconf --any cancels started jobs when a later start fails */
++	fake_reset ( &fake_partial[0], 0, 0 );
++	fake_reset ( &fake_partial[1], 0, 0 );
++	fake_partial_started = 0;
++	fake_disable_all ();
++	fake_partial_enabled = 1;
++	netdev = fake_netdev_new ();
++	ok ( netdev != NULL );
++	if ( ! netdev )
++		return;
++	rc = ifconf_any ( netdev, TICKS_PER_SEC );
++	ok ( ifconf_test_posix ( rc ) == __einfo_posix ( EINFO_EIO ) );
++	ok ( fake_partial_started == 2 );
++	ok ( fake_partial[0].started == 1 );
++	ok ( fake_partial[0].finished == 1 );
++	ok ( ifconf_test_posix ( fake_partial[0].last_rc ) ==
++	      __einfo_posix ( EINFO_ECANCELED ) );
++	config = netdev_configuration ( netdev, &fake_partial_a_configurator );
++	rc = ifconf_test_posix ( config->rc );
++	ok ( ( rc == __einfo_posix ( EINFO_ECANCELED ) ) ||
++	      ( rc == __einfo_posix ( EINFO_EIO ) ) );
++	config = netdev_configuration ( netdev, &fake_partial_b_configurator );
++	ok ( ifconf_test_posix ( config->rc ) != rc );
++	ok ( netdev_configuration_in_progress ( netdev ) == 0 );
++	netdev_put ( netdev );
++
++	/* ifconf --any cancels pending jobs on timeout */
++	fake_reset ( &fake_pending, 0, 0 );
++	fake_disable_all ();
++	fake_pending.enabled = 1;
++	netdev = fake_netdev_new ();
++	ok ( netdev != NULL );
++	if ( ! netdev )
++		return;
++	rc = ifconf_any ( netdev, 1 );
++	ok ( ifconf_test_posix ( rc ) == __einfo_posix ( EINFO_ETIMEDOUT ) );
++	ok ( fake_pending.started == 1 );
++	ok ( fake_pending.finished == 1 );
++	ok ( ifconf_test_posix ( fake_pending.last_rc ) ==
++	      __einfo_posix ( EINFO_ECANCELED ) );
++	config = netdev_configuration ( netdev, &fake_pending_configurator );
++	ok ( ifconf_test_posix ( config->rc ) ==
++	      __einfo_posix ( EINFO_ECANCELED ) );
++	ok ( netdev_configuration_in_progress ( netdev ) == 0 );
++	netdev_put ( netdev );
 +}
 +
 +/** Concurrent configuration self-test */
@@ -473,10 +564,10 @@ index 00000000..86e95c74
 +	.exec = ifconf_test_exec,
 +};
 diff --git a/src/tests/tests.c b/src/tests/tests.c
-index 965a81e4..3128115f 100644
+index b78c5c7..28b16ac 100644
 --- a/src/tests/tests.c
 +++ b/src/tests/tests.c
-@@ -46,6 +46,7 @@ REQUIRE_OBJECT ( tcpip_test );
+@@ -48,6 +48,7 @@ REQUIRE_OBJECT ( tcpip_test );
  REQUIRE_OBJECT ( ipv4_test );
  REQUIRE_OBJECT ( ipv6_test );
  REQUIRE_OBJECT ( dhcpv6_test );
@@ -485,7 +576,7 @@ index 965a81e4..3128115f 100644
  REQUIRE_OBJECT ( md4_test );
  REQUIRE_OBJECT ( md5_test );
 diff --git a/src/usr/ifmgmt.c b/src/usr/ifmgmt.c
-index 80f350ee..8ea6aa3b 100644
+index 80f350e..d5ddcba 100644
 --- a/src/usr/ifmgmt.c
 +++ b/src/usr/ifmgmt.c
 @@ -264,6 +264,63 @@ static int ifconf_progress ( struct ifpoller *ifpoller ) {
@@ -536,6 +627,7 @@ index 80f350ee..8ea6aa3b 100644
 +	if ( ( rc = netdev_configure_all ( netdev ) ) != 0 ) {
 +		printf ( "Could not configure %s: %s\n",
 +			 netdev->name, strerror ( rc ) );
++		netdev_configure_cancel ( netdev );
 +		return rc;
 +	}
 +
@@ -543,8 +635,7 @@ index 80f350ee..8ea6aa3b 100644
 +	printf ( "Configuring %s (%s)", netdev->name,
 +		 netdev->ll_protocol->ntoa ( netdev->ll_addr ) );
 +	rc = ifpoller_wait ( netdev, NULL, timeout, ifconf_any_progress );
-+	if ( rc == 0 )
-+		netdev_configure_cancel ( netdev );
++	netdev_configure_cancel ( netdev );
 +
 +	return rc;
 +}

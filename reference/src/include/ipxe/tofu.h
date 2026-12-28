@@ -7,6 +7,8 @@
  *
  */
 
+FILE_LICENCE ( GPL2_OR_LATER_OR_UBDL );
+
 #include <ipxe/sha256.h>
 #include <ipxe/x509.h>
 

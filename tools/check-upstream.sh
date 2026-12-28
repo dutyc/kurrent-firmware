@@ -4,7 +4,8 @@
 # Usage: tools/check-upstream.sh
 #
 # Prints the baseline, the upstream head, commit and file counts, and the
-# files that upstream changed inside the patch set. Read-only.
+# files that upstream changed inside the patch set (patches/ and
+# patches/secureboot/). Read-only.
 #
 # Exit codes:
 #   0  upstream changes do not intersect the patch set
@@ -52,7 +53,14 @@ if ! gh api "repos/ipxe/ipxe/compare/${baseline}...master" \
     exit 2
 fi
 
-grep -h '^+++ b/' "$root"/patches/*.patch | sed 's#^+++ b/##' | sort -u > "$tmp/patched"
+shopt -s nullglob
+patch_files=("$root"/patches/*.patch "$root"/patches/secureboot/*.patch)
+shopt -u nullglob
+if [ "${#patch_files[@]}" -eq 0 ]; then
+    echo "ERROR: no patch files found under patches/" >&2
+    exit 2
+fi
+grep -h '^+++ b/' "${patch_files[@]}" | sed 's#^+++ b/##' | sort -u > "$tmp/patched"
 grep -Fxf "$tmp/changed" "$tmp/patched" > "$tmp/overlap" || true
 
 changed_count=$(wc -l < "$tmp/changed")

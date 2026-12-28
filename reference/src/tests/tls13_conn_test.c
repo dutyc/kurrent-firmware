@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 LECREATE <lecreate@foxmail.com>.
+ * Copyright (C) 2026 kurrent-firmware project contributors.
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License as
@@ -87,7 +87,7 @@ struct tls13_mock_socket {
 	/** Content type of each delivered record */
 	uint8_t type[TLS13_CONN_MAX_RECORDS];
 	/** First record delivered (the ClientHello) */
-	uint8_t first[512];
+	uint8_t first[1024];
 	/** Length of the first record */
 	size_t first_len;
 	/** Total length of all records delivered */
@@ -316,12 +316,22 @@ static void tls13_conn_done ( void ) {
  *
  * @ret rc		Return status code
  */
-static int tls13_conn_create ( void ) {
+static int tls13_conn_create_identity ( const char *identity ) {
 	uint8_t psk[TLS13_CONN_PSK_LEN];
 
 	memset ( psk, 0x5a, sizeof ( psk ) );
 	return add_tls13_psk ( &consumer.xfer, psk, sizeof ( psk ),
-			       TLS13_CONN_IDENTITY, NULL, "mock" );
+			       identity, NULL, "mock" );
+}
+
+/**
+ * Create a connection under test with the default identity
+ *
+ * @ret rc		Return status code
+ */
+static int tls13_conn_create ( void ) {
+
+	return tls13_conn_create_identity ( TLS13_CONN_IDENTITY );
 }
 
 /**
@@ -409,7 +419,8 @@ static int tls13_conn_server_flight ( struct tls13_handshake *hs,
 				      uint8_t selected_identity,
 				      uint8_t *server_hello,
 				      size_t *server_hello_len,
-				      uint8_t *record, size_t *record_len ) {
+				      uint8_t *record, size_t *record_len,
+				      int split ) {
 	uint8_t c_hs[32];
 	uint8_t s_hs[32];
 	uint8_t key[16];
@@ -501,18 +512,51 @@ static int tls13_conn_server_flight ( struct tls13_handshake *hs,
 	memcpy ( &plain[plain_len], verify, sizeof ( verify ) );
 	plain_len += sizeof ( verify );
 
-	/* Encrypt the flight into a single protected record */
-	cipher_len = ( plain_len + 1 + aes_gcm_algorithm.authsize );
-	record[0] = TLS_TYPE_DATA;
-	record[1] = ( TLS_VERSION_TLS_1_2 >> 8 );
-	record[2] = ( TLS_VERSION_TLS_1_2 & 0xff );
-	record[3] = ( cipher_len >> 8 );
-	record[4] = ( cipher_len & 0xff );
-	if ( tls13_seal ( &aes_gcm_algorithm, key, sizeof ( key ), iv, 0,
-			  record, 5, plain, plain_len, TLS_TYPE_HANDSHAKE,
-			  out ) != cipher_len )
-		return -EINVAL;
-	*record_len = ( 5 + cipher_len );
+	/* Encrypt the flight into one record, or split EncryptedExtensions
+	 * across two records when exercising handshake reassembly.
+	 */
+	if ( ! split ) {
+		cipher_len = ( plain_len + 1 + aes_gcm_algorithm.authsize );
+		record[0] = TLS_TYPE_DATA;
+		record[1] = ( TLS_VERSION_TLS_1_2 >> 8 );
+		record[2] = ( TLS_VERSION_TLS_1_2 & 0xff );
+		record[3] = ( cipher_len >> 8 );
+		record[4] = ( cipher_len & 0xff );
+		if ( tls13_seal ( &aes_gcm_algorithm, key, sizeof ( key ), iv, 0,
+				  record, 5, plain, plain_len,
+				  TLS_TYPE_HANDSHAKE, out ) != cipher_len )
+			return -EINVAL;
+		*record_len = ( 5 + cipher_len );
+	} else {
+		size_t first_len = 2;
+		size_t second_len = ( plain_len - first_len );
+		size_t cipher1 = ( first_len + 1 +
+				   aes_gcm_algorithm.authsize );
+		size_t cipher2 = ( second_len + 1 +
+				   aes_gcm_algorithm.authsize );
+		uint8_t *rec = record;
+
+		rec[0] = TLS_TYPE_DATA;
+		rec[1] = ( TLS_VERSION_TLS_1_2 >> 8 );
+		rec[2] = ( TLS_VERSION_TLS_1_2 & 0xff );
+		rec[3] = ( cipher1 >> 8 );
+		rec[4] = ( cipher1 & 0xff );
+		if ( tls13_seal ( &aes_gcm_algorithm, key, sizeof ( key ), iv, 0,
+				  rec, 5, plain, first_len,
+				  TLS_TYPE_HANDSHAKE, &rec[5] ) != cipher1 )
+			return -EINVAL;
+		rec += ( 5 + cipher1 );
+		rec[0] = TLS_TYPE_DATA;
+		rec[1] = ( TLS_VERSION_TLS_1_2 >> 8 );
+		rec[2] = ( TLS_VERSION_TLS_1_2 & 0xff );
+		rec[3] = ( cipher2 >> 8 );
+		rec[4] = ( cipher2 & 0xff );
+		if ( tls13_seal ( &aes_gcm_algorithm, key, sizeof ( key ), iv, 1,
+				  rec, 5, &plain[first_len], second_len,
+				  TLS_TYPE_HANDSHAKE, &rec[5] ) != cipher2 )
+			return -EINVAL;
+		*record_len = ( ( 5 + cipher1 ) + ( 5 + cipher2 ) );
+	}
 
 	return 0;
 }
@@ -558,6 +602,40 @@ static int tls13_conn_deliver_handshake ( const void *msg, size_t len ) {
 	hdr[4] = ( len & 0xff );
 	memcpy ( &record[5], msg, len );
 	return tls13_conn_deliver ( record, ( 5 + len ) );
+}
+
+/**
+ * Deliver a handshake message split across two handshake records
+ *
+ * @v msg		Handshake message
+ * @v len		Length of handshake message
+ * @v split		Length in the first record
+ * @ret rc		Return status code
+ */
+static int tls13_conn_deliver_handshake_split ( const void *msg, size_t len,
+					       size_t split ) {
+	uint8_t record[ 5 + 256 ];
+	uint8_t *hdr = record;
+	int rc;
+
+	if ( ( len > 256 ) || ( split == 0 ) || ( split >= len ) )
+		return -EINVAL;
+	hdr[0] = TLS_TYPE_HANDSHAKE;
+	hdr[1] = ( TLS_VERSION_TLS_1_2 >> 8 );
+	hdr[2] = ( TLS_VERSION_TLS_1_2 & 0xff );
+	hdr[3] = ( split >> 8 );
+	hdr[4] = ( split & 0xff );
+	memcpy ( &record[5], msg, split );
+	if ( ( rc = tls13_conn_deliver ( record, ( 5 + split ) ) ) != 0 )
+		return rc;
+	hdr[0] = TLS_TYPE_HANDSHAKE;
+	hdr[1] = ( TLS_VERSION_TLS_1_2 >> 8 );
+	hdr[2] = ( TLS_VERSION_TLS_1_2 & 0xff );
+	hdr[3] = ( ( len - split ) >> 8 );
+	hdr[4] = ( ( len - split ) & 0xff );
+	memcpy ( &record[5], ( ( const uint8_t * ) msg + split ),
+		 ( len - split ) );
+	return tls13_conn_deliver ( record, ( 5 + len - split ) );
 }
 
 /**
@@ -639,7 +717,7 @@ static void tls13_conn_handshake_test ( void ) {
 
 	/* Construct and absorb the ServerHello */
 	ok ( tls13_conn_server_flight ( &hs, 0, server_hello, &server_hello_len,
-					record, &record_len ) == 0 );
+					record, &record_len, 0 ) == 0 );
 	ok ( server_hello_len > 0 );
 	ok ( record_len > 0 );
 
@@ -714,7 +792,7 @@ static void tls13_conn_selected_identity_test ( void ) {
 	/* Construct a ServerHello that selects a different identity */
 	ok ( tls13_conn_server_flight ( &hs, 1, server_hello,
 					&server_hello_len, record,
-					&record_len ) == 0 );
+					&record_len, 0 ) == 0 );
 	ok ( server_hello_len > 0 );
 
 	/* The client must abort the handshake */
@@ -728,6 +806,93 @@ static void tls13_conn_selected_identity_test ( void ) {
 }
 
 /**
+ * Report a maximum-length NQN identity test for the connection layer
+ */
+static void tls13_conn_long_identity_test ( void ) {
+	char identity[ 457 ];
+	size_t msg_len;
+
+	tls13_conn_reset();
+	memcpy ( identity, "NVMe0R01 ", 9 );
+	memset ( &identity[9], 'h', 223 );
+	identity[ 9 + 223 ] = ' ';
+	memset ( &identity[ 9 + 223 + 1 ], 's', 223 );
+	identity[ 456 ] = '\0';
+	ok ( strlen ( identity ) == 456 );
+
+	ok ( tls13_conn_create_identity ( identity ) == 0 );
+	ok ( mock.records == 1 );
+	ok ( mock.type[0] == TLS_TYPE_HANDSHAKE );
+	msg_len = ( ( ( size_t ) mock.first[3] << 8 ) | mock.first[4] );
+	ok ( msg_len == 613 );
+	ok ( mock.first_len == ( 5 + 613 ) );
+	ok ( consumer.close_rc == 0 );
+
+	tls13_conn_done();
+}
+
+/**
+ * Report a handshake fragmentation test for the connection layer
+ *
+ * The ServerHello and the encrypted server flight are each split across
+ * two TLS records, as RFC 8446 permits; the connection must reassemble
+ * them before processing the handshake messages.
+ */
+static void tls13_conn_fragmented_test ( void ) {
+	struct tls13_handshake hs;
+	uint8_t client_key[32];
+	uint8_t server_hello[128];
+	uint8_t record[256];
+	uint8_t psk[TLS13_CONN_PSK_LEN];
+	size_t server_hello_len;
+	size_t record_len;
+	size_t msg_len;
+	size_t first_record_len;
+
+	tls13_conn_reset();
+	memset ( psk, 0x5a, sizeof ( psk ) );
+
+	ok ( tls13_conn_create() == 0 );
+	ok ( mock.records == 1 );
+	ok ( tls13_conn_client_key_share ( mock.first, mock.first_len,
+					   client_key ) == 0 );
+	msg_len = ( ( ( size_t ) mock.first[3] << 8 ) | mock.first[4] );
+	tls13_handshake_init ( &hs, &sha256_algorithm, psk, sizeof ( psk ),
+			       "res binder" );
+	ok ( tls13_handshake_update ( &hs, &mock.first[5], msg_len ) == 0 );
+	ok ( tls13_generate_key ( &hs.key ) == 0 );
+	ok ( tls13_handshake_exchange ( &hs, client_key ) == 0 );
+
+	ok ( tls13_conn_server_flight ( &hs, 0, server_hello, &server_hello_len,
+					record, &record_len, 1 ) == 0 );
+	ok ( server_hello_len > 10 );
+	ok ( record_len > 5 );
+
+	/* ServerHello split across two plaintext handshake records */
+	ok ( tls13_conn_deliver_handshake_split ( server_hello, server_hello_len,
+						 10 ) == 0 );
+	ok ( consumer.close_rc == 0 );
+	ok ( mock.records == 1 );
+
+	/* Encrypted flight split across two protected records */
+	first_record_len = ( 5 + ( ( ( size_t ) record[3] << 8 ) |
+				   record[4] ) );
+	ok ( first_record_len < record_len );
+	ok ( tls13_conn_deliver ( record, first_record_len ) == 0 );
+	ok ( consumer.close_rc == 0 );
+	ok ( mock.records == 1 );
+	ok ( tls13_conn_deliver ( &record[first_record_len],
+				  ( record_len - first_record_len ) ) == 0 );
+	ok ( consumer.close_rc == 0 );
+	ok ( mock.records == 2 );
+	ok ( mock.type[0] == TLS_TYPE_HANDSHAKE );
+	ok ( mock.type[1] == TLS_TYPE_DATA );
+	ok ( xfer_window ( &consumer.xfer ) != 0 );
+
+	tls13_conn_done();
+}
+
+/**
  * Report all TLS 1.3 connection self-tests
  */
 static void tls13_conn_test_exec ( void ) {
@@ -735,6 +900,8 @@ static void tls13_conn_test_exec ( void ) {
 	tls13_conn_window_test();
 	tls13_conn_handshake_test();
 	tls13_conn_selected_identity_test();
+	tls13_conn_long_identity_test();
+	tls13_conn_fragmented_test();
 }
 
 /** TLS 1.3 connection self-test */

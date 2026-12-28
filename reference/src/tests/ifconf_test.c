@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 LECREATE <lecreate@foxmail.com>
+ * Copyright (C) 2026 kurrent-firmware project contributors.
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License as
@@ -66,6 +66,8 @@ struct fake_config {
 	int complete;
 	/** Status passed to an immediate completion */
 	int complete_rc;
+	/** Configurator is applicable */
+	int enabled;
 };
 
 static void fake_config_job_close ( struct fake_config *fake, int rc ) {
@@ -99,9 +101,12 @@ static int fake_config_start ( struct fake_config *fake, struct interface *job )
 static struct fake_config fake_success;
 static struct fake_config fake_pending;
 static struct fake_config fake_fail;
+static struct fake_config fake_partial[2];
+static unsigned int fake_partial_started;
+static int fake_partial_enabled;
 
 static int fake_success_applies ( struct net_device *netdev __unused ) {
-	return 1;
+	return fake_success.enabled;
 }
 
 static int fake_success_start ( struct interface *job,
@@ -110,7 +115,7 @@ static int fake_success_start ( struct interface *job,
 }
 
 static int fake_pending_applies ( struct net_device *netdev __unused ) {
-	return 1;
+	return fake_pending.enabled;
 }
 
 static int fake_pending_start ( struct interface *job,
@@ -119,7 +124,7 @@ static int fake_pending_start ( struct interface *job,
 }
 
 static int fake_fail_applies ( struct net_device *netdev __unused ) {
-	return 1;
+	return fake_fail.enabled;
 }
 
 static int fake_fail_start ( struct interface *job,
@@ -148,11 +153,46 @@ static struct net_device_configurator fake_fail_configurator
 	.start = fake_fail_start,
 };
 
+static int fake_partial_applies ( struct net_device *netdev __unused ) {
+	return fake_partial_enabled;
+}
+
+static int fake_partial_start ( struct interface *job,
+				struct net_device *netdev __unused ) {
+	unsigned int index = fake_partial_started++;
+
+	if ( index == 0 )
+		return fake_config_start ( &fake_partial[0], job );
+	return -EIO;
+}
+
+static struct net_device_configurator fake_partial_a_configurator
+	__net_device_configurator = {
+	.name = "test-partial-a",
+	.applies = fake_partial_applies,
+	.start = fake_partial_start,
+};
+
+static struct net_device_configurator fake_partial_b_configurator
+	__net_device_configurator = {
+	.name = "test-partial-b",
+	.applies = fake_partial_applies,
+	.start = fake_partial_start,
+};
+
 static void fake_reset ( struct fake_config *fake, int complete,
 			 int complete_rc ) {
 	memset ( fake, 0, sizeof ( *fake ) );
 	fake->complete = complete;
 	fake->complete_rc = complete_rc;
+	fake->enabled = 1;
+}
+
+static void fake_disable_all ( void ) {
+	fake_success.enabled = 0;
+	fake_pending.enabled = 0;
+	fake_fail.enabled = 0;
+	fake_partial_enabled = 0;
 }
 
 static const char * fake_ntoa ( const void *ll_addr __unused ) {
@@ -311,6 +351,10 @@ static void ifconf_test_exec ( void ) {
 	/* ifconf --any returns on the first success and cancels the rest */
 	fake_reset ( &fake_success, 1, 0 );
 	fake_reset ( &fake_pending, 0, 0 );
+	fake_reset ( &fake_fail, 0, 0 );
+	fake_disable_all ();
+	fake_success.enabled = 1;
+	fake_pending.enabled = 1;
 	netdev = fake_netdev_new ();
 	ok ( netdev != NULL );
 	if ( ! netdev )
@@ -326,6 +370,52 @@ static void ifconf_test_exec ( void ) {
 	config = netdev_configuration ( netdev, &fake_success_configurator );
 	ok ( config->rc == 0 );
 	ok ( netdev_configuration_ok ( netdev ) == 1 );
+	ok ( netdev_configuration_in_progress ( netdev ) == 0 );
+	netdev_put ( netdev );
+
+	/* ifconf --any cancels started jobs when a later start fails */
+	fake_reset ( &fake_partial[0], 0, 0 );
+	fake_reset ( &fake_partial[1], 0, 0 );
+	fake_partial_started = 0;
+	fake_disable_all ();
+	fake_partial_enabled = 1;
+	netdev = fake_netdev_new ();
+	ok ( netdev != NULL );
+	if ( ! netdev )
+		return;
+	rc = ifconf_any ( netdev, TICKS_PER_SEC );
+	ok ( ifconf_test_posix ( rc ) == __einfo_posix ( EINFO_EIO ) );
+	ok ( fake_partial_started == 2 );
+	ok ( fake_partial[0].started == 1 );
+	ok ( fake_partial[0].finished == 1 );
+	ok ( ifconf_test_posix ( fake_partial[0].last_rc ) ==
+	      __einfo_posix ( EINFO_ECANCELED ) );
+	config = netdev_configuration ( netdev, &fake_partial_a_configurator );
+	rc = ifconf_test_posix ( config->rc );
+	ok ( ( rc == __einfo_posix ( EINFO_ECANCELED ) ) ||
+	      ( rc == __einfo_posix ( EINFO_EIO ) ) );
+	config = netdev_configuration ( netdev, &fake_partial_b_configurator );
+	ok ( ifconf_test_posix ( config->rc ) != rc );
+	ok ( netdev_configuration_in_progress ( netdev ) == 0 );
+	netdev_put ( netdev );
+
+	/* ifconf --any cancels pending jobs on timeout */
+	fake_reset ( &fake_pending, 0, 0 );
+	fake_disable_all ();
+	fake_pending.enabled = 1;
+	netdev = fake_netdev_new ();
+	ok ( netdev != NULL );
+	if ( ! netdev )
+		return;
+	rc = ifconf_any ( netdev, 1 );
+	ok ( ifconf_test_posix ( rc ) == __einfo_posix ( EINFO_ETIMEDOUT ) );
+	ok ( fake_pending.started == 1 );
+	ok ( fake_pending.finished == 1 );
+	ok ( ifconf_test_posix ( fake_pending.last_rc ) ==
+	      __einfo_posix ( EINFO_ECANCELED ) );
+	config = netdev_configuration ( netdev, &fake_pending_configurator );
+	ok ( ifconf_test_posix ( config->rc ) ==
+	      __einfo_posix ( EINFO_ECANCELED ) );
 	ok ( netdev_configuration_in_progress ( netdev ) == 0 );
 	netdev_put ( netdev );
 }

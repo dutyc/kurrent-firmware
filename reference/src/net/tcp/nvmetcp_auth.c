@@ -1,10 +1,10 @@
 /*
- * Copyright (C) 2026 kurrent-firmware contributors.
+ * Copyright (C) 2026 kurrent-firmware project contributors.
  *
  * This program is free software; you can redistribute it and/or
- * modify it under the terms of the GNU General Public License as
- * published by the Free Software Foundation; either version 2 of the
- * License, or (at your option) any later version.
+ * modify it under the terms of the GNU General Public License
+ * as published by the Free Software Foundation; version 2 of the
+ * License.
  *
  * This program is distributed in the hope that it will be useful, but
  * WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -471,10 +471,11 @@ static int nvmetcp_auth_tx_reply ( struct nvmetcp_session *nvmetcp,
 	struct nvmetcp_auth *auth = &nvmetcp->auth;
 	struct nvmf_auth_dhchap_reply_data *reply =
 		( struct nvmf_auth_dhchap_reply_data * ) nvmetcp->cmd_buf;
-	uint8_t secret[NVME_AUTH_MAX_DIGEST_SIZE + 4];
-	uint8_t key[NVME_AUTH_MAX_DIGEST_SIZE];
-	uint8_t challenge[NVME_AUTH_MAX_DIGEST_SIZE];
-	uint8_t response[NVME_AUTH_MAX_DIGEST_SIZE];
+	uint8_t secret[NVME_AUTH_MAX_DIGEST_SIZE + 4] = { 0 };
+	uint8_t key[NVME_AUTH_MAX_DIGEST_SIZE] = { 0 };
+	uint8_t challenge[NVME_AUTH_MAX_DIGEST_SIZE] = { 0 };
+	uint8_t response[NVME_AUTH_MAX_DIGEST_SIZE] = { 0 };
+	struct digest_algorithm *secret_digest;
 	size_t secret_len;
 	size_t len = sizeof ( *reply );
 	uint8_t hash_id;
@@ -484,8 +485,10 @@ static int nvmetcp_auth_tx_reply ( struct nvmetcp_session *nvmetcp,
 	if ( ( rc = nvmetcp_auth_parse_secret ( nvmetcp, &hash_id, secret,
 						&secret_len ) ) != 0 )
 		return rc;
-	if ( ( rc = nvmetcp_auth_transform_key ( nvmetcp,
-						 nvmetcp_auth_hash ( hash_id ),
+	secret_digest = nvmetcp_auth_hash ( hash_id );
+	if ( ! secret_digest )
+		return -EPROTO;
+	if ( ( rc = nvmetcp_auth_transform_key ( nvmetcp, secret_digest,
 						 secret, secret_len, key ) ) != 0 )
 		return rc;
 
@@ -499,9 +502,9 @@ static int nvmetcp_auth_tx_reply ( struct nvmetcp_session *nvmetcp,
 			return rc;
 	}
 
-	/* Calculate the response */
+	/* Calculate the response using the secret's transformed key length */
 	if ( ( rc = nvmetcp_auth_response ( nvmetcp, digest, key,
-					    digest->digestsize, challenge,
+					    secret_digest->digestsize, challenge,
 					    response ) ) != 0 )
 		return rc;
 
@@ -548,6 +551,13 @@ static int nvmetcp_auth_rx_validate ( struct nvmetcp_session *nvmetcp,
 	struct nvmf_auth_dhchap_failure_data *failure =
 		( struct nvmf_auth_dhchap_failure_data * ) nvmetcp->cmd_buf;
 
+	/* Validate that the received data covers the common header */
+	if ( nvmetcp->cmd_data_offset < sizeof ( *failure ) ) {
+		DBGC ( nvmetcp, "short authentication message (%zd bytes)\n",
+		       nvmetcp->cmd_data_offset );
+		return -EPROTO;
+	}
+
 	/* Handle failure message */
 	if ( ( failure->auth_type == NVME_AUTH_COMMON_MESSAGES ) &&
 	     ( failure->auth_id == NVME_AUTH_DHCHAP_MESSAGE_FAILURE1 ) ) {
@@ -593,6 +603,11 @@ static int nvmetcp_auth_rx_challenge ( struct nvmetcp_session *nvmetcp ) {
 	if ( ( rc = nvmetcp_auth_rx_validate ( nvmetcp,
 					       NVME_AUTH_DHCHAP_MESSAGE_CHALLENGE ) ) != 0 )
 		return rc;
+	if ( nvmetcp->cmd_data_offset < sizeof ( *challenge ) ) {
+		DBGC ( nvmetcp, "short challenge message (%zd bytes)\n",
+		       nvmetcp->cmd_data_offset );
+		return -EPROTO;
+	}
 
 	/* Select hash algorithm */
 	digest = nvmetcp_auth_hash ( challenge->hashid );
@@ -624,6 +639,20 @@ static int nvmetcp_auth_rx_challenge ( struct nvmetcp_session *nvmetcp ) {
 		}
 	} else if ( dhvlen != 0 ) {
 		DBGC ( nvmetcp, "invalid DH value length %d\n", dhvlen );
+		return -EPROTO;
+	}
+
+	/* Validate that the received data covers the challenge and DH value */
+	if ( auth->hl > ( nvmetcp->cmd_data_offset -
+			  sizeof ( *challenge ) ) ) {
+		DBGC ( nvmetcp, "short challenge value (%zd bytes)\n",
+		       nvmetcp->cmd_data_offset );
+		return -EPROTO;
+	}
+	if ( dhvlen > ( nvmetcp->cmd_data_offset - sizeof ( *challenge ) -
+			auth->hl ) ) {
+		DBGC ( nvmetcp, "short DH value (%zd bytes)\n",
+		       nvmetcp->cmd_data_offset );
 		return -EPROTO;
 	}
 
@@ -659,6 +688,11 @@ static int nvmetcp_auth_rx_success1 ( struct nvmetcp_session *nvmetcp ) {
 	if ( ( rc = nvmetcp_auth_rx_validate ( nvmetcp,
 					       NVME_AUTH_DHCHAP_MESSAGE_SUCCESS1 ) ) != 0 )
 		return rc;
+	if ( nvmetcp->cmd_data_offset < sizeof ( *success1 ) ) {
+		DBGC ( nvmetcp, "short success1 message (%zd bytes)\n",
+		       nvmetcp->cmd_data_offset );
+		return -EPROTO;
+	}
 
 	/* Validate hash length */
 	if ( success1->hl != auth->hl ) {

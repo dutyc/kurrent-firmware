@@ -1,6 +1,6 @@
 # kurrent-firmware 0011: TPM 2.0 attestation key, endorsement key and quote
 #
-# Copyright (C) 2026 LECREATE <lecreate@foxmail.com>
+# Copyright (C) 2026 kurrent-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # Device identity is a TPM 2.0 attestation key rather than a private
@@ -36,7 +36,7 @@
 # by the SHA-256 of the public area) for ak-name, raw TPMS_ATTEST
 # without the TPM2B length prefix for quote, and ECDSA DER or
 # RSASSA-PKCS1-v1_5 over the raw TPMS_ATTEST bytes for quote-sig.  The
-# nonce is copied into extraData verbatim as ASCII bytes.  All seven
+# nonce is copied into extraData verbatim as ASCII bytes.  All eight
 # settings live in the in-memory settings root for the current boot
 # only and never reach the EFI variable NVS backend.
 #

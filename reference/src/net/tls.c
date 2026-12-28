@@ -302,6 +302,37 @@ void tls13_binder ( struct digest_algorithm *digest, const void *early_secret,
 }
 
 /**
+ * Calculate the size of a TLS 1.3 ClientHello
+ *
+ * @v identity_len	Length of PSK identity
+ * @ret len		Message length, or 0 if not representable
+ */
+size_t tls13_client_hello_len ( size_t identity_len ) {
+	const size_t digestsize = sha256_algorithm.digestsize;
+	const size_t binder_list_len = ( 2 + 1 + digestsize );
+	size_t entry_len;
+	size_t psk_ext_len;
+	size_t exts_len;
+	size_t needed;
+
+	if ( identity_len > 0xffff )
+		return 0;
+	entry_len = ( 2 + identity_len + 4 );
+	if ( entry_len > 0xffff )
+		return 0;
+	psk_ext_len = ( 2 + entry_len + binder_list_len );
+	if ( psk_ext_len > 0xffff )
+		return 0;
+	exts_len = ( 63 + 4 + psk_ext_len );
+	if ( exts_len > 0xffff )
+		return 0;
+	needed = ( 45 + 2 + exts_len );
+	if ( needed < identity_len )
+		return 0;
+	return needed;
+}
+
+/**
  * Construct a TLS 1.3 ClientHello offering a pre-shared key
  *
  * @v buf		Buffer for ClientHello handshake message
@@ -329,21 +360,7 @@ size_t tls13_client_hello ( void *buf, size_t max_len, const void *random,
 	size_t digestsize = digest->digestsize;
 	size_t binder_list_len = ( 2 + 1 + digestsize );
 	size_t entry_len = ( 2 + identity_len + 4 );
-	size_t needed = ( 4 /* handshake header */
-			  + 2 /* legacy_version */
-			  + 32 /* random */
-			  + 1 /* session_id length */
-			  + 2 + 2 /* cipher_suites */
-			  + 1 + 1 /* compression methods */
-			  + 2 /* extensions length */
-			  + 7 /* supported_versions */
-			  + 8 /* supported_groups */
-			  + 38 /* key_share */
-			  + 6 /* psk_key_exchange_modes */
-			  + 4 /* pre_shared_key extension header */
-			  + 2 /* PskIdentity vector length */
-			  + entry_len
-			  + binder_list_len );
+	size_t needed = tls13_client_hello_len ( identity_len );
 	uint8_t *ch = buf;
 	uint8_t early[ digestsize ];
 	uint8_t binder[ digestsize ];
@@ -357,7 +374,7 @@ size_t tls13_client_hello ( void *buf, size_t max_len, const void *random,
 	size_t off;
 
 	/* Check for sufficient space and valid identity length */
-	if ( ( identity_len > 0xffff ) || ( max_len < needed ) )
+	if ( ! needed || ( max_len < needed ) )
 		return 0;
 
 	off = 0;

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 Michael Brown <mbrown@fensystems.co.uk>.
+ * Copyright (C) 2026 kurrent-firmware project contributors.
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License as
@@ -612,6 +612,36 @@ static void tls13_okx ( const char *name, const void *value,
 	ok ( ! mismatch );
 }
 
+/** Test TLS 1.3 ClientHello sizing for maximum-length NQN identities */
+static void tls13_client_hello_long_identity_test ( void ) {
+	uint8_t ch[ 1024 ];
+	char identity[ 457 ];
+	size_t len;
+
+	memset ( ch, 0xa5, sizeof ( ch ) );
+	memcpy ( identity, "NVMe0R01 ", 9 );
+	memset ( &identity[9], 'h', 223 );
+	identity[ 9 + 223 ] = ' ';
+	memset ( &identity[ 9 + 223 + 1 ], 's', 223 );
+	identity[ 456 ] = '\0';
+
+	ok ( strlen ( identity ) == 456 );
+	ok ( tls13_client_hello_len ( 456 ) == 613 );
+	ok ( tls13_client_hello_len ( 0x10000 ) == 0 );
+	ok ( tls13_client_hello ( ch, 612, test_random, test_public_key,
+				  resumption_psk, sizeof ( resumption_psk ),
+				  identity, 456, "ext binder" ) == 0 );
+
+	len = tls13_client_hello ( ch, sizeof ( ch ), test_random,
+				   test_public_key, resumption_psk,
+				   sizeof ( resumption_psk ), identity, 456,
+				   "ext binder" );
+	ok ( len == 613 );
+	ok ( ( ( ( size_t ) ch[1] << 16 ) | ( ( size_t ) ch[2] << 8 ) |
+	       ch[3] ) == ( len - 4 ) );
+	ok ( ch[ len ] == 0xa5 );
+}
+
 /** Test TLS 1.3 ClientHello construction */
 static void tls13_client_hello_test ( void ) {
 	struct digest_algorithm *digest = &sha256_algorithm;
@@ -1091,6 +1121,7 @@ static void tls13_test_exec ( void ) {
 
 	/* ClientHello construction */
 	tls13_client_hello_test();
+	tls13_client_hello_long_identity_test();
 
 	/* Record protection */
 	tls13_nonce_test();
