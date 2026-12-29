@@ -8,7 +8,7 @@
 # - the FAT drive diag/tmp/ must contain the test firmware at
 #   EFI/BOOT/BOOTX64.EFI, e.g. built with
 #   EMBED=test/manual/auth/nvmeof-auth-test.ipxe DEBUG=nvmetcp,nvmetcp_auth:3
-# - note: the target allows "nqn.2026-07.com.kurrent:host.default" and the
+# - note: the target allows "nqn.2026-12.com.hexchora:host.default" and the
 #   test script sets the same hostnqn (see test/shared/nvmet-setup.sh)
 # - run outside sandbox (requires /dev/kvm)
 set -e

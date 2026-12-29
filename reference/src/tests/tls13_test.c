@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 kurrent-firmware project contributors.
+ * Copyright (C) 2026 hexchora-firmware project contributors.
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License as
@@ -599,8 +599,8 @@ static const uint8_t test_public_key[] = BYTES (
 
 /** PSK identity for ClientHello construction tests */
 static const char test_identity[] =
-	"NVMe0R01 nqn.2026-07.com.kurrent:host.worker-01 "
-	"nqn.2026-07.com.kurrent:worker-01.test";
+	"NVMe0R01 nqn.2026-12.com.hexchora:host.worker-01 "
+	"nqn.2026-12.com.hexchora:worker-01.test";
 
 /** Report a TLS 1.3 key schedule mismatch */
 static void tls13_okx ( const char *name, const void *value,

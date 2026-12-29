@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 kurrent-firmware project contributors.
+ * Copyright (C) 2026 hexchora-firmware project contributors.
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License as
@@ -70,7 +70,7 @@ FILE_LICENCE ( GPL2_OR_LATER_OR_UBDL );
 #define TLS13_CONN_PSK_LEN 32
 
 /** PSK identity used by these tests */
-#define TLS13_CONN_IDENTITY "NVMe0R01 nqn.2026-07.com.kurrent:test"
+#define TLS13_CONN_IDENTITY "NVMe0R01 nqn.2026-12.com.hexchora:test"
 
 /** A mock socket */
 struct tls13_mock_socket {

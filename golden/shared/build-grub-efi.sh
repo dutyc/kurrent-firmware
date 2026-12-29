@@ -19,7 +19,7 @@ REPO=$(cd "$HERE/../.." && pwd)
 . "$HERE/grub-efi.lock"
 
 OUT="$REPO/dist/grub/$GRUB_EFI_NAME"
-RELEASE_URL="https://github.com/dutyc/kurrent-firmware/releases/download/$GRUB_RELEASE_TAG/$GRUB_RELEASE_ASSET"
+RELEASE_URL="https://github.com/hexchora/hexchora-firmware/releases/download/$GRUB_RELEASE_TAG/$GRUB_RELEASE_ASSET"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/grub-efi.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 

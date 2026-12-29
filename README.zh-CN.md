@@ -1,22 +1,22 @@
-# Kurrent Firmware
+# Hexchora Firmware
 
 [![License](https://img.shields.io/badge/License-GPL--2.0-green)](LICENSE)
-[![GitHub stars](https://img.shields.io/github/stars/dutyc/kurrent-firmware)](https://github.com/dutyc/kurrent-firmware)
-[![Platform](https://img.shields.io/badge/Platform-x86_64%20UEFI-0f766e)](https://dutyc.github.io/kurrent/tasks/build-firmware.html)
+[![GitHub stars](https://img.shields.io/github/stars/hexchora/hexchora-firmware)](https://github.com/hexchora/hexchora-firmware)
+[![Platform](https://img.shields.io/badge/Platform-x86_64%20UEFI-0f766e)](https://hexchora.github.io/docs/tasks/build-firmware.html)
 [![Upstream](https://img.shields.io/badge/Upstream-iPXE%20e6e51ccb-111111)](patches/README.zh-CN.md)
 [![Patches](https://img.shields.io/badge/Patches-14-7c3aed)](patches/README.zh-CN.md)
 
 [English](README.md) | [中文](README.zh-CN.md)
 
-**Kurrent Firmware** 是 Kurrent（周流）的固件引擎——让裸机在引导层流动起来。核心是 NVMe-oF（NVMe over TCP）SAN 引导：原生 `nvmetcp` 驱动与 DH-HMAC-CHAP 认证配合带内引导凭证表（NBCT），让内核侧重连复用固件会话凭据，固件与 target 之间不再需要额外引导软件。
+**Hexchora Firmware** 是 Hexchora（周流）的固件引擎——让裸机在引导层流动起来。核心是 NVMe-oF（NVMe over TCP）SAN 引导：原生 `nvmetcp` 驱动与 DH-HMAC-CHAP 认证配合带内引导凭证表（NBCT），让内核侧重连复用固件会话凭据，固件与 target 之间不再需要额外引导软件。
 
 ## 引导链路
 
-固件通过 iPXE 的 `nvmetcp` 驱动经 TLS 1.3 PSK 连接 NVMe/TCP target，完成 DH-HMAC-CHAP 认证后引导系统盘；initramfs 读取 NBFT/NBCT 并以固件凭据重连 rootfs。完整流程见文档站的[引导链路](https://dutyc.github.io/kurrent/concepts/boot-chain.html)。
+固件通过 iPXE 的 `nvmetcp` 驱动经 TLS 1.3 PSK 连接 NVMe/TCP target，完成 DH-HMAC-CHAP 认证后引导系统盘；initramfs 读取 NBFT/NBCT 并以固件凭据重连 rootfs。完整流程见文档站的[引导链路](https://hexchora.github.io/docs/concepts/boot-chain.html)。
 
 ## 核心能力
 
-Kurrent Firmware 提供 NVMe-oF SAN 引导、DH-HMAC-CHAP 认证与 NBCT 凭据接力，原生支持常用网卡并覆盖八个发行版的母盘矩阵；可选构建包括 Secure Boot 与无控制台 shell 形态。接口、平台参考与构建流程见[文档站](https://dutyc.github.io/kurrent/)。
+Hexchora Firmware 提供 NVMe-oF SAN 引导、DH-HMAC-CHAP 认证与 NBCT 凭据接力，原生支持常用网卡并覆盖八个发行版的母盘矩阵；可选构建包括 Secure Boot 与无控制台 shell 形态。接口、实现参考与构建流程见[文档站](https://hexchora.github.io/docs/)。
 
 ## 快速开始
 
@@ -25,18 +25,18 @@ Kurrent Firmware 提供 NVMe-oF SAN 引导、DH-HMAC-CHAP 认证与 NBCT 凭据�
 ./build/build.sh --no-console-shell  # 同时构建无控制台 shell 变体
 ```
 
-环境要求 Linux + `git` / `make` / `gcc`；产物输出至 `dist/`（7 种 UEFI 形态 + `SHA256SUMS`；可选开关另增 7 个 `-noshell` 变体）。构建与部署步骤见文档站的[构建签名固件](https://dutyc.github.io/kurrent/tasks/build-firmware.html)与[交付签名固件](https://dutyc.github.io/kurrent/tasks/deploy-firmware.html)。
+环境要求 Linux + `git` / `make` / `gcc`；产物输出至 `dist/`（7 种 UEFI 形态 + `SHA256SUMS`；可选开关另增 7 个 `-noshell` 变体）。构建与部署步骤见文档站的[构建签名固件](https://hexchora.github.io/docs/tasks/build-firmware.html)与[交付签名固件](https://hexchora.github.io/docs/tasks/deploy-firmware.html)。
 
 ## 文档
 
-完整文档见 Kurrent 文档站：
+完整文档见 Hexchora 文档站：
 
-- [引导链路](https://dutyc.github.io/kurrent/concepts/boot-chain.html)
-- [构建签名固件](https://dutyc.github.io/kurrent/tasks/build-firmware.html)
-- [交付签名固件](https://dutyc.github.io/kurrent/tasks/deploy-firmware.html)
-- [固件契约](https://dutyc.github.io/kurrent/reference/firmware-contract.html)
-- [固件平台参考](https://dutyc.github.io/kurrent/reference/firmware-platform.html)
-- [发行版矩阵](https://dutyc.github.io/kurrent/reference/distributions.html)
+- [引导链路](https://hexchora.github.io/docs/concepts/boot-chain.html)
+- [构建签名固件](https://hexchora.github.io/docs/tasks/build-firmware.html)
+- [交付签名固件](https://hexchora.github.io/docs/tasks/deploy-firmware.html)
+- [固件契约](https://hexchora.github.io/docs/reference/firmware-contract.html)
+- [固件实现参考](https://hexchora.github.io/docs/reference/firmware-implementation.html)
+- [发行版矩阵](https://hexchora.github.io/docs/reference/distributions.html)
 
 本仓库保留的工程维护参考：
 
@@ -47,7 +47,7 @@ Kurrent Firmware 提供 NVMe-oF SAN 引导、DH-HMAC-CHAP 认证与 NBCT 凭据�
 
 ## 主仓库
 
-**[Kurrent](https://github.com/dutyc/kurrent)**（周流）—— 把「无状态」贯彻到算力层本身的云原生平台：算力不绑定任何具体硬件，节点插电即活、可丢弃、可瞬间重建。同一理念的一体两面：Kurrent 让算力无状态，本仓库让引导固件流动。
+**[Hexchora](https://github.com/hexchora/hexchora)**（周流）—— 把「无状态」贯彻到算力层本身的云原生平台：算力不绑定任何具体硬件，节点插电即活、可丢弃、可瞬间重建。同一理念的一体两面：Hexchora 让算力无状态，本仓库让引导固件流动。
 
 ## 社区与贡献
 

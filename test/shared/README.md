@@ -101,10 +101,12 @@ Fixtures use the project test domain:
 
 | Role | NQN |
 |---|---|
-| subsystem | `nqn.2026-07.com.kurrent:test` |
-| host | `nqn.2026-07.com.kurrent:host.test` |
-| extra namespaces | `nqn.2026-07.com.kurrent:disk0`, `:disk1` |
+| subsystem | `nqn.2026-12.com.hexchora:test` |
+| host | `nqn.2026-12.com.hexchora:host.test` |
+| extra namespaces | `nqn.2026-12.com.hexchora:disk0`, `:disk1` |
 
-The firmware default host NQN uses the same project namespace:
-`nqn.2026-07.com.kurrent:host.<uuid>` when the platform provides a SMBIOS UUID,
-and `nqn.2026-07.com.kurrent:host.default` otherwise.
+The firmware uses the same project namespace:
+- boot variables supply the worker-derived `nqn.2026-12.com.hexchora:host.<worker_id>`;
+- without an explicit `hostnqn`, the driver derives
+  `nqn.2026-12.com.hexchora:host.<uuid>` when the platform provides a SMBIOS UUID,
+  and `nqn.2026-12.com.hexchora:host.default` otherwise.

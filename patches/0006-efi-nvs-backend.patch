@@ -1,10 +1,10 @@
-# kurrent-firmware 0006: EFI variable NVS backend
+# hexchora-firmware 0006: EFI variable NVS backend
 #
-# Copyright (C) 2026 kurrent-firmware project contributors.
+# Copyright (C) 2026 hexchora-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # The new settings backend (src/interface/efi/efi_nvs.c) is an original
-# kurrent-firmware implementation carrying
+# hexchora-firmware implementation carrying
 # FILE_LICENCE ( GPL2_OR_LATER_OR_UBDL ), consistent with the upstream
 # dual licence.  Modifications to the iPXE configuration and headers
 # inherit the upstream licence (GPL-2.0-or-later / UBDL).
@@ -27,7 +27,7 @@ index 1278bf5bb..f691d7210 100644
 +
 +/*
 + * Drag in the EFI variable non-volatile storage backend
-+ * (kurrent-firmware device identity trust root)
++ * (hexchora-firmware device identity trust root)
 + *
 + */
 +
@@ -104,7 +104,7 @@ index 000000000..c5205eca2
 +++ b/src/interface/efi/efi_nvs.c
 @@ -0,0 +1,224 @@
 +/*
-+ * Copyright (C) 2026 kurrent-firmware project contributors.
++ * Copyright (C) 2026 hexchora-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License as

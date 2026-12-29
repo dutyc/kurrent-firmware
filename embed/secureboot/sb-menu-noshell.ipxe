@@ -11,7 +11,7 @@ isset ${menu-timeout} || set menu-timeout 5000
 isset ${menu-default} || set menu-default boot-os
 
 :start
-menu kurrent secure boot for ${initiator-iqn}
+menu hexchora secure boot for ${initiator-iqn}
 item --key b boot-os      Boot ${os} (NVMe-oF)
 item reboot               Reboot computer
 item --key x exit         Exit iPXE and continue firmware boot

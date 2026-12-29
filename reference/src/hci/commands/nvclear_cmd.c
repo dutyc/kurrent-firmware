@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 kurrent-firmware project contributors.
+ * Copyright (C) 2026 hexchora-firmware project contributors.
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License as

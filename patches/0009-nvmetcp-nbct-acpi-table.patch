@@ -1,10 +1,10 @@
-# kurrent-firmware 0009: NVMe boot credentials table (NBCT)
+# hexchora-firmware 0009: NVMe boot credentials table (NBCT)
 #
-# Copyright (C) 2026 kurrent-firmware project contributors.
+# Copyright (C) 2026 hexchora-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # The NBCT implementation (src/drivers/block/nbct.c,
-# src/include/ipxe/nbct.h) is original kurrent-firmware code carrying
+# src/include/ipxe/nbct.h) is original hexchora-firmware code carrying
 # FILE_LICENCE ( BSD2 ), aligned with the upstream iPXE ibft.c
 # ACPI-table precedent.  Modifications to the NVMe/TCP driver files
 # (FILE_LICENCE ( GPL2_ONLY )) are licensed under GPL-2.0 only and may
@@ -18,7 +18,7 @@ index 00000000..18e25ab2
 +++ b/src/drivers/block/nbct.c
 @@ -0,0 +1,250 @@
 +/*
-+ * Copyright (C) 2026 kurrent-firmware project contributors.
++ * Copyright (C) 2026 hexchora-firmware project contributors.
 + *
 + * Permission is hereby granted, free of charge, to any person
 + * obtaining a copy of this software and associated documentation
@@ -289,7 +289,7 @@ index 00000000..202eb08e
 +#define _IPXE_NBCT_H
 +
 +/*
-+ * Copyright (C) 2026 kurrent-firmware project contributors.
++ * Copyright (C) 2026 hexchora-firmware project contributors.
 + *
 + * Permission is hereby granted, free of charge, to any person
 + * obtaining a copy of this software and associated documentation
@@ -365,7 +365,7 @@ index 1c8100f5..69504650 100644
 +#include <ipxe/nbct.h>
  
  /** Default host NQN prefix (UUID or fixed suffix appended) */
- #define NVMETCP_DEFAULT_HOST_NQN "nqn.2026-07.com.kurrent:host."
+ #define NVMETCP_DEFAULT_HOST_NQN "nqn.2026-12.com.hexchora:host."
 @@ -1345,6 +1346,18 @@ size_t nvmetcp_test_device_uri ( const struct nvmetcp_session *nvmetcp,
  	return format_uri ( &uri, buf, len );
  }
@@ -457,8 +457,8 @@ index 03a4ba29..c40e5d08 100644
 +	psk[ sizeof ( psk ) - 1 ] = '\0';
 +	nvmetcp.target_host = "192.0.2.1";
 +	nvmetcp.target_port = 4421;
-+	nvmetcp.subsystem_nqn = "nqn.2026-07.com.kurrent:disk0";
-+	nvmetcp.host_nqn = "nqn.2026-07.com.kurrent:host0";
++	nvmetcp.subsystem_nqn = "nqn.2026-12.com.hexchora:disk0";
++	nvmetcp.host_nqn = "nqn.2026-12.com.hexchora:host0";
 +	nvmetcp.tls_trsvcid = "4421";
 +	nvmetcp.tls_psk = psk;
 +	list_add_tail ( &nvmetcp.desc.list, &nbct_model.descs );

@@ -102,7 +102,7 @@ provision_ek_cert() { # $1 state dir
     mkdir -p "$ca"
     openssl req -x509 -newkey rsa:2048 -nodes \
         -keyout "$ca/signkey.pem" -out "$ca/issuercert.pem" \
-        -days 30 -subj "/CN=kurrent-ak-test-ek-ca" >/dev/null 2>&1
+        -days 30 -subj "/CN=hexchora-ak-test-ek-ca" >/dev/null 2>&1
     cat > "$ca/localca.conf" <<EOF
 statedir = $ca
 signingkey = $ca/signkey.pem

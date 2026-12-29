@@ -25,8 +25,8 @@ EFI_ACPI_TABLE_PROTOCOL (the gap this tool fills for the pre-iPXE phase).
 Usage:
     python3 test/manual/nbft/gen-nbft-table.py [--mac 52:54:00:12:34:56] \
         [--traddr 10.0.2.2] [--trsvcid 4420] \
-        [--nqn nqn.2026-07.com.kurrent:test] \
-        [--host-nqn nqn.2026-07.com.kurrent:host.default] \
+        [--nqn nqn.2026-12.com.hexchora:test] \
+        [--host-nqn nqn.2026-12.com.hexchora:host.default] \
         [--out diag/nbft-qemu.bin]
 
 IPv4 and IPv6 literals are accepted for --traddr and --hfi-ip; pass an IPv6
@@ -357,8 +357,8 @@ def main() -> int:
     ap.add_argument("--mac", default="52:54:00:12:34:56")
     ap.add_argument("--traddr", default="10.0.2.2")
     ap.add_argument("--trsvcid", default="4420")
-    ap.add_argument("--nqn", default="nqn.2026-07.com.kurrent:test")
-    ap.add_argument("--host-nqn", default="nqn.2026-07.com.kurrent:host.default")
+    ap.add_argument("--nqn", default="nqn.2026-12.com.hexchora:test")
+    ap.add_argument("--host-nqn", default="nqn.2026-12.com.hexchora:host.default")
     ap.add_argument("--hfi-ip", default="10.0.2.15")
     ap.add_argument("--out", default="diag/nbft-qemu.bin")
     args = ap.parse_args()
