@@ -166,9 +166,9 @@ build_nbct_header() { # $1=tbl $2=count
 build_nbct() { # $1=dir  ->  $1/NBCT with two entries (auth + plain)
 	local t="$1/NBCT"
 	build_nbct_header "$t" 2
-	build_entry "$t" '192.0.2.10' '4420' 'nqn.2026-07.com.kurrent:disk0' \
-		'nqn.2026-07.com.kurrent:host.test' '00112233445566778899aabbccddeeff' '' ''
-	build_entry "$t" '192.0.2.11' '' 'nqn.2026-07.com.kurrent:disk1' '' '' '' ''
+	build_entry "$t" '192.0.2.10' '4420' 'nqn.2026-12.com.hexchora:disk0' \
+		'nqn.2026-12.com.hexchora:host.test' '00112233445566778899aabbccddeeff' '' ''
+	build_entry "$t" '192.0.2.11' '' 'nqn.2026-12.com.hexchora:disk1' '' '' '' ''
 }
 
 # --- scenario A: NBCT path --------------------------------------------------
@@ -180,17 +180,17 @@ run_connect "$WORK/a" || true   # rc checked via mock log assertions below
 MOCK_CONFIG_COPY=
 
 check "entry0 connects with host NQN and secret via temporary config" <<'EOF'
-grep -Fq "connect -t tcp -a 192.0.2.10 -s 4420 -n nqn.2026-07.com.kurrent:disk0 -q nqn.2026-07.com.kurrent:host.test --hostid 11111111-2222-3333-4444-555555555555 --config " "$MOCK_LOG" \
+grep -Fq "connect -t tcp -a 192.0.2.10 -s 4420 -n nqn.2026-12.com.hexchora:disk0 -q nqn.2026-12.com.hexchora:host.test --hostid 11111111-2222-3333-4444-555555555555 --config " "$MOCK_LOG" \
 	&& ! grep -Fq -- "--dhchap-secret" "$MOCK_LOG" \
 	&& [ -f "$WORK/a/config.json" ] \
 	&& [ "$(cat "$WORK/a/config.json.mode")" = 600 ] \
-	&& jq -e --arg key 00112233445566778899aabbccddeeff '.hosts[0].dhchap_key == $key and .hosts[0].hostnqn == "nqn.2026-07.com.kurrent:host.test" and .hosts[0].hostid == "11111111-2222-3333-4444-555555555555" and .hosts[0].subsystems[0].nqn == "nqn.2026-07.com.kurrent:disk0" and .hosts[0].subsystems[0].ports[0].transport == "tcp" and .hosts[0].subsystems[0].ports[0].traddr == "192.0.2.10" and .hosts[0].subsystems[0].ports[0].trsvcid == "4420"' \
+	&& jq -e --arg key 00112233445566778899aabbccddeeff '.hosts[0].dhchap_key == $key and .hosts[0].hostnqn == "nqn.2026-12.com.hexchora:host.test" and .hosts[0].hostid == "11111111-2222-3333-4444-555555555555" and .hosts[0].subsystems[0].nqn == "nqn.2026-12.com.hexchora:disk0" and .hosts[0].subsystems[0].ports[0].transport == "tcp" and .hosts[0].subsystems[0].ports[0].traddr == "192.0.2.10" and .hosts[0].subsystems[0].ports[0].trsvcid == "4420"' \
 		"$WORK/a/config.json" >/dev/null \
 	&& [ ! -e "$(cat "$WORK/a/config.json.path")" ]
 EOF
 
 check "entry1 (unauthenticated) connects without secret options" <<'EOF'
-grep -Fq "connect -t tcp -a 192.0.2.11 -s 4420 -n nqn.2026-07.com.kurrent:disk1" "$MOCK_LOG" \
+grep -Fq "connect -t tcp -a 192.0.2.11 -s 4420 -n nqn.2026-12.com.hexchora:disk1" "$MOCK_LOG" \
 	&& ! grep -Fq -- "--dhchap-secret" <(grep "disk1" "$MOCK_LOG") \
 	&& ! grep -Fq -- "--config" <(grep "disk1" "$MOCK_LOG")
 EOF
@@ -246,8 +246,8 @@ mkdir -p "$WORK/e"
 TLS_PSK_HEX='000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
 # build_nbct_header truncates/creates the table; build_entry appends to it.
 build_nbct_header "$WORK/e/NBCT" 1
-build_entry "$WORK/e/NBCT" '192.0.2.20' '4420' 'nqn.2026-07.com.kurrent:disk0' \
-	'nqn.2026-07.com.kurrent:host.test' '' '4421' "$TLS_PSK_HEX"
+build_entry "$WORK/e/NBCT" '192.0.2.20' '4420' 'nqn.2026-12.com.hexchora:disk0' \
+	'nqn.2026-12.com.hexchora:host.test' '' '4421' "$TLS_PSK_HEX"
 
 # Fake /proc/keys listing carrying the .nvme keyring (hex serial 1a2b3c4d).
 printf '1a2b3c4d I--Q---   1 perm 3f010000  1000 keyring  .nvme: 2\n' \
@@ -269,13 +269,13 @@ MOCK_LOG="$MOCK_LOG" NVME="$WORK/mock-nvme" NVMEOF_SYSFS_PATH="$WORK/e" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --connect 2>"$WORK/stderr.log" || true
 
 check "TLS entry connects on the TLS port with --tls and no DH-HMAC-CHAP" <<'EOF'
-grep -Fq "connect -t tcp -a 192.0.2.20 -s 4421 -n nqn.2026-07.com.kurrent:disk0 -q nqn.2026-07.com.kurrent:host.test --hostid 11111111-2222-3333-4444-555555555555 --tls" "$MOCK_LOG" \
+grep -Fq "connect -t tcp -a 192.0.2.20 -s 4421 -n nqn.2026-12.com.hexchora:disk0 -q nqn.2026-12.com.hexchora:host.test --hostid 11111111-2222-3333-4444-555555555555 --tls" "$MOCK_LOG" \
 	&& ! grep -Fq -- "--dhchap-secret" "$MOCK_LOG" \
 	&& ! grep -Fq -- "--config" "$MOCK_LOG"
 EOF
 
 check "TLS entry injects the PSK under the NVMe0R01 identity into .nvme" <<'EOF'
-grep -Fq "padd psk NVMe0R01 nqn.2026-07.com.kurrent:host.test nqn.2026-07.com.kurrent:disk0 0x1a2b3c4d" "$WORK/e/keyctl.log"
+grep -Fq "padd psk NVMe0R01 nqn.2026-12.com.hexchora:host.test nqn.2026-12.com.hexchora:disk0 0x1a2b3c4d" "$WORK/e/keyctl.log"
 EOF
 
 check "TLS entry links .nvme into the session so the PSK is possessed" <<'EOF'
@@ -295,8 +295,8 @@ EOF
 mkdir -p "$WORK/e2"
 TLS_PSK_MAX_HEX="${TLS_PSK_HEX}${TLS_PSK_HEX}"
 build_nbct_header "$WORK/e2/NBCT" 1
-build_entry "$WORK/e2/NBCT" '192.0.2.21' '4420' 'nqn.2026-07.com.kurrent:disk0' \
-	'nqn.2026-07.com.kurrent:host.test' '' '4421' "$TLS_PSK_MAX_HEX"
+build_entry "$WORK/e2/NBCT" '192.0.2.21' '4420' 'nqn.2026-12.com.hexchora:disk0' \
+	'nqn.2026-12.com.hexchora:host.test' '' '4421' "$TLS_PSK_MAX_HEX"
 cp "$WORK/e/keys" "$WORK/e2/keys"
 : > "$MOCK_LOG"; : > "$WORK/e2/keyctl.log"; : > "$WORK/e2/hosts"
 rc=0
@@ -309,7 +309,7 @@ check "128-char TLS PSK is accepted and injected without truncation" <<'EOF'
 [ "$rc" -eq 0 ] && [ "$(wc -c < "$WORK/e2/stdin.bin")" -eq 64 ] \
 	&& printf '%s' "$TLS_PSK_MAX_HEX" | xxd -r -p > "$WORK/e2/expected.bin" \
 	&& cmp -s "$WORK/e2/expected.bin" "$WORK/e2/stdin.bin" \
-	&& grep -Fq "connect -t tcp -a 192.0.2.21 -s 4421 -n nqn.2026-07.com.kurrent:disk0 -q nqn.2026-07.com.kurrent:host.test --hostid 11111111-2222-3333-4444-555555555555 --tls" "$MOCK_LOG" \
+	&& grep -Fq "connect -t tcp -a 192.0.2.21 -s 4421 -n nqn.2026-12.com.hexchora:disk0 -q nqn.2026-12.com.hexchora:host.test --hostid 11111111-2222-3333-4444-555555555555 --tls" "$MOCK_LOG" \
 	&& ! grep -Fq 'invalid tls_psk' "$WORK/e2/stderr.log"
 EOF
 
@@ -319,8 +319,8 @@ dq='"'
 bs='\'
 BAD_SECRET="abc${dq}def${bs}';echo pwned;'"
 build_nbct_header "$WORK/f/NBCT" 1
-build_entry "$WORK/f/NBCT" '192.0.2.30' '4420' 'nqn.2026-07.com.kurrent:disk0' \
-	'nqn.2026-07.com.kurrent:host.test' "$BAD_SECRET" '' ''
+build_entry "$WORK/f/NBCT" '192.0.2.30' '4420' 'nqn.2026-12.com.hexchora:disk0' \
+	'nqn.2026-12.com.hexchora:host.test' "$BAD_SECRET" '' ''
 : > "$MOCK_LOG"; : > "$WORK/f/argv.log"
 VERBOSE=1 MOCK_ARGV_LOG="$WORK/f/argv.log" MOCK_CONFIG_COPY="$WORK/f/config.json" \
 	run_connect "$WORK/f" || true
@@ -352,7 +352,7 @@ check "secret metacharacters are not evaluated" <<'EOF'
 EOF
 
 check "entry with a literal metacharacter secret still connects" <<'EOF'
-grep -Fq "connect -t tcp -a 192.0.2.30 -s 4420 -n nqn.2026-07.com.kurrent:disk0 -q nqn.2026-07.com.kurrent:host.test --hostid 11111111-2222-3333-4444-555555555555" "$MOCK_LOG"
+grep -Fq "connect -t tcp -a 192.0.2.30 -s 4420 -n nqn.2026-12.com.hexchora:disk0 -q nqn.2026-12.com.hexchora:host.test --hostid 11111111-2222-3333-4444-555555555555" "$MOCK_LOG"
 EOF
 
 # --- scenario G: NBCT record counts ------------------------------------------
@@ -362,7 +362,7 @@ build_nbct_count() { # $1=dir $2=count
 	local i=0
 	while [ "$i" -lt "$2" ]; do
 		build_entry "$1/NBCT" "192.0.2.$((i + 1))" '4420' \
-			"nqn.2026-07.com.kurrent:disk$i" '' '' '' ''
+			"nqn.2026-12.com.hexchora:disk$i" '' '' '' ''
 		i=$((i + 1))
 	done
 }
@@ -380,10 +380,10 @@ done
 # --- scenario H: IPv6 NBCT entries --------------------------------------------
 mkdir -p "$WORK/h"
 build_nbct_header "$WORK/h/NBCT" 2
-build_entry "$WORK/h/NBCT" '2001:db8::20' '4420' 'nqn.2026-07.com.kurrent:disk6' \
-	'nqn.2026-07.com.kurrent:host6' '' '4421' ''
-build_entry "$WORK/h/NBCT" '[2001:db8::21]' '4420' 'nqn.2026-07.com.kurrent:disk7' \
-	'nqn.2026-07.com.kurrent:host7' '' '4421' ''
+build_entry "$WORK/h/NBCT" '2001:db8::20' '4420' 'nqn.2026-12.com.hexchora:disk6' \
+	'nqn.2026-12.com.hexchora:host6' '' '4421' ''
+build_entry "$WORK/h/NBCT" '[2001:db8::21]' '4420' 'nqn.2026-12.com.hexchora:disk7' \
+	'nqn.2026-12.com.hexchora:host7' '' '4421' ''
 : > "$WORK/h/hosts"
 : > "$MOCK_LOG"
 MOCK_LOG="$MOCK_LOG" NVME="$WORK/mock-nvme" NVMEOF_SYSFS_PATH="$WORK/h" \
@@ -391,11 +391,11 @@ MOCK_LOG="$MOCK_LOG" NVME="$WORK/mock-nvme" NVMEOF_SYSFS_PATH="$WORK/h" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --connect 2>"$WORK/stderr.log" || true
 
 check "IPv6 NBCT entry connects with the bare address and --tls" <<'EOF'
-grep -Fq "connect -t tcp -a 2001:db8::20 -s 4421 -n nqn.2026-07.com.kurrent:disk6 -q nqn.2026-07.com.kurrent:host6 --hostid 11111111-2222-3333-4444-555555555555 --tls" "$MOCK_LOG"
+grep -Fq "connect -t tcp -a 2001:db8::20 -s 4421 -n nqn.2026-12.com.hexchora:disk6 -q nqn.2026-12.com.hexchora:host6 --hostid 11111111-2222-3333-4444-555555555555 --tls" "$MOCK_LOG"
 EOF
 
 check "bracketed IPv6 NBCT traddr is normalized to bare before connect" <<'EOF'
-grep -Fq "connect -t tcp -a 2001:db8::21 -s 4421 -n nqn.2026-07.com.kurrent:disk7 -q nqn.2026-07.com.kurrent:host7 --hostid 11111111-2222-3333-4444-555555555555 --tls" "$MOCK_LOG" \
+grep -Fq "connect -t tcp -a 2001:db8::21 -s 4421 -n nqn.2026-12.com.hexchora:disk7 -q nqn.2026-12.com.hexchora:host7 --hostid 11111111-2222-3333-4444-555555555555 --tls" "$MOCK_LOG" \
 	&& ! grep -Fq '[' "$MOCK_LOG"
 EOF
 
@@ -408,10 +408,10 @@ EOF
 # --- scenario I: target address family from NBCT -----------------------------
 mkdir -p "$WORK/i4" "$WORK/i6"
 build_nbct_header "$WORK/i4/NBCT" 1
-build_entry "$WORK/i4/NBCT" '192.0.2.50' '4420' 'nqn.2026-07.com.kurrent:disk0' \
+build_entry "$WORK/i4/NBCT" '192.0.2.50' '4420' 'nqn.2026-12.com.hexchora:disk0' \
 	'' '' '' ''
 build_nbct_header "$WORK/i6/NBCT" 1
-build_entry "$WORK/i6/NBCT" '2001:db8::50' '4420' 'nqn.2026-07.com.kurrent:disk0' \
+build_entry "$WORK/i6/NBCT" '2001:db8::50' '4420' 'nqn.2026-12.com.hexchora:disk0' \
 	'' '' '' ''
 got4=$(NVME=/bin/false NVMEOF_SYSFS_PATH="$WORK/i4" "$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
 got6=$(NVME=/bin/false NVMEOF_SYSFS_PATH="$WORK/i6" "$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam)
@@ -426,14 +426,14 @@ EOF
 mkdir -p "$WORK/i-mixed" "$WORK/i-same-v4"
 build_nbct_header "$WORK/i-mixed/NBCT" 2
 build_entry "$WORK/i-mixed/NBCT" '192.0.2.51' '4420' \
-	'nqn.2026-07.com.kurrent:disk0' '' '' '' ''
+	'nqn.2026-12.com.hexchora:disk0' '' '' '' ''
 build_entry "$WORK/i-mixed/NBCT" '2001:db8::51' '4420' \
-	'nqn.2026-07.com.kurrent:disk1' '' '' '' ''
+	'nqn.2026-12.com.hexchora:disk1' '' '' '' ''
 build_nbct_header "$WORK/i-same-v4/NBCT" 2
 build_entry "$WORK/i-same-v4/NBCT" '192.0.2.52' '4420' \
-	'nqn.2026-07.com.kurrent:disk0' '' '' '' ''
+	'nqn.2026-12.com.hexchora:disk0' '' '' '' ''
 build_entry "$WORK/i-same-v4/NBCT" '192.0.2.53' '4420' \
-	'nqn.2026-07.com.kurrent:disk1' '' '' '' ''
+	'nqn.2026-12.com.hexchora:disk1' '' '' '' ''
 rc=0
 got_mixed=$(NVME=/bin/false NVMEOF_SYSFS_PATH="$WORK/i-mixed" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam 2>"$WORK/i-mixed/err") || rc=$?
@@ -587,11 +587,11 @@ EOF
 mkdir -p "$WORK/i-incomplete"
 build_nbct_header "$WORK/i-incomplete/NBCT" 3
 build_entry "$WORK/i-incomplete/NBCT" '192.0.2.54' '4420' \
-	'nqn.2026-07.com.kurrent:disk0' '' '' '' ''
+	'nqn.2026-12.com.hexchora:disk0' '' '' '' ''
 build_entry "$WORK/i-incomplete/NBCT" '2001:db8::54' '4420' \
 	'' '' '' '' ''
 build_entry "$WORK/i-incomplete/NBCT" '2001:db8::55' '4420' \
-	'nqn.2026-07.com.kurrent:disk1' '' '' '4421' ''
+	'nqn.2026-12.com.hexchora:disk1' '' '' '4421' ''
 rc=0
 got_incomplete=$(NVME=/bin/false NVMEOF_SYSFS_PATH="$WORK/i-incomplete" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam 2>"$WORK/i-incomplete/err") || rc=$?
@@ -603,13 +603,13 @@ EOF
 mkdir -p "$WORK/k"
 build_nbct_header "$WORK/k/NBCT" 4
 build_entry "$WORK/k/NBCT" '192.0.2.70.*' '4420' \
-	'nqn.2026-07.com.kurrent:disk0' 'nqn.2026-07.com.kurrent:host0' '' '4421' ''
+	'nqn.2026-12.com.hexchora:disk0' 'nqn.2026-12.com.hexchora:host0' '' '4421' ''
 build_entry "$WORK/k/NBCT" 'fe80::1%eth0' '4420' \
-	'nqn.2026-07.com.kurrent:disk1' 'nqn.2026-07.com.kurrent:host1' '' '4421' ''
+	'nqn.2026-12.com.hexchora:disk1' 'nqn.2026-12.com.hexchora:host1' '' '4421' ''
 build_entry "$WORK/k/NBCT" "$(printf '127.0.0.1\n10.0.0.1')" '4420' \
-	'nqn.2026-07.com.kurrent:disk2' 'nqn.2026-07.com.kurrent:host2' '' '4421' ''
+	'nqn.2026-12.com.hexchora:disk2' 'nqn.2026-12.com.hexchora:host2' '' '4421' ''
 build_entry "$WORK/k/NBCT" '192.0.2.71 ' '4420' \
-	'nqn.2026-07.com.kurrent:disk3' 'nqn.2026-07.com.kurrent:host3' '' '4421' ''
+	'nqn.2026-12.com.hexchora:disk3' 'nqn.2026-12.com.hexchora:host3' '' '4421' ''
 : > "$WORK/k/hosts"
 : > "$WORK/k/mock.log"
 rc=0
@@ -630,7 +630,7 @@ EOF
 mkdir -p "$WORK/k2"
 build_nbct_header "$WORK/k2/NBCT" 1
 build_entry "$WORK/k2/NBCT" '192.0.2.20' '4420' \
-	'nqn.2026-07.com.kurrent:disk0' 'nqn.2026-07.com.kurrent:host0' '' '4421' ''
+	'nqn.2026-12.com.hexchora:disk0' 'nqn.2026-12.com.hexchora:host0' '' '4421' ''
 printf '127.0.0.1 foo 192x0y2z20\n' > "$WORK/k2/hosts"
 : > "$WORK/k2/mock.log"
 rc=0
@@ -682,13 +682,13 @@ EOF
 mkdir -p "$WORK/m"
 build_nbct_header "$WORK/m/NBCT" 4
 build_entry "$WORK/m/NBCT" '192.0.2.81' '4420;id' \
-	'nqn.2026-07.com.kurrent:disk0' '' '' '' ''
+	'nqn.2026-12.com.hexchora:disk0' '' '' '' ''
 build_entry "$WORK/m/NBCT" '192.0.2.82' '4420' \
-	'nqn.2026-07.com.kurrent:disk1' 'nqn.2026-07.com.kurrent:host1' '' '4421x' ''
+	'nqn.2026-12.com.hexchora:disk1' 'nqn.2026-12.com.hexchora:host1' '' '4421x' ''
 build_entry "$WORK/m/NBCT" '192.0.2.83' '4420' \
-	'nqn.2026-07.com.kurrent:disk2' 'nqn.2026-07.com.kurrent:host2' '' '4421' 'zz'
+	'nqn.2026-12.com.hexchora:disk2' 'nqn.2026-12.com.hexchora:host2' '' '4421' 'zz'
 build_entry "$WORK/m/NBCT" '192.0.2.84' '4420' \
-	'nqn.2026-07.com.kurrent:disk3' '' '' '' ''
+	'nqn.2026-12.com.hexchora:disk3' '' '' '' ''
 : > "$MOCK_LOG"
 rc=0
 run_connect "$WORK/m" || rc=$?
@@ -761,10 +761,10 @@ EOF
 mkdir -p "$WORK/n-multi"
 build_nbct_header "$WORK/n-multi/NBCT" 1
 build_entry "$WORK/n-multi/NBCT" '192.0.2.110' '4420' \
-	'nqn.2026-07.com.kurrent:disk0' '' '' '' ''
+	'nqn.2026-12.com.hexchora:disk0' '' '' '' ''
 build_nbct_header "$WORK/n-multi/NBCT1" 1
 build_entry "$WORK/n-multi/NBCT1" '192.0.2.111' '4420' \
-	'nqn.2026-07.com.kurrent:disk1' '' '' '' ''
+	'nqn.2026-12.com.hexchora:disk1' '' '' '' ''
 : > "$MOCK_LOG"
 rc=0
 run_connect "$WORK/n-multi" || rc=$?
@@ -776,10 +776,10 @@ EOF
 mkdir -p "$WORK/n-multi-mixed"
 build_nbct_header "$WORK/n-multi-mixed/NBCT" 1
 build_entry "$WORK/n-multi-mixed/NBCT" '192.0.2.112' '4420' \
-	'nqn.2026-07.com.kurrent:disk0' '' '' '' ''
+	'nqn.2026-12.com.hexchora:disk0' '' '' '' ''
 build_nbct_header "$WORK/n-multi-mixed/NBCT1" 1
 build_entry "$WORK/n-multi-mixed/NBCT1" '2001:db8::112' '4420' \
-	'nqn.2026-07.com.kurrent:disk1' '' '' '' ''
+	'nqn.2026-12.com.hexchora:disk1' '' '' '' ''
 rc=0
 got_multi=$(NVME=/bin/false NVMEOF_SYSFS_PATH="$WORK/n-multi-mixed" \
 	"$SHELL_UNDER_TEST" "$SCRIPT" --target-adrfam 2>"$WORK/n-multi-mixed/err") || rc=$?
@@ -795,7 +795,7 @@ dd if="$WORK/n-multi-bad/NBCT" of="$WORK/n-multi-bad/trunc" bs=1 count=36 2>/dev
 mv "$WORK/n-multi-bad/trunc" "$WORK/n-multi-bad/NBCT"
 build_nbct_header "$WORK/n-multi-bad/NBCT1" 1
 build_entry "$WORK/n-multi-bad/NBCT1" '192.0.2.113' '4420' \
-	'nqn.2026-07.com.kurrent:disk1' '' '' '' ''
+	'nqn.2026-12.com.hexchora:disk1' '' '' '' ''
 : > "$MOCK_LOG"
 rc=0
 run_connect "$WORK/n-multi-bad" || rc=$?
@@ -823,13 +823,13 @@ EOF
 mkdir -p "$WORK/o-badnqn"
 build_nbct_header "$WORK/o-badnqn/NBCT" 4
 build_entry "$WORK/o-badnqn/NBCT" '192.0.2.121' '4420' \
-	'nqn.2026-07.com.kurrent:disk 0' 'nqn.2026-07.com.kurrent:host0' '' '' ''
+	'nqn.2026-12.com.hexchora:disk 0' 'nqn.2026-12.com.hexchora:host0' '' '' ''
 build_entry "$WORK/o-badnqn/NBCT" '192.0.2.122' '4420' \
-	'nqn.2026-07.com.kurrent:disk1;id' 'nqn.2026-07.com.kurrent:host1' '' '' ''
+	'nqn.2026-12.com.hexchora:disk1;id' 'nqn.2026-12.com.hexchora:host1' '' '' ''
 build_entry "$WORK/o-badnqn/NBCT" '192.0.2.123' '4420' \
-	'nqn.2026-07.com.kurrent:disk2' 'nqn.2026-07.com.kurrent:host 2' '' '' ''
+	'nqn.2026-12.com.hexchora:disk2' 'nqn.2026-12.com.hexchora:host 2' '' '' ''
 build_entry "$WORK/o-badnqn/NBCT" '192.0.2.124' '04420' \
-	'nqn.2026-07.com.kurrent:disk3' '' '' '' ''
+	'nqn.2026-12.com.hexchora:disk3' '' '' '' ''
 : > "$MOCK_LOG"
 rc=0
 run_connect "$WORK/o-badnqn" || rc=$?

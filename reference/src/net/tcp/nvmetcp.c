@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 kurrent-firmware project contributors.
+ * Copyright (C) 2026 hexchora-firmware project contributors.
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -49,7 +49,7 @@ FILE_LICENCE ( GPL2_ONLY );
 #include <ipxe/tls13.h>
 
 /** Default host NQN prefix (UUID or fixed suffix appended) */
-#define NVMETCP_DEFAULT_HOST_NQN "nqn.2026-07.com.kurrent:host."
+#define NVMETCP_DEFAULT_HOST_NQN "nqn.2026-12.com.hexchora:host."
 
 /* Disambiguate the various error causes */
 #define EINVAL_NO_ROOT_PATH \
@@ -1524,7 +1524,7 @@ static int nvmetcp_parse_root_path ( struct nvmetcp_session *nvmetcp,
 	/* Target port */
 	nvmetcp->target_port = uri_port ( uri, NVMETCP_DEFAULT_PORT );
 
-	/* Subsystem NQN (from URI path, e.g. "/nqn.2026-07.com.kurrent:disk0") */
+	/* Subsystem NQN (from URI path, e.g. "/nqn.2026-12.com.hexchora:disk0") */
 	if ( ! uri->path || ( uri->path[0] != '/' ) ) {
 		DBGC ( nvmetcp, "no subsystem NQN supplied\n" );
 		return -EINVAL_NO_SUBSYSTEM_NQN;
@@ -1567,9 +1567,9 @@ static struct setting hostnqn_setting __setting ( SETTING_HOST_EXTRA,
  * @v nvmetcp		NVMe/TCP session
  * @ret rc		Return status code
  *
- * Prefer explicit host NQN (e.g. injected by the boot server per
- * MAC address); otherwise use a project-domain UUID-derived host
- * NQN, or the fixed "default" suffix without a usable UUID.
+ * Prefer explicit host NQN (e.g. supplied by the boot server for
+ * the device's worker); otherwise use a project-domain UUID-derived
+ * host NQN, or the fixed "default" suffix without a usable UUID.
  */
 static int nvmetcp_set_host_nqn ( struct nvmetcp_session *nvmetcp ) {
 	union uuid uuid;

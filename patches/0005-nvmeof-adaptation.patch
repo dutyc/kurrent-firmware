@@ -1,11 +1,11 @@
-# kurrent-firmware 0005: NVMe-oF (NVMe over TCP) SAN adaptation
+# hexchora-firmware 0005: NVMe-oF (NVMe over TCP) SAN adaptation
 #
-# Copyright (C) 2026 kurrent-firmware project contributors.
+# Copyright (C) 2026 hexchora-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # The NVMe/TCP driver files (src/net/tcp/nvmetcp.c,
 # src/net/tcp/nvmetcp_auth.c, src/include/ipxe/nvmetcp.h and
-# src/tests/nvmetcp_test.c) are kurrent-firmware implementations
+# src/tests/nvmetcp_test.c) are hexchora-firmware implementations
 # carrying FILE_LICENCE ( GPL2_ONLY ), with protocol definitions and
 # state-machine behaviour modelled on the Linux kernel NVMe/TCP
 # implementation (GPL-2.0); they are licensed under GPL-2.0 only and
@@ -65,7 +65,7 @@ index 0000000..4edf323
 +++ b/src/include/ipxe/nvmetcp.h
 @@ -0,0 +1,924 @@
 +/*
-+ * Copyright (C) 2026 kurrent-firmware project contributors.
++ * Copyright (C) 2026 hexchora-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License
@@ -995,7 +995,7 @@ index 0000000..8d573fa
 +++ b/src/net/tcp/nvmetcp.c
 @@ -0,0 +1,1712 @@
 +/*
-+ * Copyright (C) 2026 kurrent-firmware project contributors.
++ * Copyright (C) 2026 hexchora-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License
@@ -1043,7 +1043,7 @@ index 0000000..8d573fa
 +#include <ipxe/nvmetcp.h>
 +
 +/** Default host NQN prefix (UUID or fixed suffix appended) */
-+#define NVMETCP_DEFAULT_HOST_NQN "nqn.2026-07.com.kurrent:host."
++#define NVMETCP_DEFAULT_HOST_NQN "nqn.2026-12.com.hexchora:host."
 +
 +/* Disambiguate the various error causes */
 +#define EINVAL_NO_ROOT_PATH \
@@ -2504,7 +2504,7 @@ index 0000000..8d573fa
 +	/* Target port */
 +	nvmetcp->target_port = uri_port ( uri, NVMETCP_DEFAULT_PORT );
 +
-+	/* Subsystem NQN (from URI path, e.g. "/nqn.2026-07.com.kurrent:disk0") */
++	/* Subsystem NQN (from URI path, e.g. "/nqn.2026-12.com.hexchora:disk0") */
 +	if ( ! uri->path || ( uri->path[0] != '/' ) ) {
 +		DBGC ( nvmetcp, "no subsystem NQN supplied\n" );
 +		return -EINVAL_NO_SUBSYSTEM_NQN;
@@ -2547,9 +2547,9 @@ index 0000000..8d573fa
 + * @v nvmetcp		NVMe/TCP session
 + * @ret rc		Return status code
 + *
-+ * Prefer explicit host NQN (e.g. injected by the boot server per
-+ * MAC address); otherwise use a project-domain UUID-derived host
-+ * NQN, or the fixed "default" suffix without a usable UUID.
++ * Prefer explicit host NQN (e.g. supplied by the boot server for
++ * the device's worker); otherwise use a project-domain UUID-derived
++ * host NQN, or the fixed "default" suffix without a usable UUID.
 + */
 +static int nvmetcp_set_host_nqn ( struct nvmetcp_session *nvmetcp ) {
 +	union uuid uuid;
@@ -2713,7 +2713,7 @@ index 0000000..930407e
 +++ b/src/net/tcp/nvmetcp_auth.c
 @@ -0,0 +1,843 @@
 +/*
-+ * Copyright (C) 2026 kurrent-firmware project contributors.
++ * Copyright (C) 2026 hexchora-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License
@@ -3562,7 +3562,7 @@ index 0000000..6562c95
 +++ b/src/tests/nvmetcp_test.c
 @@ -0,0 +1,1319 @@
 +/*
-+ * Copyright (C) 2026 kurrent-firmware project contributors.
++ * Copyright (C) 2026 hexchora-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License
@@ -3935,12 +3935,12 @@ index 0000000..6562c95
 +	};
 +	static const uint8_t uuid_bad[] = { 0x00 };
 +	static const char configured[] =
-+		"nqn.2026-07.com.kurrent:host.test";
++		"nqn.2026-12.com.hexchora:host.test";
 +	static const char uuid_expected[] =
-+		"nqn.2026-07.com.kurrent:host."
++		"nqn.2026-12.com.hexchora:host."
 +		"00112233-4455-6677-8899-aabbccddeeff";
 +	static const char fallback_expected[] =
-+		"nqn.2026-07.com.kurrent:host.default";
++		"nqn.2026-12.com.hexchora:host.default";
 +	static struct setting configured_hostnqn = {
 +		.name = "hostnqn",
 +		.type = &setting_type_string,
@@ -3994,7 +3994,7 @@ index 0000000..6562c95
 +	memset ( &uri, 0, sizeof ( uri ) );
 +	uri.host = "192.0.2.1";
 +	uri.port = "4421";
-+	uri.path = "/nqn.2026-07.com.kurrent:disk0";
++	uri.path = "/nqn.2026-12.com.hexchora:disk0";
 +	rc = nvmetcp_test_parse_root_path ( &nvmetcp, &uri );
 +	ok ( rc == 0 );
 +	ok ( nvmetcp.target_host != NULL );
@@ -4009,7 +4009,7 @@ index 0000000..6562c95
 +	memset ( &uri, 0, sizeof ( uri ) );
 +	uri.host = "[2001:db8::1]";
 +	uri.port = "4421";
-+	uri.path = "/nqn.2026-07.com.kurrent:disk0";
++	uri.path = "/nqn.2026-12.com.hexchora:disk0";
 +	rc = nvmetcp_test_parse_root_path ( &nvmetcp, &uri );
 +	ok ( rc == 0 );
 +	ok ( nvmetcp.target_host != NULL );
@@ -4022,7 +4022,7 @@ index 0000000..6562c95
 +	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
 +	memset ( &uri, 0, sizeof ( uri ) );
 +	uri.host = "2001:db8::2";
-+	uri.path = "/nqn.2026-07.com.kurrent:disk0";
++	uri.path = "/nqn.2026-12.com.hexchora:disk0";
 +	rc = nvmetcp_test_parse_root_path ( &nvmetcp, &uri );
 +	ok ( rc == 0 );
 +	ok ( nvmetcp.target_host != NULL );
@@ -4035,21 +4035,21 @@ index 0000000..6562c95
 +	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
 +	memset ( &uri, 0, sizeof ( uri ) );
 +	uri.host = "[2001:db8::3";
-+	uri.path = "/nqn.2026-07.com.kurrent:disk0";
++	uri.path = "/nqn.2026-12.com.hexchora:disk0";
 +	ok ( nvmetcp_test_parse_root_path ( &nvmetcp, &uri ) != 0 );
 +	ok ( nvmetcp.target_host == NULL );
 +
 +	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
 +	memset ( &uri, 0, sizeof ( uri ) );
 +	uri.host = "[]";
-+	uri.path = "/nqn.2026-07.com.kurrent:disk0";
++	uri.path = "/nqn.2026-12.com.hexchora:disk0";
 +	ok ( nvmetcp_test_parse_root_path ( &nvmetcp, &uri ) != 0 );
 +	ok ( nvmetcp.target_host == NULL );
 +
 +	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
 +	memset ( &uri, 0, sizeof ( uri ) );
 +	uri.host = "[192.0.2.4]";
-+	uri.path = "/nqn.2026-07.com.kurrent:disk0";
++	uri.path = "/nqn.2026-12.com.hexchora:disk0";
 +	ok ( nvmetcp_test_parse_root_path ( &nvmetcp, &uri ) != 0 );
 +	ok ( nvmetcp.target_host == NULL );
 +}
@@ -4064,7 +4064,7 @@ index 0000000..6562c95
 +
 +	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
 +	nvmetcp.uri = parse_uri ( "nvme://192.0.2.1:4421/"
-+				  "nqn.2026-07.com.kurrent:disk0"
++				  "nqn.2026-12.com.hexchora:disk0"
 +				  "?secret=fake-secret&tls_psk=deadbeef"
 +				  "&tls_trsvcid=4421" );
 +	ok ( nvmetcp.uri != NULL );
@@ -4395,8 +4395,8 @@ index 0000000..6562c95
 +		0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
 +		0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff
 +	};
-+	static char subsystem[] = "nqn.2026-07.com.kurrent:disk0";
-+	static char hostnqn[] = "nqn.2026-07.com.kurrent:host.test";
++	static char subsystem[] = "nqn.2026-12.com.hexchora:disk0";
++	static char hostnqn[] = "nqn.2026-12.com.hexchora:host.test";
 +	struct nvmetcp_session nvmetcp;
 +	struct nvmf_connect_data *data;
 +
@@ -4643,9 +4643,9 @@ index 0000000..6562c95
 +}
 +
 +/** Test host NQN */
-+#define NVMETCP_TEST_HOST_NQN "nqn.2026-07.com.kurrent:host.test"
++#define NVMETCP_TEST_HOST_NQN "nqn.2026-12.com.hexchora:host.test"
 +/** Test subsystem NQN */
-+#define NVMETCP_TEST_SUBSYS_NQN "nqn.2026-07.com.kurrent:test"
++#define NVMETCP_TEST_SUBSYS_NQN "nqn.2026-12.com.hexchora:test"
 +
 +/**
 + * Fill a challenge message in the session command buffer

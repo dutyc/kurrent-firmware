@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 kurrent-firmware project contributors.
+ * Copyright (C) 2026 hexchora-firmware project contributors.
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -381,12 +381,12 @@ static void nvmetcp_host_nqn_test ( void ) {
 	};
 	static const uint8_t uuid_bad[] = { 0x00 };
 	static const char configured[] =
-		"nqn.2026-07.com.kurrent:host.test";
+		"nqn.2026-12.com.hexchora:host.test";
 	static const char uuid_expected[] =
-		"nqn.2026-07.com.kurrent:host."
+		"nqn.2026-12.com.hexchora:host."
 		"00112233-4455-6677-8899-aabbccddeeff";
 	static const char fallback_expected[] =
-		"nqn.2026-07.com.kurrent:host.default";
+		"nqn.2026-12.com.hexchora:host.default";
 	static struct setting configured_hostnqn = {
 		.name = "hostnqn",
 		.type = &setting_type_string,
@@ -440,7 +440,7 @@ static void nvmetcp_parse_host_test ( void ) {
 	memset ( &uri, 0, sizeof ( uri ) );
 	uri.host = "192.0.2.1";
 	uri.port = "4421";
-	uri.path = "/nqn.2026-07.com.kurrent:disk0";
+	uri.path = "/nqn.2026-12.com.hexchora:disk0";
 	rc = nvmetcp_test_parse_root_path ( &nvmetcp, &uri );
 	ok ( rc == 0 );
 	ok ( nvmetcp.target_host != NULL );
@@ -455,7 +455,7 @@ static void nvmetcp_parse_host_test ( void ) {
 	memset ( &uri, 0, sizeof ( uri ) );
 	uri.host = "[2001:db8::1]";
 	uri.port = "4421";
-	uri.path = "/nqn.2026-07.com.kurrent:disk0";
+	uri.path = "/nqn.2026-12.com.hexchora:disk0";
 	rc = nvmetcp_test_parse_root_path ( &nvmetcp, &uri );
 	ok ( rc == 0 );
 	ok ( nvmetcp.target_host != NULL );
@@ -468,7 +468,7 @@ static void nvmetcp_parse_host_test ( void ) {
 	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
 	memset ( &uri, 0, sizeof ( uri ) );
 	uri.host = "2001:db8::2";
-	uri.path = "/nqn.2026-07.com.kurrent:disk0";
+	uri.path = "/nqn.2026-12.com.hexchora:disk0";
 	rc = nvmetcp_test_parse_root_path ( &nvmetcp, &uri );
 	ok ( rc == 0 );
 	ok ( nvmetcp.target_host != NULL );
@@ -481,21 +481,21 @@ static void nvmetcp_parse_host_test ( void ) {
 	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
 	memset ( &uri, 0, sizeof ( uri ) );
 	uri.host = "[2001:db8::3";
-	uri.path = "/nqn.2026-07.com.kurrent:disk0";
+	uri.path = "/nqn.2026-12.com.hexchora:disk0";
 	ok ( nvmetcp_test_parse_root_path ( &nvmetcp, &uri ) != 0 );
 	ok ( nvmetcp.target_host == NULL );
 
 	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
 	memset ( &uri, 0, sizeof ( uri ) );
 	uri.host = "[]";
-	uri.path = "/nqn.2026-07.com.kurrent:disk0";
+	uri.path = "/nqn.2026-12.com.hexchora:disk0";
 	ok ( nvmetcp_test_parse_root_path ( &nvmetcp, &uri ) != 0 );
 	ok ( nvmetcp.target_host == NULL );
 
 	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
 	memset ( &uri, 0, sizeof ( uri ) );
 	uri.host = "[192.0.2.4]";
-	uri.path = "/nqn.2026-07.com.kurrent:disk0";
+	uri.path = "/nqn.2026-12.com.hexchora:disk0";
 	ok ( nvmetcp_test_parse_root_path ( &nvmetcp, &uri ) != 0 );
 	ok ( nvmetcp.target_host == NULL );
 }
@@ -510,7 +510,7 @@ static void nvmetcp_device_uri_test ( void ) {
 
 	memset ( &nvmetcp, 0, sizeof ( nvmetcp ) );
 	nvmetcp.uri = parse_uri ( "nvme://192.0.2.1:4421/"
-				  "nqn.2026-07.com.kurrent:disk0"
+				  "nqn.2026-12.com.hexchora:disk0"
 				  "?secret=fake-secret&tls_psk=deadbeef"
 				  "&tls_trsvcid=4421" );
 	ok ( nvmetcp.uri != NULL );
@@ -564,8 +564,8 @@ static void nvmetcp_nbct_test ( void ) {
 	psk[ sizeof ( psk ) - 1 ] = '\0';
 	nvmetcp.target_host = "192.0.2.1";
 	nvmetcp.target_port = 4421;
-	nvmetcp.subsystem_nqn = "nqn.2026-07.com.kurrent:disk0";
-	nvmetcp.host_nqn = "nqn.2026-07.com.kurrent:host0";
+	nvmetcp.subsystem_nqn = "nqn.2026-12.com.hexchora:disk0";
+	nvmetcp.host_nqn = "nqn.2026-12.com.hexchora:host0";
 	nvmetcp.tls_trsvcid = "4421";
 	nvmetcp.tls_psk = psk;
 	list_add_tail ( &nvmetcp.desc.list, &nbct_model.descs );
@@ -901,8 +901,8 @@ static void nvmetcp_connect_hostid_test ( void ) {
 		0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
 		0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff
 	};
-	static char subsystem[] = "nqn.2026-07.com.kurrent:disk0";
-	static char hostnqn[] = "nqn.2026-07.com.kurrent:host.test";
+	static char subsystem[] = "nqn.2026-12.com.hexchora:disk0";
+	static char hostnqn[] = "nqn.2026-12.com.hexchora:host.test";
 	struct nvmetcp_session nvmetcp;
 	struct nvmf_connect_data *data;
 
@@ -1149,9 +1149,9 @@ static void nvmetcp_auth_test_hmac ( struct digest_algorithm *digest,
 }
 
 /** Test host NQN */
-#define NVMETCP_TEST_HOST_NQN "nqn.2026-07.com.kurrent:host.test"
+#define NVMETCP_TEST_HOST_NQN "nqn.2026-12.com.hexchora:host.test"
 /** Test subsystem NQN */
-#define NVMETCP_TEST_SUBSYS_NQN "nqn.2026-07.com.kurrent:test"
+#define NVMETCP_TEST_SUBSYS_NQN "nqn.2026-12.com.hexchora:test"
 
 /**
  * Fill a challenge message in the session command buffer

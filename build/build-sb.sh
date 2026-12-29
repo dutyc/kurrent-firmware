@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# kurrent-firmware Secure Boot (L2) build pipeline
+# hexchora-firmware Secure Boot (L2) build pipeline
 #
 # Reuses the normal patch set and applies patches/secureboot/0001-no-tofu.patch
 # (TOFU disabled), embeds the three static Secure Boot scripts, pins the boot
@@ -17,9 +17,9 @@
 # Optional:
 #   BOOT_HTTPS_PORT=4443                   (default; 1-65535)
 #   CONTROLLER_IP=192.0.2.10               (optional IPv4/IPv6 literal override; when unset, discover from DHCP next-server or DHCPv6 option 59 host)
-#   KURRENT_SB_NO_CONSOLE_SHELL=1          (also build no-console-shell variants of both targets)
-#   KURRENT_SB_SRC_DIR, KURRENT_SB_OUT_DIR, UPSTREAM_URL, UPSTREAM_COMMIT, JOBS
-#   KURRENT_SB_ALLOW_CUSTOM_OUT=1          (required to rm -rf OUT_DIR outside dist/)
+#   HEXCHORA_SB_NO_CONSOLE_SHELL=1          (also build no-console-shell variants of both targets)
+#   HEXCHORA_SB_SRC_DIR, HEXCHORA_SB_OUT_DIR, UPSTREAM_URL, UPSTREAM_COMMIT, JOBS
+#   HEXCHORA_SB_ALLOW_CUSTOM_OUT=1          (required to rm -rf OUT_DIR outside dist/)
 #
 # Optional sbenroll enrollment data (all four together):
 #   SB_PK_KEY, SB_PK_CERT, SB_KEK_KEY, SB_KEK_CERT
@@ -31,7 +31,7 @@
 # Output: <OUT_DIR>/snponly-sb.efi, <OUT_DIR>/ipxe-sb.efi,
 #         <OUT_DIR>/{pxe-uefi,direct-uefi}/{snponly,ipxe}-sb.efi,
 #         manifest.json, SHA256SUMS.
-#   KURRENT_SB_NO_CONSOLE_SHELL=1 additionally produces
+#   HEXCHORA_SB_NO_CONSOLE_SHELL=1 additionally produces
 #   snponly-sb-noshell.efi and ipxe-sb-noshell.efi with the same layout.
 
 set -euo pipefail
@@ -39,14 +39,14 @@ set -euo pipefail
 UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/ipxe/ipxe.git}"
 UPSTREAM_COMMIT="${UPSTREAM_COMMIT:-e6e51ccbf17ff40a899c8859fb4e95abd5cfcd57}"
 FERRY_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC_DIR="${KURRENT_SB_SRC_DIR:-${FERRY_ROOT}/.cache/ipxe-sb}"
-OUT_DIR="${KURRENT_SB_OUT_DIR:-${FERRY_ROOT}/dist/secureboot}"
+SRC_DIR="${HEXCHORA_SB_SRC_DIR:-${FERRY_ROOT}/.cache/ipxe-sb}"
+OUT_DIR="${HEXCHORA_SB_OUT_DIR:-${FERRY_ROOT}/dist/secureboot}"
 JOBS="${JOBS:-$(nproc)}"
 BOOT_HTTPS_PORT="${BOOT_HTTPS_PORT:-4443}"
 CONTROLLER_IP="${CONTROLLER_IP:-}"
 SB_MS_UEFI_CA_CERT="${SB_MS_UEFI_CA_CERT:-${FERRY_ROOT}/build/certs/MicrosoftUEFI-CA-2011.pem}"
 SB_OWNER_GUID="${SB_OWNER_GUID:-a0baa8a3-041d-48a8-bc87-c36d121b5e3d}"
-SB_NO_CONSOLE_SHELL="${KURRENT_SB_NO_CONSOLE_SHELL:-0}"
+SB_NO_CONSOLE_SHELL="${HEXCHORA_SB_NO_CONSOLE_SHELL:-0}"
 
 log() { echo -e "\033[1;32m[secureboot]\033[0m $*"; }
 die() { echo -e "\033[1;31m[secureboot] ERROR: $*" >&2; exit 1; }
@@ -62,7 +62,7 @@ command -v realpath >/dev/null || die "missing realpath (coreutils)"
 
 case "$SB_NO_CONSOLE_SHELL" in
   0|1) ;;
-  *) die "KURRENT_SB_NO_CONSOLE_SHELL must be 0 or 1" ;;
+  *) die "HEXCHORA_SB_NO_CONSOLE_SHELL must be 0 or 1" ;;
 esac
 
 [[ -n "${SB_KEY:-}" && -f "${SB_KEY}" ]] || die "SB_KEY missing or not a file"
@@ -136,8 +136,8 @@ fi
 DIST_ROOT="${FERRY_ROOT}/dist"
 CACHE_ROOT="${FERRY_ROOT}/.cache"
 if [[ "$OUT_DIR" != "$DIST_ROOT"/* ]]; then
-  [[ "${KURRENT_SB_ALLOW_CUSTOM_OUT:-0}" == "1" ]] \
-    || die "OUT_DIR outside ${DIST_ROOT} requires KURRENT_SB_ALLOW_CUSTOM_OUT=1"
+  [[ "${HEXCHORA_SB_ALLOW_CUSTOM_OUT:-0}" == "1" ]] \
+    || die "OUT_DIR outside ${DIST_ROOT} requires HEXCHORA_SB_ALLOW_CUSTOM_OUT=1"
 fi
 if [[ "$SRC_DIR" != "$CACHE_ROOT"/* ]]; then
   origin="$(git -C "$SRC_DIR" remote get-url origin 2>/dev/null || true)"

@@ -1,6 +1,6 @@
-# kurrent-firmware 0014: concurrent family initialization via ifconf --any
+# hexchora-firmware 0014: concurrent family initialization via ifconf --any
 #
-# Copyright (C) 2026 kurrent-firmware project contributors.
+# Copyright (C) 2026 hexchora-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # src/usr/ifmgmt.c adds ifconf_any(): it starts every applicable network
@@ -137,7 +137,7 @@ index 0000000..d9c71a2
 +++ b/src/tests/ifconf_test.c
 @@ -0,0 +1,427 @@
 +/*
-+ * Copyright (C) 2026 kurrent-firmware project contributors.
++ * Copyright (C) 2026 hexchora-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License as

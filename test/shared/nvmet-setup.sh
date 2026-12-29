@@ -7,7 +7,7 @@ set -e
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 
-NQN="nqn.2026-07.com.kurrent:test"
+NQN="nqn.2026-12.com.hexchora:test"
 # Default image lives at diag/nvme-boot.img under the repo root (produced by make-debian-san-disk.sh);
 # the backing file can be overridden via the environment (e.g. a VMware disk as target)
 IMG="${IMG:-$ROOT/diag/nvme-boot.img}"
@@ -18,7 +18,7 @@ PORT=/sys/kernel/config/nvmet/ports/1
 # Host NQN allowed by the target; the manual auth script sets the same
 # explicit hostnqn so the test guest and target always match:
 AUTH="${AUTH:-0}"
-HOSTNQN="nqn.2026-07.com.kurrent:host.default"
+HOSTNQN="nqn.2026-12.com.hexchora:host.default"
 # DH-HMAC-CHAP key, "DHHC-1:XX:base64" format (NVMe base spec).
 # XX = 01 (SHA256); base64 = 32-byte key + CRC32 little-endian.
 # IMPORTANT: XX MUST be two digits.  Both kernel sides hardcode a 10-byte

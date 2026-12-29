@@ -985,7 +985,7 @@ PYEOF
 phase_f() {
     log "[F] stateless checks"
     local dirs=("$@")
-    if grep -rnE 'hostnqn|dhchap|secret|kurrent:host|tls_psk' \
+    if grep -rnE 'hostnqn|dhchap|secret|hexchora:host|tls_psk' \
         /etc/hostname /etc/hosts /etc/fstab /etc/default/grub "${dirs[@]}" 2>/dev/null; then
         echo "WARN: possible identity hard-coding in the paths above, review manually"
     else
@@ -1090,7 +1090,7 @@ configure_nm() {
     mkdir -p "\$dir"
     printf '%s\n' \
         '[connection]' \
-        'id=kurrent-nvmeof' \
+        'id=hexchora-nvmeof' \
         'type=ethernet' \
         'autoconnect=true' \
         'autoconnect-priority=100' \
@@ -1334,12 +1334,12 @@ golden_verify_initramfs() {
 # repeated runs are idempotent.
 golden_initramfs_tools_wired() {
     local confdir=/etc/initramfs-tools/conf.d modfile=/etc/initramfs-tools/modules
-    local begin='# BEGIN kurrent nvmeof (managed)' end='# END kurrent nvmeof (managed)'
+    local begin='# BEGIN hexchora nvmeof (managed)' end='# END hexchora nvmeof (managed)'
     local img=/boot/initrd.img-$KVER list mods tmp
     mkdir -p "$confdir"
     printf '%s\n' \
         '# Written by the golden image setup: use the explicit module list only.' \
-        'MODULES=list' > "$confdir/90-kurrent-nvmeof"
+        'MODULES=list' > "$confdir/90-hexchora-nvmeof"
     mods=$(golden_available_wired_nics)
     mods="$mods
 $(golden_available_modules $GOLDEN_CORE_MODULES)"

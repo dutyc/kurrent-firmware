@@ -812,7 +812,7 @@ assert_rc=0
     [ "$(stat -c %a "$key")" = 600 ]
     grep -Fq 'restart nm-initrd.service' "$d/systemctl.log"
     ! grep -Fq 'NetworkManager.service' "$d/systemctl.log"
-    grep -Fxq 'selected=kurrent-nvmeof' "$d/nm-selection"
+    grep -Fxq 'selected=hexchora-nvmeof' "$d/nm-selection"
     grep -Fxq 'priority=100' "$d/nm-selection"
     grep -Fxq 'ipv4=disabled' "$d/nm-selection"
     grep -Fxq 'ipv6=auto' "$d/nm-selection"

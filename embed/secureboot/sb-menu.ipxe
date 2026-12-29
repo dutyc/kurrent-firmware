@@ -8,7 +8,7 @@ isset ${menu-timeout} || set menu-timeout 0
 isset ${menu-default} || set menu-default boot-os
 
 :start
-menu kurrent secure boot for ${initiator-iqn}
+menu hexchora secure boot for ${initiator-iqn}
 item --key b boot-os      Boot ${os} (NVMe-oF)
 item shell                Drop to iPXE shell
 item reboot               Reboot computer

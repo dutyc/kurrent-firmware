@@ -9,7 +9,7 @@
 set -e
 
 IMG=${1:?Usage: golden-nvmet-enable.sh <raw-img> [subsystem NQN]}
-NQN=${2:-nqn.2026-07.com.kurrent:worker-01.debian.ec8d921633bb}
+NQN=${2:-nqn.2026-12.com.hexchora:worker-01.debian.ec8d921633bb}
 NS=/sys/kernel/config/nvmet/subsystems/$NQN/namespaces/1
 
 [ "$(id -u)" = 0 ] || { echo "ERROR: must be run as root"; exit 1; }

@@ -1,6 +1,6 @@
-# kurrent-firmware 0011: TPM 2.0 attestation key, endorsement key and quote
+# hexchora-firmware 0011: TPM 2.0 attestation key, endorsement key and quote
 #
-# Copyright (C) 2026 kurrent-firmware project contributors.
+# Copyright (C) 2026 hexchora-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # Device identity is a TPM 2.0 attestation key rather than a private
@@ -86,7 +86,7 @@ index 00000000..2e430526
 +++ b/src/hci/commands/ak_cmd.c
 @@ -0,0 +1,441 @@
 +/*
-+ * Copyright (C) 2026 kurrent-firmware project contributors.
++ * Copyright (C) 2026 hexchora-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License as
@@ -637,7 +637,7 @@ index 00000000..9b6b61dd
 +++ b/src/interface/efi/efi_tpm2.c
 @@ -0,0 +1,1610 @@
 +/*
-+ * Copyright (C) 2026 kurrent-firmware project contributors.
++ * Copyright (C) 2026 hexchora-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License as

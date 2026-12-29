@@ -57,7 +57,7 @@ REQUIRE_OBJECT ( efi_local );
 
 /*
  * Drag in the EFI variable non-volatile storage backend
- * (kurrent-firmware device identity trust root)
+ * (hexchora-firmware device identity trust root)
  *
  */
 

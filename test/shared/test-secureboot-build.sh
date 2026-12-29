@@ -88,14 +88,14 @@ run_build() { # [VAR=value ...]
     export MAKE_LOG="$TMP/make.log"
     : > "$MAKE_LOG"
     PATH="$stub:$PATH" \
-        KURRENT_SB_SRC_DIR="$TMP/src" \
-        KURRENT_SB_OUT_DIR="$TMP/out" \
-        KURRENT_SB_ALLOW_CUSTOM_OUT=1 \
+        HEXCHORA_SB_SRC_DIR="$TMP/src" \
+        HEXCHORA_SB_OUT_DIR="$TMP/out" \
+        HEXCHORA_SB_ALLOW_CUSTOM_OUT=1 \
         SB_KEY="$TMP/ca.key" SB_CERT="$TMP/ca.crt" \
         BOOT_CA_CERT="$TMP/ca.crt" \
         BOOT_HTTPS_PORT=4443 JOBS=1 \
-        env -u CONTROLLER_IP -u KURRENT_SB_NO_CONSOLE_SHELL \
-        -u KURRENT_SB_TARGET -u SB_PK_KEY -u SB_PK_CERT \
+        env -u CONTROLLER_IP -u HEXCHORA_SB_NO_CONSOLE_SHELL \
+        -u HEXCHORA_SB_TARGET -u SB_PK_KEY -u SB_PK_CERT \
         -u SB_KEK_KEY -u SB_KEK_CERT -u SB_MS_UEFI_CA_CERT \
         -u SB_OWNER_GUID \
         "$@" bash "$ROOT/build/build-sb.sh" > "$TMP/build.log" 2>&1
@@ -279,7 +279,7 @@ else
     bad "tools/verify-sb.sh rejected the signed build output"
 fi
 
-if run_build KURRENT_SB_NO_CONSOLE_SHELL=1 CONTROLLER_IP="2001:db8::1"; then
+if run_build HEXCHORA_SB_NO_CONSOLE_SHELL=1 CONTROLLER_IP="2001:db8::1"; then
     if [ "$(manifest_get controller)" = "2001:db8::1" ] &&
        [ "$(manifest_get controller_url_host)" = "[2001:db8::1]" ] &&
        [ "$(manifest_get controller_source)" = "fixed" ] &&

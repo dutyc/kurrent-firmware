@@ -1,6 +1,6 @@
-# kurrent-firmware Secure Boot overlay 0001: disable TOFU
+# hexchora-firmware Secure Boot overlay 0001: disable TOFU
 #
-# Copyright (C) 2026 kurrent-firmware project contributors.
+# Copyright (C) 2026 hexchora-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # Applied only by build/build-sb.sh; the normal patch series (patches/*.patch)

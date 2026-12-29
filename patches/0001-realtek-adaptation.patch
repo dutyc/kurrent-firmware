@@ -1,6 +1,6 @@
-# kurrent-firmware 0001: RTL8125 / RTL8126 series adaptation
+# hexchora-firmware 0001: RTL8125 / RTL8126 series adaptation
 #
-# Copyright (C) 2026 kurrent-firmware project contributors.
+# Copyright (C) 2026 hexchora-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # The patched src/drivers/net/realtek.c and realtek.h carry
@@ -1495,7 +1495,7 @@ index 0000000..c3bfe94
 +++ b/src/tests/realtek_test.c
 @@ -0,0 +1,238 @@
 +/*
-+ * Copyright (C) 2026 kurrent-firmware project contributors.
++ * Copyright (C) 2026 hexchora-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# kurrent-firmware automated build pipeline
+# hexchora-firmware automated build pipeline
 #
 # Flow: fetch upstream source (pinned baseline) -> apply patches -> embed scripts -> build -> archive
 #
@@ -53,8 +53,8 @@ BUILD_TARGETS_NOSHELL=(
 
 NO_CONSOLE_SHELL="${NO_CONSOLE_SHELL:-0}"
 
-log() { echo -e "\033[1;32m[kurrent-firmware]\033[0m $*"; }
-die() { echo -e "\033[1;31m[kurrent-firmware]\033[0m ERROR: $*" >&2; exit 1; }
+log() { echo -e "\033[1;32m[hexchora-firmware]\033[0m $*"; }
+die() { echo -e "\033[1;31m[hexchora-firmware]\033[0m ERROR: $*" >&2; exit 1; }
 
 TMP_DIR=""
 cleanup() {
@@ -63,7 +63,7 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kurrent-firmware.XXXXXX")"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hexchora-firmware.XXXXXX")"
 
 usage() {
   echo "usage: $0 [--no-console-shell]"

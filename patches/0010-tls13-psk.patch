@@ -1,6 +1,6 @@
-# kurrent-firmware 0010: TLS 1.3 pre-shared-key client (firmware segment)
+# hexchora-firmware 0010: TLS 1.3 pre-shared-key client (firmware segment)
 #
-# Copyright (C) 2026 kurrent-firmware project contributors.
+# Copyright (C) 2026 hexchora-firmware project contributors.
 # SPDX-License-Identifier: GPL-2.0
 #
 # Adds a TLS 1.3 (RFC 8446) pre-shared-key client to the iPXE stack, so
@@ -283,7 +283,7 @@ index 69504650..bd9b171f 100644
 +#include <ipxe/tls13.h>
  
  /** Default host NQN prefix (UUID or fixed suffix appended) */
- #define NVMETCP_DEFAULT_HOST_NQN "nqn.2026-07.com.kurrent:host."
+ #define NVMETCP_DEFAULT_HOST_NQN "nqn.2026-12.com.hexchora:host."
 @@ -1434,16 +1435,16 @@ static int nvmetcp_parse_secret ( struct nvmetcp_session *nvmetcp,
  }
  
@@ -1357,7 +1357,7 @@ index 00000000..eedd04b7
 +++ b/src/net/tls13.c
 @@ -0,0 +1,951 @@
 +/*
-+ * Copyright (C) 2026 kurrent-firmware project contributors.
++ * Copyright (C) 2026 hexchora-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License as
@@ -2327,7 +2327,7 @@ index 00000000..b70d2662
 +++ b/src/tests/tls13_conn_test.c
 @@ -0,0 +1,911 @@
 +/*
-+ * Copyright (C) 2026 kurrent-firmware project contributors.
++ * Copyright (C) 2026 hexchora-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License as
@@ -2398,7 +2398,7 @@ index 00000000..b70d2662
 +#define TLS13_CONN_PSK_LEN 32
 +
 +/** PSK identity used by these tests */
-+#define TLS13_CONN_IDENTITY "NVMe0R01 nqn.2026-07.com.kurrent:test"
++#define TLS13_CONN_IDENTITY "NVMe0R01 nqn.2026-12.com.hexchora:test"
 +
 +/** A mock socket */
 +struct tls13_mock_socket {
@@ -3244,7 +3244,7 @@ index 00000000..0b2ce127
 +++ b/src/tests/tls13_test.c
 @@ -0,0 +1,1143 @@
 +/*
-+ * Copyright (C) 2026 kurrent-firmware project contributors.
++ * Copyright (C) 2026 hexchora-firmware project contributors.
 + *
 + * This program is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU General Public License as
@@ -3844,8 +3844,8 @@ index 00000000..0b2ce127
 +
 +/** PSK identity for ClientHello construction tests */
 +static const char test_identity[] =
-+	"NVMe0R01 nqn.2026-07.com.kurrent:host.worker-01 "
-+	"nqn.2026-07.com.kurrent:worker-01.test";
++	"NVMe0R01 nqn.2026-12.com.hexchora:host.worker-01 "
++	"nqn.2026-12.com.hexchora:worker-01.test";
 +
 +/** Report a TLS 1.3 key schedule mismatch */
 +static void tls13_okx ( const char *name, const void *value,

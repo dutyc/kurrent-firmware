@@ -11,7 +11,7 @@
 #   - Port-level addr_tsas=tls1.3 / addr_treq=required: connections must use TLS;
 #   - nvmet looks up the PSK from the kernel global .nvme keyring by identity "NVMe0R01 <hostnqn> <subnqn>"
 #     (description=identity, payload=raw PSK); no configfs key configuration is used;
-#   - The PSK is derived by the control-plane algorithm (HMAC-SHA256(raw DHHC key, "kurrent-nvme-tls-psk-v1")),
+#   - The PSK is derived by the control-plane algorithm (HMAC-SHA256(raw DHHC key, "hexchora-nvme-tls-psk-v1")),
 #     matching the firmware tls_psk / NBCT tls_psk hex string;
 #   - All SECRET/PSK values are fake test credentials and must not be used in production;
 #   - PSK/secret values are never written to the terminal or logs;
@@ -29,7 +29,7 @@ psk_from_secret() {
 import base64, hashlib, hmac, sys
 secret = sys.argv[1]
 raw = base64.b64decode(secret.split(':', 2)[2])[:32]
-print(hmac.new(raw, b'kurrent-nvme-tls-psk-v1', hashlib.sha256).hexdigest())
+print(hmac.new(raw, b'hexchora-nvme-tls-psk-v1', hashlib.sha256).hexdigest())
 PYEOF
 }
 
