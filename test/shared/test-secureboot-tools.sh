@@ -255,7 +255,7 @@ def artifact(name):
 
 doc = {
     "profile": "secureboot",
-    "upstream_commit": "e6e51ccbf17ff40a899c8859fb4e95abd5cfcd57",
+    "upstream_commit": "280c195e4c592a4445d3f5d96b6465da7b5d03a4",
     "boot_https_port": 4443,
     "controller_source": "dynamic",
     "controller": None,

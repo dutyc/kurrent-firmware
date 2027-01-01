@@ -10,7 +10,7 @@
 # (GPL-2.0-or-later / UBDL).
 
 diff --git a/src/config/config.c b/src/config/config.c
-index 568508d89..03282a17f 100644
+index 568508d8..03282a17 100644
 --- a/src/config/config.c
 +++ b/src/config/config.c
 @@ -218,6 +218,9 @@ REQUIRE_OBJECT ( autoboot_cmd );
@@ -24,7 +24,7 @@ index 568508d89..03282a17f 100644
  REQUIRE_OBJECT ( config_cmd );
  #endif
 diff --git a/src/config/general.h b/src/config/general.h
-index d6be19920..1ed737d6c 100644
+index b1572a93..4842c5c4 100644
 --- a/src/config/general.h
 +++ b/src/config/general.h
 @@ -112,6 +112,7 @@ FILE_SECBOOT ( PERMITTED );
@@ -37,7 +37,7 @@ index d6be19920..1ed737d6c 100644
  #define PCI_CMD			/* PCI commands */
 diff --git a/src/hci/commands/nvclear_cmd.c b/src/hci/commands/nvclear_cmd.c
 new file mode 100644
-index 000000000..d3f629bca
+index 00000000..a94f3766
 --- /dev/null
 +++ b/src/hci/commands/nvclear_cmd.c
 @@ -0,0 +1,127 @@
@@ -169,14 +169,14 @@ index 000000000..d3f629bca
 +
 +COMMAND ( nvclear, nvclear_exec );
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index a2927a8fc..6ce8bac85 100644
+index f0adf992..02277b99 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
-@@ -460,6 +460,7 @@ FILE_SECBOOT ( PERMITTED );
- #define ERRFILE_cbc		      ( ERRFILE_OTHER | 0x006c0000 )
- #define ERRFILE_efi_nvs		      ( ERRFILE_OTHER | 0x006d0000 )
- #define ERRFILE_tofu		      ( ERRFILE_OTHER | 0x006e0000 )
-+#define ERRFILE_nvclear_cmd	      ( ERRFILE_OTHER | 0x006f0000 )
+@@ -466,6 +466,7 @@ FILE_SECBOOT ( PERMITTED );
+ #define ERRFILE_tlsfmt		      ( ERRFILE_OTHER | 0x00700000 )
+ #define ERRFILE_efi_nvs		      ( ERRFILE_OTHER | 0x00710000 )
+ #define ERRFILE_tofu		      ( ERRFILE_OTHER | 0x00720000 )
++#define ERRFILE_nvclear_cmd	      ( ERRFILE_OTHER | 0x00730000 )
  
  /** @} */
  

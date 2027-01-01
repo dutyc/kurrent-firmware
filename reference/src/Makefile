@@ -102,7 +102,7 @@ SRCDIRS		+= interface/pxe interface/efi interface/smbios
 SRCDIRS		+= interface/bofm
 SRCDIRS		+= interface/xen
 SRCDIRS		+= interface/hyperv
-SRCDIRS		+= tests
+SRCDIRS		+= tests tests/wycheproof
 SRCDIRS		+= crypto crypto/mishmash
 SRCDIRS		+= hci hci/commands hci/tui
 SRCDIRS		+= hci/mucurses hci/mucurses/widgets
@@ -216,6 +216,8 @@ VERSION_MAJOR	:= 2
 VERSION_MINOR	:= 0
 VERSION_PATCH	:= 0
 EXTRAVERSION	:= +
+GITVERSION	:= $(shell git rev-parse HEAD 2>/dev/null)
+ifeq ($(GITVERSION),)
 ifneq ($(wildcard ../.git/HEAD),)
 GITVERSION	:= $(shell cat ../.git/HEAD)
 ifeq ($(firstword $(GITVERSION)),ref:)
@@ -229,6 +231,7 @@ endif
 endif
 ifeq ($(GITVERSION),)
 $(error Unable to determine git commit ID)
+endif
 endif
 endif
 MM_VERSION	= $(VERSION_MAJOR).$(VERSION_MINOR)

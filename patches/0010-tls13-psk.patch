@@ -42,33 +42,23 @@
 
 
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index 56073561..00802de8 100644
+index fb3209e1..df16770f 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
-@@ -462,6 +462,8 @@ FILE_SECBOOT ( PERMITTED );
- #define ERRFILE_tofu		      ( ERRFILE_OTHER | 0x006e0000 )
- #define ERRFILE_nvclear_cmd	      ( ERRFILE_OTHER | 0x006f0000 )
- #define ERRFILE_nbct		      ( ERRFILE_OTHER | 0x00700000 )
-+#define ERRFILE_tls13		      ( ERRFILE_OTHER | 0x00710000 )
-+#define ERRFILE_tls13_test	      ( ERRFILE_OTHER | 0x00720000 )
+@@ -468,6 +468,8 @@ FILE_SECBOOT ( PERMITTED );
+ #define ERRFILE_tofu		      ( ERRFILE_OTHER | 0x00720000 )
+ #define ERRFILE_nvclear_cmd	      ( ERRFILE_OTHER | 0x00730000 )
+ #define ERRFILE_nbct		      ( ERRFILE_OTHER | 0x00740000 )
++#define ERRFILE_tls13		      ( ERRFILE_OTHER | 0x00750000 )
++#define ERRFILE_tls13_test	      ( ERRFILE_OTHER | 0x00760000 )
  
  /** @} */
  
 diff --git a/src/include/ipxe/tls.h b/src/include/ipxe/tls.h
-index 4cd322d6..7996331b 100644
+index bb738c8d..98f87822 100644
 --- a/src/include/ipxe/tls.h
 +++ b/src/include/ipxe/tls.h
-@@ -48,6 +48,9 @@ struct tls_header {
- /** TLS version 1.2 */
- #define TLS_VERSION_TLS_1_2 0x0303
- 
-+/** TLS version 1.3 */
-+#define TLS_VERSION_TLS_1_3 0x0304
-+
- /** Change cipher content type */
- #define TLS_TYPE_CHANGE_CIPHER 20
- 
-@@ -68,6 +71,8 @@ struct tls_header {
+@@ -91,6 +91,8 @@ union tls_server_random {
  #define TLS_CLIENT_HELLO 1
  #define TLS_SERVER_HELLO 2
  #define TLS_NEW_SESSION_TICKET 4
@@ -77,26 +67,13 @@ index 4cd322d6..7996331b 100644
  #define TLS_CERTIFICATE 11
  #define TLS_SERVER_KEY_EXCHANGE 12
  #define TLS_CERTIFICATE_REQUEST 13
-@@ -111,6 +116,10 @@ struct tls_header {
- #define TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 0xc02f
- #define TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 0xc030
- 
-+/* TLS 1.3 cipher specifications (RFC 8446 section B.4) */
-+#define TLS_AES_128_GCM_SHA256 0x1301
-+#define TLS_AES_256_GCM_SHA384 0x1302
-+
- /* TLS signature hash algorithm identifiers */
- #define TLS_RSA_SHA1_ALGORITHM 0x0201
- #define TLS_RSA_SHA224_ALGORITHM 0x0301
-@@ -160,6 +169,16 @@ struct tls_header {
+@@ -213,6 +215,14 @@ union tls_server_random {
  /* TLS renegotiation information extension */
  #define TLS_RENEGOTIATION_INFO 0xff01
  
 +/* TLS 1.3 extensions (RFC 8446 section 4.2) */
 +#define TLS_PRE_SHARED_KEY 41
-+#define TLS_SUPPORTED_VERSIONS 43
 +#define TLS_PSK_KEY_EXCHANGE_MODES 45
-+#define TLS_KEY_SHARE 51
 +
 +/* TLS 1.3 PSK key exchange modes (RFC 8446 section 4.2.9) */
 +#define TLS_PSK_KEY_EXCHANGE_MODE_PSK 0
@@ -105,7 +82,7 @@ index 4cd322d6..7996331b 100644
  /** TLS authentication header */
  struct tls_auth_header {
  	/** Sequence number */
-@@ -601,6 +620,127 @@ extern struct tls_key_exchange_algorithm tls_pubkey_exchange_algorithm;
+@@ -593,6 +603,127 @@ extern struct tls_key_exchange_algorithm tls_pubkey_exchange_algorithm;
  extern struct tls_key_exchange_algorithm tls_dhe_exchange_algorithm;
  extern struct tls_key_exchange_algorithm tls_ecdhe_exchange_algorithm;
  
@@ -136,8 +113,8 @@ index 4cd322d6..7996331b 100644
 +extern void tls13_finished ( struct digest_algorithm *digest,
 +			     const void *secret, const void *transcript,
 +			     size_t transcript_len, void *out );
-+extern size_t tls13_client_hello_len ( size_t identity_len );
-+extern size_t tls13_client_hello ( void *buf, size_t max_len,
++extern size_t tls13_build_client_hello_len ( size_t identity_len );
++extern size_t tls13_build_client_hello ( void *buf, size_t max_len,
 +				   const void *random, const void *public_key,
 +				   const void *psk, size_t psk_len,
 +				   const char *identity, size_t identity_len,
@@ -273,7 +250,7 @@ index 00000000..a107b011
 +
 +#endif /* _IPXE_TLS13_H */
 diff --git a/src/net/tcp/nvmetcp.c b/src/net/tcp/nvmetcp.c
-index 69504650..bd9b171f 100644
+index f0db68a8..5daa948e 100644
 --- a/src/net/tcp/nvmetcp.c
 +++ b/src/net/tcp/nvmetcp.c
 @@ -46,6 +46,7 @@ FILE_LICENCE ( GPL2_ONLY );
@@ -483,10 +460,24 @@ index 69504650..bd9b171f 100644
  
  	/* Enter requested phase */
 diff --git a/src/net/tls.c b/src/net/tls.c
-index b8587165..5622971a 100644
+index 812e9197..a180a4a6 100644
 --- a/src/net/tls.c
 +++ b/src/net/tls.c
-@@ -53,9 +53,863 @@ FILE_SECBOOT ( PERMITTED );
+@@ -35,6 +35,7 @@ FILE_SECBOOT ( PERMITTED );
+ #include <byteswap.h>
+ #include <ipxe/pending.h>
+ #include <ipxe/hmac.h>
++#include <ipxe/hkdf.h>
+ #include <ipxe/md5_sha1.h>
+ #include <ipxe/iobuf.h>
+ #include <ipxe/xfer.h>
+@@ -43,14 +44,869 @@ FILE_SECBOOT ( PERMITTED );
+ #include <ipxe/x509.h>
+ #include <ipxe/tofu.h>
+ #include <ipxe/privkey.h>
++#include <ipxe/rbg.h>
+ #include <ipxe/certstore.h>
+ #include <ipxe/rootcert.h>
  #include <ipxe/validator.h>
  #include <ipxe/job.h>
  #include <ipxe/ffdhe.h>
@@ -744,7 +735,7 @@ index b8587165..5622971a 100644
 + * @v identity_len	Length of PSK identity
 + * @ret len		Message length, or 0 if not representable
 + */
-+size_t tls13_client_hello_len ( size_t identity_len ) {
++size_t tls13_build_client_hello_len ( size_t identity_len ) {
 +	const size_t digestsize = sha256_algorithm.digestsize;
 +	const size_t binder_list_len = ( 2 + 1 + digestsize );
 +	size_t entry_len;
@@ -789,7 +780,7 @@ index b8587165..5622971a 100644
 + * calculated over the truncated ClientHello (i.e. with the binders list
 + * omitted) and appended to the message.
 + */
-+size_t tls13_client_hello ( void *buf, size_t max_len, const void *random,
++size_t tls13_build_client_hello ( void *buf, size_t max_len, const void *random,
 +			    const void *public_key, const void *psk,
 +			    size_t psk_len, const char *identity,
 +			    size_t identity_len, const char *binder_label ) {
@@ -797,7 +788,7 @@ index b8587165..5622971a 100644
 +	size_t digestsize = digest->digestsize;
 +	size_t binder_list_len = ( 2 + 1 + digestsize );
 +	size_t entry_len = ( 2 + identity_len + 4 );
-+	size_t needed = tls13_client_hello_len ( identity_len );
++	size_t needed = tls13_build_client_hello_len ( identity_len );
 +	uint8_t *ch = buf;
 +	uint8_t early[ digestsize ];
 +	uint8_t binder[ digestsize ];
@@ -1352,7 +1343,7 @@ index b8587165..5622971a 100644
  #define EINFO_EINVAL_CHANGE_CIPHER					\
 diff --git a/src/net/tls13.c b/src/net/tls13.c
 new file mode 100644
-index 00000000..eedd04b7
+index 00000000..753e77f4
 --- /dev/null
 +++ b/src/net/tls13.c
 @@ -0,0 +1,951 @@
@@ -1612,7 +1603,7 @@ index 00000000..eedd04b7
 +		return NULL;
 +
 +	/* Allocate exactly the space required for this identity */
-+	max_len = tls13_client_hello_len ( tls->identity_len );
++	max_len = tls13_build_client_hello_len ( tls->identity_len );
 +	if ( ! max_len )
 +		return NULL;
 +	iobuf = alloc_iob ( sizeof ( *header ) + max_len );
@@ -1622,7 +1613,7 @@ index 00000000..eedd04b7
 +	ch = iob_put ( iobuf, max_len );
 +
 +	/* Construct ClientHello */
-+	len = tls13_client_hello ( ch, max_len, random,
++	len = tls13_build_client_hello ( ch, max_len, random,
 +				   tls->hs.key.public_key, tls->psk,
 +				   tls->psk_len, tls->identity,
 +				   tls->identity_len, tls->hs.binder_label );
@@ -2266,7 +2257,7 @@ index 00000000..eedd04b7
 +		goto err_identity;
 +	}
 +	tls->identity_len = strlen ( tls->identity );
-+	if ( ! tls13_client_hello_len ( tls->identity_len ) ) {
++	if ( ! tls13_build_client_hello_len ( tls->identity_len ) ) {
 +		DBGC ( tls, "TLS13 %p identity too long\n", tls );
 +		rc = -EINVAL;
 +		goto err_identity;
@@ -2308,7 +2299,7 @@ index 00000000..eedd04b7
 +	return rc;
 +}
 diff --git a/src/tests/tests.c b/src/tests/tests.c
-index 962ffe45..7753adb3 100644
+index d6c6942f..9e635121 100644
 --- a/src/tests/tests.c
 +++ b/src/tests/tests.c
 @@ -95,6 +95,8 @@ REQUIRE_OBJECT ( cpio_test );
@@ -2322,7 +2313,7 @@ index 962ffe45..7753adb3 100644
  REQUIRE_OBJECT ( datauri_test );
 diff --git a/src/tests/tls13_conn_test.c b/src/tests/tls13_conn_test.c
 new file mode 100644
-index 00000000..b70d2662
+index 00000000..076a7e3c
 --- /dev/null
 +++ b/src/tests/tls13_conn_test.c
 @@ -0,0 +1,911 @@
@@ -3239,7 +3230,7 @@ index 00000000..b70d2662
 +};
 diff --git a/src/tests/tls13_test.c b/src/tests/tls13_test.c
 new file mode 100644
-index 00000000..0b2ce127
+index 00000000..e830a134
 --- /dev/null
 +++ b/src/tests/tls13_test.c
 @@ -0,0 +1,1143 @@
@@ -3858,7 +3849,7 @@ index 00000000..0b2ce127
 +}
 +
 +/** Test TLS 1.3 ClientHello sizing for maximum-length NQN identities */
-+static void tls13_client_hello_long_identity_test ( void ) {
++static void tls13_build_client_hello_long_identity_test ( void ) {
 +	uint8_t ch[ 1024 ];
 +	char identity[ 457 ];
 +	size_t len;
@@ -3871,13 +3862,13 @@ index 00000000..0b2ce127
 +	identity[ 456 ] = '\0';
 +
 +	ok ( strlen ( identity ) == 456 );
-+	ok ( tls13_client_hello_len ( 456 ) == 613 );
-+	ok ( tls13_client_hello_len ( 0x10000 ) == 0 );
-+	ok ( tls13_client_hello ( ch, 612, test_random, test_public_key,
++	ok ( tls13_build_client_hello_len ( 456 ) == 613 );
++	ok ( tls13_build_client_hello_len ( 0x10000 ) == 0 );
++	ok ( tls13_build_client_hello ( ch, 612, test_random, test_public_key,
 +				  resumption_psk, sizeof ( resumption_psk ),
 +				  identity, 456, "ext binder" ) == 0 );
 +
-+	len = tls13_client_hello ( ch, sizeof ( ch ), test_random,
++	len = tls13_build_client_hello ( ch, sizeof ( ch ), test_random,
 +				   test_public_key, resumption_psk,
 +				   sizeof ( resumption_psk ), identity, 456,
 +				   "ext binder" );
@@ -3888,7 +3879,7 @@ index 00000000..0b2ce127
 +}
 +
 +/** Test TLS 1.3 ClientHello construction */
-+static void tls13_client_hello_test ( void ) {
++static void tls13_build_client_hello_test ( void ) {
 +	struct digest_algorithm *digest = &sha256_algorithm;
 +	size_t id_len = strlen ( test_identity );
 +	uint8_t ch[ 1024 ];
@@ -3899,7 +3890,7 @@ index 00000000..0b2ce127
 +	size_t i;
 +	int found;
 +
-+	len = tls13_client_hello ( ch, sizeof ( ch ), test_random,
++	len = tls13_build_client_hello ( ch, sizeof ( ch ), test_random,
 +				   test_public_key, resumption_psk,
 +				   sizeof ( resumption_psk ), test_identity,
 +				   id_len, "ext binder" );
@@ -3932,7 +3923,7 @@ index 00000000..0b2ce127
 +
 +	/* The extension block must be well-formed (RFC 8446 section 4.2).
 +	 *
-+	 * Walk the extensions produced by tls13_client_hello() and check
++	 * Walk the extensions produced by tls13_build_client_hello() and check
 +	 * each list-encoded field, so that every offset and length within
 +	 * the message is independently verified rather than trusted.
 +	 */
@@ -4365,8 +4356,8 @@ index 00000000..0b2ce127
 +	tls13_okx ( "psk binder", binder, resumption_binder, sizeof ( binder ) );
 +
 +	/* ClientHello construction */
-+	tls13_client_hello_test();
-+	tls13_client_hello_long_identity_test();
++	tls13_build_client_hello_test();
++	tls13_build_client_hello_long_identity_test();
 +
 +	/* Record protection */
 +	tls13_nonce_test();

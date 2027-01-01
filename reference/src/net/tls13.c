@@ -254,7 +254,7 @@ static struct io_buffer * tls13_psk_client_hello ( struct tls13_psk *tls ) {
 		return NULL;
 
 	/* Allocate exactly the space required for this identity */
-	max_len = tls13_client_hello_len ( tls->identity_len );
+	max_len = tls13_build_client_hello_len ( tls->identity_len );
 	if ( ! max_len )
 		return NULL;
 	iobuf = alloc_iob ( sizeof ( *header ) + max_len );
@@ -264,7 +264,7 @@ static struct io_buffer * tls13_psk_client_hello ( struct tls13_psk *tls ) {
 	ch = iob_put ( iobuf, max_len );
 
 	/* Construct ClientHello */
-	len = tls13_client_hello ( ch, max_len, random,
+	len = tls13_build_client_hello ( ch, max_len, random,
 				   tls->hs.key.public_key, tls->psk,
 				   tls->psk_len, tls->identity,
 				   tls->identity_len, tls->hs.binder_label );
@@ -908,7 +908,7 @@ int add_tls13_psk ( struct interface *xfer, const void *psk, size_t psk_len,
 		goto err_identity;
 	}
 	tls->identity_len = strlen ( tls->identity );
-	if ( ! tls13_client_hello_len ( tls->identity_len ) ) {
+	if ( ! tls13_build_client_hello_len ( tls->identity_len ) ) {
 		DBGC ( tls, "TLS13 %p identity too long\n", tls );
 		rc = -EINVAL;
 		goto err_identity;

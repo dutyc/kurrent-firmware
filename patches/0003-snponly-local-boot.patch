@@ -15,7 +15,7 @@
 # exhausted and every subsequent TLS/HTTPS allocation fails.
 
 diff --git a/src/drivers/net/efi/snponly.c b/src/drivers/net/efi/snponly.c
-index b7231ce01..cc7edb578 100644
+index b7231ce0..cc7edb57 100644
 --- a/src/drivers/net/efi/snponly.c
 +++ b/src/drivers/net/efi/snponly.c
 @@ -29,6 +29,7 @@ FILE_SECBOOT ( PERMITTED );

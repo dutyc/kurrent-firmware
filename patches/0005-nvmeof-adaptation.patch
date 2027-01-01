@@ -19,7 +19,7 @@
 # traddr field.
 
 diff --git a/src/config/config.c b/src/config/config.c
-index 1995b8c..568508d 100644
+index 1995b8cd..568508d8 100644
 --- a/src/config/config.c
 +++ b/src/config/config.c
 @@ -141,6 +141,9 @@ REQUIRE_OBJECT ( datauri );
@@ -33,7 +33,7 @@ index 1995b8c..568508d 100644
  REQUIRE_OBJECT ( httpblock );
  #endif
 diff --git a/src/config/general.h b/src/config/general.h
-index 45c5c9c..d6be199 100644
+index 2c1be637..b1572a93 100644
 --- a/src/config/general.h
 +++ b/src/config/general.h
 @@ -78,6 +78,7 @@ FILE_SECBOOT ( PERMITTED );
@@ -45,22 +45,22 @@ index 45c5c9c..d6be199 100644
  
  /*****************************************************************************
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index 6faf79d..e177ca2 100644
+index 8f6e8443..e238ef6b 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
-@@ -327,6 +327,9 @@ FILE_SECBOOT ( PERMITTED );
- #define ERRFILE_eap_md5			( ERRFILE_NET | 0x004d0000 )
+@@ -329,6 +329,9 @@ FILE_SECBOOT ( PERMITTED );
  #define ERRFILE_eap_mschapv2		( ERRFILE_NET | 0x004e0000 )
  #define ERRFILE_syslogs			( ERRFILE_NET | 0x004f0000 )
-+#define ERRFILE_nvmetcp			( ERRFILE_NET | 0x00500000 )
-+#define ERRFILE_nvmetcp_auth		( ERRFILE_NET | 0x00510000 )
-+#define ERRFILE_nvmetcp_test		( ERRFILE_NET | 0x00520000 )
+ #define ERRFILE_pccrr			( ERRFILE_NET | 0x00500000 )
++#define ERRFILE_nvmetcp			( ERRFILE_NET | 0x00510000 )
++#define ERRFILE_nvmetcp_auth		( ERRFILE_NET | 0x00520000 )
++#define ERRFILE_nvmetcp_test		( ERRFILE_NET | 0x00530000 )
  
  #define ERRFILE_image		      ( ERRFILE_IMAGE | 0x00000000 )
  #define ERRFILE_elf		      ( ERRFILE_IMAGE | 0x00010000 )
 diff --git a/src/include/ipxe/nvmetcp.h b/src/include/ipxe/nvmetcp.h
 new file mode 100644
-index 0000000..4edf323
+index 00000000..5c04551f
 --- /dev/null
 +++ b/src/include/ipxe/nvmetcp.h
 @@ -0,0 +1,924 @@
@@ -990,7 +990,7 @@ index 0000000..4edf323
 +#endif /* _IPXE_NVMETCP_H */
 diff --git a/src/net/tcp/nvmetcp.c b/src/net/tcp/nvmetcp.c
 new file mode 100644
-index 0000000..8d573fa
+index 00000000..f8bebd74
 --- /dev/null
 +++ b/src/net/tcp/nvmetcp.c
 @@ -0,0 +1,1712 @@
@@ -2708,7 +2708,7 @@ index 0000000..8d573fa
 +}
 diff --git a/src/net/tcp/nvmetcp_auth.c b/src/net/tcp/nvmetcp_auth.c
 new file mode 100644
-index 0000000..930407e
+index 00000000..f62a9946
 --- /dev/null
 +++ b/src/net/tcp/nvmetcp_auth.c
 @@ -0,0 +1,843 @@
@@ -3557,7 +3557,7 @@ index 0000000..930407e
 +}
 diff --git a/src/tests/nvmetcp_test.c b/src/tests/nvmetcp_test.c
 new file mode 100644
-index 0000000..6562c95
+index 00000000..c9d5e9ca
 --- /dev/null
 +++ b/src/tests/nvmetcp_test.c
 @@ -0,0 +1,1319 @@
@@ -4881,7 +4881,7 @@ index 0000000..6562c95
 +	.exec = nvmetcp_test_exec,
 +};
 diff --git a/src/tests/tests.c b/src/tests/tests.c
-index f608409..962ffe4 100644
+index 855ed77c..d6c6942f 100644
 --- a/src/tests/tests.c
 +++ b/src/tests/tests.c
 @@ -75,6 +75,7 @@ REQUIRE_OBJECT ( bitops_test );

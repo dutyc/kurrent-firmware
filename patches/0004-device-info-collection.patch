@@ -10,10 +10,10 @@
 # licence.
 
 diff --git a/src/drivers/bus/pci.c b/src/drivers/bus/pci.c
-index 9e47dd9..bb68a5b 100644
+index de10f3d7..15921ece 100644
 --- a/src/drivers/bus/pci.c
 +++ b/src/drivers/bus/pci.c
-@@ -432,6 +432,11 @@ int pci_find_driver ( struct pci_device *pci ) {
+@@ -431,6 +431,11 @@ int pci_find_driver ( struct pci_device *pci ) {
  int pci_probe ( struct pci_device *pci ) {
  	int rc;
  
@@ -26,7 +26,7 @@ index 9e47dd9..bb68a5b 100644
  	       PCI_ARGS ( pci ), pci->vendor, pci->device, pci->id->name );
  	DBGC ( pci, PCI_FMT " has mem %lx io %lx irq %d\n",
 diff --git a/src/include/ipxe/smbios.h b/src/include/ipxe/smbios.h
-index 5e43150..4279231 100644
+index 5e431504..4279231d 100644
 --- a/src/include/ipxe/smbios.h
 +++ b/src/include/ipxe/smbios.h
 @@ -183,6 +183,56 @@ struct smbios_enclosure_information {
@@ -87,7 +87,7 @@ index 5e43150..4279231 100644
  #define SMBIOS_TYPE_OEM_STRINGS 11
  
 diff --git a/src/interface/smbios/smbios_settings.c b/src/interface/smbios/smbios_settings.c
-index d0ef49d..393b51d 100644
+index d0ef49d5..393b51de 100644
 --- a/src/interface/smbios/smbios_settings.c
 +++ b/src/interface/smbios/smbios_settings.c
 @@ -27,6 +27,7 @@ FILE_SECBOOT ( PERMITTED );
@@ -334,7 +334,7 @@ index d0ef49d..393b51d 100644
 +};
 diff --git a/src/tests/smbios_test.c b/src/tests/smbios_test.c
 new file mode 100644
-index 0000000..760834d
+index 00000000..459f17d4
 --- /dev/null
 +++ b/src/tests/smbios_test.c
 @@ -0,0 +1,126 @@
@@ -465,7 +465,7 @@ index 0000000..760834d
 +	.exec = smbios_test_exec,
 +};
 diff --git a/src/tests/tests.c b/src/tests/tests.c
-index c5e6839..f608409 100644
+index d09521de..855ed77c 100644
 --- a/src/tests/tests.c
 +++ b/src/tests/tests.c
 @@ -42,6 +42,7 @@ REQUIRE_OBJECT ( base64_test );

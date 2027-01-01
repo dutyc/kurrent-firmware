@@ -13,7 +13,7 @@
 
 diff --git a/src/drivers/block/nbct.c b/src/drivers/block/nbct.c
 new file mode 100644
-index 00000000..18e25ab2
+index 00000000..5082e7a1
 --- /dev/null
 +++ b/src/drivers/block/nbct.c
 @@ -0,0 +1,250 @@
@@ -268,20 +268,20 @@ index 00000000..18e25ab2
 +	.install = nbct_install,
 +};
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index 6ce8bac8..56073561 100644
+index 02277b99..fb3209e1 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
-@@ -461,6 +461,7 @@ FILE_SECBOOT ( PERMITTED );
- #define ERRFILE_efi_nvs		      ( ERRFILE_OTHER | 0x006d0000 )
- #define ERRFILE_tofu		      ( ERRFILE_OTHER | 0x006e0000 )
- #define ERRFILE_nvclear_cmd	      ( ERRFILE_OTHER | 0x006f0000 )
-+#define ERRFILE_nbct		      ( ERRFILE_OTHER | 0x00700000 )
+@@ -467,6 +467,7 @@ FILE_SECBOOT ( PERMITTED );
+ #define ERRFILE_efi_nvs		      ( ERRFILE_OTHER | 0x00710000 )
+ #define ERRFILE_tofu		      ( ERRFILE_OTHER | 0x00720000 )
+ #define ERRFILE_nvclear_cmd	      ( ERRFILE_OTHER | 0x00730000 )
++#define ERRFILE_nbct		      ( ERRFILE_OTHER | 0x00740000 )
  
  /** @} */
  
 diff --git a/src/include/ipxe/nbct.h b/src/include/ipxe/nbct.h
 new file mode 100644
-index 00000000..202eb08e
+index 00000000..ef86390f
 --- /dev/null
 +++ b/src/include/ipxe/nbct.h
 @@ -0,0 +1,48 @@
@@ -334,7 +334,7 @@ index 00000000..202eb08e
 +
 +#endif /* _IPXE_NBCT_H */
 diff --git a/src/include/ipxe/nvmetcp.h b/src/include/ipxe/nvmetcp.h
-index ffca63eb..0e1b24da 100644
+index 5c04551f..414d7814 100644
 --- a/src/include/ipxe/nvmetcp.h
 +++ b/src/include/ipxe/nvmetcp.h
 @@ -34,6 +34,7 @@ FILE_LICENCE ( GPL2_ONLY );
@@ -355,7 +355,7 @@ index ffca63eb..0e1b24da 100644
  	/* Protocol parameters (from ICResp) */
  	/** Protocol version format */
 diff --git a/src/net/tcp/nvmetcp.c b/src/net/tcp/nvmetcp.c
-index 1c8100f5..69504650 100644
+index f8bebd74..f0db68a8 100644
 --- a/src/net/tcp/nvmetcp.c
 +++ b/src/net/tcp/nvmetcp.c
 @@ -45,6 +45,7 @@ FILE_LICENCE ( GPL2_ONLY );
@@ -403,7 +403,7 @@ index 1c8100f5..69504650 100644
  	/* Identify the first namespace */
  	nvmetcp->nsid = 1;
 diff --git a/src/tests/nvmetcp_test.c b/src/tests/nvmetcp_test.c
-index 03a4ba29..c40e5d08 100644
+index c9d5e9ca..12ef1275 100644
 --- a/src/tests/nvmetcp_test.c
 +++ b/src/tests/nvmetcp_test.c
 @@ -36,7 +36,10 @@ FILE_LICENCE ( GPL2_ONLY );
@@ -417,7 +417,7 @@ index 03a4ba29..c40e5d08 100644
  #include <ipxe/nvmetcp.h>
  #include <ipxe/uri.h>
  
-@@ -458,6 +461,66 @@ static void nvmetcp_device_uri_test ( void ) {
+@@ -519,6 +522,66 @@ static void nvmetcp_device_uri_test ( void ) {
  	}
  }
  
@@ -484,7 +484,7 @@ index 03a4ba29..c40e5d08 100644
  /**
   * Report a COMMAND PDU header validation test
   */
-@@ -1192,6 +1255,9 @@ static void nvmetcp_test_exec ( void ) {
+@@ -1293,6 +1356,9 @@ static void nvmetcp_test_exec ( void ) {
  	nvmetcp_parse_host_test ();
  	nvmetcp_device_uri_test ();
  

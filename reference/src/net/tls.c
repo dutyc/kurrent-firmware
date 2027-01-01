@@ -29,27 +29,24 @@ FILE_SECBOOT ( PERMITTED );
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 #include <errno.h>
 #include <byteswap.h>
 #include <ipxe/pending.h>
 #include <ipxe/hmac.h>
-#include <ipxe/md5.h>
-#include <ipxe/sha1.h>
-#include <ipxe/sha256.h>
-#include <ipxe/md5_sha1.h>
-#include <ipxe/aes.h>
-#include <ipxe/rsa.h>
 #include <ipxe/hkdf.h>
+#include <ipxe/md5_sha1.h>
 #include <ipxe/iobuf.h>
 #include <ipxe/xfer.h>
 #include <ipxe/open.h>
+#include <ipxe/timer.h>
 #include <ipxe/x509.h>
 #include <ipxe/tofu.h>
 #include <ipxe/privkey.h>
+#include <ipxe/rbg.h>
 #include <ipxe/certstore.h>
 #include <ipxe/rootcert.h>
-#include <ipxe/rbg.h>
 #include <ipxe/validator.h>
 #include <ipxe/job.h>
 #include <ipxe/ffdhe.h>
@@ -307,7 +304,7 @@ void tls13_binder ( struct digest_algorithm *digest, const void *early_secret,
  * @v identity_len	Length of PSK identity
  * @ret len		Message length, or 0 if not representable
  */
-size_t tls13_client_hello_len ( size_t identity_len ) {
+size_t tls13_build_client_hello_len ( size_t identity_len ) {
 	const size_t digestsize = sha256_algorithm.digestsize;
 	const size_t binder_list_len = ( 2 + 1 + digestsize );
 	size_t entry_len;
@@ -352,7 +349,7 @@ size_t tls13_client_hello_len ( size_t identity_len ) {
  * calculated over the truncated ClientHello (i.e. with the binders list
  * omitted) and appended to the message.
  */
-size_t tls13_client_hello ( void *buf, size_t max_len, const void *random,
+size_t tls13_build_client_hello ( void *buf, size_t max_len, const void *random,
 			    const void *public_key, const void *psk,
 			    size_t psk_len, const char *identity,
 			    size_t identity_len, const char *binder_label ) {
@@ -360,7 +357,7 @@ size_t tls13_client_hello ( void *buf, size_t max_len, const void *random,
 	size_t digestsize = digest->digestsize;
 	size_t binder_list_len = ( 2 + 1 + digestsize );
 	size_t entry_len = ( 2 + identity_len + 4 );
-	size_t needed = tls13_client_hello_len ( identity_len );
+	size_t needed = tls13_build_client_hello_len ( identity_len );
 	uint8_t *ch = buf;
 	uint8_t early[ digestsize ];
 	uint8_t binder[ digestsize ];
@@ -919,30 +916,6 @@ void tls13_handshake_master ( struct tls13_handshake *hs ) {
 #define EINFO_EINVAL_ALERT						\
 	__einfo_uniqify ( EINFO_EINVAL, 0x02,				\
 			  "Invalid Alert record" )
-#define EINVAL_HELLO __einfo_error ( EINFO_EINVAL_HELLO )
-#define EINFO_EINVAL_HELLO						\
-	__einfo_uniqify ( EINFO_EINVAL, 0x03,				\
-			  "Invalid Server Hello record" )
-#define EINVAL_CERTIFICATE __einfo_error ( EINFO_EINVAL_CERTIFICATE )
-#define EINFO_EINVAL_CERTIFICATE					\
-	__einfo_uniqify ( EINFO_EINVAL, 0x04,				\
-			  "Invalid Certificate" )
-#define EINVAL_CERTIFICATES __einfo_error ( EINFO_EINVAL_CERTIFICATES )
-#define EINFO_EINVAL_CERTIFICATES					\
-	__einfo_uniqify ( EINFO_EINVAL, 0x05,				\
-			  "Invalid Server Certificate record" )
-#define EINVAL_HELLO_DONE __einfo_error ( EINFO_EINVAL_HELLO_DONE )
-#define EINFO_EINVAL_HELLO_DONE						\
-	__einfo_uniqify ( EINFO_EINVAL, 0x06,				\
-			  "Invalid Server Hello Done record" )
-#define EINVAL_FINISHED __einfo_error ( EINFO_EINVAL_FINISHED )
-#define EINFO_EINVAL_FINISHED						\
-	__einfo_uniqify ( EINFO_EINVAL, 0x07,				\
-			  "Invalid Server Finished record" )
-#define EINVAL_HANDSHAKE __einfo_error ( EINFO_EINVAL_HANDSHAKE )
-#define EINFO_EINVAL_HANDSHAKE						\
-	__einfo_uniqify ( EINFO_EINVAL, 0x08,				\
-			  "Invalid Handshake record" )
 #define EINVAL_IV __einfo_error ( EINFO_EINVAL_IV )
 #define EINFO_EINVAL_IV							\
 	__einfo_uniqify ( EINFO_EINVAL, 0x0a,				\
@@ -959,14 +932,18 @@ void tls13_handshake_master ( struct tls13_handshake *hs ) {
 #define EINFO_EINVAL_MAC						\
 	__einfo_uniqify ( EINFO_EINVAL, 0x0d,				\
 			  "Invalid MAC or authentication tag" )
-#define EINVAL_TICKET __einfo_error ( EINFO_EINVAL_TICKET )
-#define EINFO_EINVAL_TICKET						\
-	__einfo_uniqify ( EINFO_EINVAL, 0x0e,				\
-			  "Invalid New Session Ticket record")
 #define EINVAL_KEY_EXCHANGE __einfo_error ( EINFO_EINVAL_KEY_EXCHANGE )
 #define EINFO_EINVAL_KEY_EXCHANGE					\
 	__einfo_uniqify ( EINFO_EINVAL, 0x0f,				\
-			  "Invalid Server Key Exchange record" )
+			  "Invalid exchanged key" )
+#define EINVAL_INNER __einfo_error ( EINFO_EINVAL_INNER )
+#define EINFO_EINVAL_INNER						\
+	__einfo_uniqify ( EINFO_EINVAL, 0x10,				\
+			  "Invalid inner plaintext" )
+#define EINVAL_BLOCK __einfo_error ( EINFO_EINVAL_BLOCK )
+#define EINFO_EINVAL_BLOCK						\
+	__einfo_uniqify ( EINFO_EINVAL, 0x11,				\
+			  "Invalid block cipher size" )
 #define EIO_ALERT __einfo_error ( EINFO_EIO_ALERT )
 #define EINFO_EIO_ALERT							\
 	__einfo_uniqify ( EINFO_EIO, 0x01,				\
@@ -974,7 +951,11 @@ void tls13_handshake_master ( struct tls13_handshake *hs ) {
 #define ENOENT_CERT __einfo_error ( EINFO_ENOENT_CERT )
 #define EINFO_ENOENT_CERT						\
 	__einfo_uniqify ( EINFO_ENOENT, 0x01,				\
-			  "Missing server certificate" )
+			  "Missing certificate" )
+#define ENOENT_KEY_EXCHANGE __einfo_error ( EINFO_ENOENT_KEY_EXCHANGE )
+#define EINFO_ENOENT_KEY_EXCHANGE					\
+	__einfo_uniqify ( EINFO_ENOENT, 0x02,				\
+			  "No key exchange algorithm selected" )
 #define ENOMEM_CONTEXT __einfo_error ( EINFO_ENOMEM_CONTEXT )
 #define EINFO_ENOMEM_CONTEXT						\
 	__einfo_uniqify ( EINFO_ENOMEM, 0x01,				\
@@ -1042,39 +1023,81 @@ void tls13_handshake_master ( struct tls13_handshake *hs ) {
 #define EPERM_KEY_EXCHANGE __einfo_error ( EINFO_EPERM_KEY_EXCHANGE )
 #define EINFO_EPERM_KEY_EXCHANGE					\
 	__einfo_uniqify ( EINFO_EPERM, 0x06,				\
-			  "ServerKeyExchange verification failed" )
-#define EPERM_EMS __einfo_error ( EINFO_EPERM_EMS )
-#define EINFO_EPERM_EMS							\
+			  "Unusable server public key" )
+#define EPERM_SAVE __einfo_error ( EINFO_EPERM_SAVE )
+#define EINFO_EPERM_SAVE						\
 	__einfo_uniqify ( EINFO_EPERM, 0x07,				\
-			  "Extended master secret extension mismatch" )
-#define EPERM_BOUND __einfo_error ( EINFO_EPERM_BOUND )
-#define EINFO_EPERM_BOUND						\
+			  "Pre-shared key was not established" )
+#define EPERM_DOWNGRADE __einfo_error ( EINFO_EPERM_DOWNGRADE )
+#define EINFO_EPERM_DOWNGRADE						\
 	__einfo_uniqify ( EINFO_EPERM, 0x08,				\
-			  "Bound identity not validated" )
+			  "Downgrade attack detected" )
+#define EPERM_SESSION_ID __einfo_error ( EINFO_EPERM_SESSION_ID )
+#define EINFO_EPERM_SESSION_ID						\
+	__einfo_uniqify ( EINFO_EPERM, 0x09,				\
+			  "Session ID echo mismatch" )
 #define EPROTO_VERSION __einfo_error ( EINFO_EPROTO_VERSION )
 #define EINFO_EPROTO_VERSION						\
 	__einfo_uniqify ( EINFO_EPROTO, 0x01,				\
 			  "Illegal protocol version upgrade" )
+#define EPROTO_CIPHER_CHANGE __einfo_error ( EINFO_EPROTO_CIPHER_CHANGE )
+#define EINFO_EPROTO_CIPHER_CHANGE					\
+	__einfo_uniqify ( EINFO_EPROTO, 0x02,				\
+			  "Illegal cipher change" )
+#define EPROTO_VALIDATION __einfo_error ( EINFO_EPROTO_VALIDATION )
+#define EINFO_EPROTO_VALIDATION						\
+	__einfo_uniqify ( EINFO_EPROTO, 0x04,				\
+			  "Certificate validation already in progress" )
+#define EPROTO_RETRY __einfo_error ( EINFO_EPROTO_RETRY )
+#define EINFO_EPROTO_RETRY						\
+	__einfo_uniqify ( EINFO_EPROTO, 0x05,				\
+			  "Illegal retry request" )
+#define EPROTO_PSK __einfo_error ( EINFO_EPROTO_PSK )
+#define EINFO_EPROTO_PSK						\
+	__einfo_uniqify ( EINFO_EPROTO, 0x06,				\
+			  "Invalid selected pre-shared key" )
+#define EPROTO_KEY_UPDATE __einfo_error ( EINFO_EPROTO_KEY_UPDATE )
+#define EINFO_EPROTO_KEY_UPDATE						\
+	__einfo_uniqify ( EINFO_EPROTO, 0x07,				\
+			  "Illegal key update" )
+
+/* Avoid dragging in RSA support unconditionally */
+struct pubkey_algorithm rsa_algorithm __attribute__ (( weak ));
 
 /** List of TLS session */
 static LIST_HEAD ( tls_sessions );
 
-static void tls_regenerate_ephemeral_master ( struct tls_connection *tls );
+/** ServerHello downgrade magic value */
+static const uint8_t tls_downgrade_magic[7] = TLS_SERVER_DOWNGRADE_MAGIC;
+
+/** HelloRetryRequest magic value */
+static const struct tls_random tls_hrr_magic = {
+	.bytes = {
+		0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11,
+		0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
+		0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e,
+		0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c
+	},
+};
+
 static void tls_tx_resume_all ( struct tls_session *session );
 static struct io_buffer * tls_alloc_iob ( struct tls_connection *tls,
 					  size_t len );
-static int tls_send_handshake ( struct tls_connection *tls,
-				const void *data, size_t len );
 static int tls_send_alert ( struct tls_connection *tls, unsigned int level,
 			    unsigned int description );
 static int tls_send_record ( struct tls_connection *tls, unsigned int type,
 			     struct io_buffer *iobuf );
 static int tls_send_plaintext ( struct tls_connection *tls, unsigned int type,
 				const void *data, size_t len );
+static void tls_clear_digest ( struct tls_connection *tls );
 static void tls_clear_cipher ( struct tls_connection *tls,
 			       struct tls_cipherspec *cipherspec );
-static void tls_clear_digest ( struct tls_connection *tls );
-static void tls_verify_handshake ( struct tls_connection *tls, void *out );
+static int tls_replay_handshake ( struct tls_connection *tls,
+				  struct io_buffer *iobuf );
+static int tls_client_hello ( struct tls_connection *tls,
+			      int ( * action ) ( struct tls_connection *tls,
+						 struct io_buffer *iobuf ) );
+static int tls_validator_start ( struct tls_connection *tls );
 
 /******************************************************************************
  *
@@ -1083,42 +1106,13 @@ static void tls_verify_handshake ( struct tls_connection *tls, void *out );
  ******************************************************************************
  */
 
-/** A TLS 24-bit integer
- *
- * TLS uses 24-bit integers in several places, which are awkward to
- * parse in C.
- */
-typedef struct {
-	/** High byte */
-	uint8_t high;
-	/** Low word */
-	uint16_t low;
-} __attribute__ (( packed )) tls24_t;
+/** Number of supported TLS versions */
+#define TLS_NUM_VERSIONS ( TLS_VERSION_MAX - TLS_VERSION_MIN + 1 )
 
-/**
- * Extract 24-bit field value
- *
- * @v field24		24-bit field
- * @ret value		Field value
- *
- */
-static inline __attribute__ (( always_inline )) unsigned long
-tls_uint24 ( const tls24_t *field24 ) {
-
-	return ( ( field24->high << 16 ) | be16_to_cpu ( field24->low ) );
-}
-
-/**
- * Set 24-bit field value
- *
- * @v field24		24-bit field
- * @v value		Field value
- */
-static void tls_set_uint24 ( tls24_t *field24, unsigned long value ) {
-
-	field24->high = ( value >> 16 );
-	field24->low = cpu_to_be16 ( value );
-}
+/** Maximum pre-TLSv1.3 version */
+#define TLS_LEGACY_VERSION_MAX						\
+	( ( TLS_VERSION_MAX <= TLS_VERSION_TLS_1_2 ) ?			\
+	  TLS_VERSION_MAX : TLS_VERSION_TLS_1_2 )
 
 /**
  * Determine if TLS connection is ready for application data
@@ -1127,8 +1121,8 @@ static void tls_set_uint24 ( tls24_t *field24, unsigned long value ) {
  * @ret is_ready	TLS connection is ready
  */
 static int tls_ready ( struct tls_connection *tls ) {
-	return ( ( ! is_pending ( &tls->client.negotiation ) ) &&
-		 ( ! is_pending ( &tls->server.negotiation ) ) );
+
+	return channel_is_established ( &tls->channel );
 }
 
 /**
@@ -1140,12 +1134,91 @@ static int tls_ready ( struct tls_connection *tls ) {
  *
  * Check that TLS connection uses at least the specified protocol
  * version.  Optimise down to a compile-time constant true result if
- * this is already guaranteed by the minimum supported version check.
+ * this is already guaranteed by the minimum or maximum supported
+ * version check.
  */
 static inline __attribute__ (( always_inline )) int
 tls_version ( struct tls_connection *tls, unsigned int version ) {
-	return ( ( TLS_VERSION_MIN >= version ) ||
-		 ( tls->version >= version ) );
+
+	return ( ( TLS_VERSION_MAX >= version ) &&
+		 ( ( TLS_VERSION_MIN >= version ) ||
+		   ( tls->version >= version ) ) );
+}
+
+/**
+ * Check if TLS inner plaintext is in use
+ *
+ * @v tls		TLS connection
+ * @v cipher		Active cipher algorithm
+ * @ret has_inner	Inner plaintext is in use
+ */
+static inline __attribute__ (( always_inline )) int
+tls_has_inner ( struct tls_connection *tls, struct cipher_algorithm *cipher ) {
+
+	return ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) &&
+		 ( cipher != &cipher_null ) );
+}
+
+/**
+ * Duplicate content of a TLS cursor
+ *
+ * @v src		Source cursor
+ * @v dst		Destination cursor
+ *
+ * The content of the source cursor (if any) will be copied.
+ *
+ * If the source cursor is not present (e.g. because it represents an
+ * extension that was not present, rather than being present but
+ * empty) then the destination cursor will also become not present.
+ *
+ * If the source cursor is present but empty (e.g. because it
+ * represents an extension that was present but empty) then the
+ * destination cursor will also become present but empty (with its
+ * pointer being the sentinel value as returned by malloc(0)).
+ *
+ * If the source cursor is either empty or not present, then this
+ * function is guaranteed to succeed.
+ */
+static int tls_copy ( const struct tls_cursor *src, struct tls_cursor *dst ) {
+
+	/* Free any existing content */
+	zfree ( dst->data );
+	dst->data = NULL;
+	dst->len = 0;
+
+	/* Do nothing if source cursor is not present */
+	if ( ! src->data ) {
+		assert ( src->len == 0 );
+		return 0;
+	}
+
+	/* Duplicate cursor */
+	dst->data = malloc ( src->len );
+	if ( ! dst->data )
+		return -ENOMEM;
+	memcpy ( dst->data, src->data, src->len );
+	dst->len = src->len;
+
+	return 0;
+}
+
+/**
+ * Get pipe name (for debugging)
+ *
+ * @v tls		TLS connection
+ * @v pipe		Secure pipe
+ * @ret name		Secure pipe name
+ */
+static const char * tls_pipe_name ( struct tls_connection *tls,
+				    struct secure_pipe *pipe ) {
+
+	if ( pipe == &tls->channel.tx ) {
+		return "TX";
+	} else if ( pipe == &tls->channel.rx ) {
+		return "RX";
+	} else {
+		return "<UNKNOWN>";
+	}
 }
 
 /******************************************************************************
@@ -1167,14 +1240,13 @@ static void free_tls_session ( struct refcnt *refcnt ) {
 	/* Sanity check */
 	assert ( list_empty ( &session->conn ) );
 
-	/* Remove from list of sessions */
-	list_del ( &session->list );
+	/* Clear pre-shared identity */
+	channel_clear_preshared ( &session->psid );
 
 	/* Free dynamically-allocated resources */
 	x509_root_put ( session->root );
 	privkey_put ( session->key );
-	x509_put ( session->cert );
-	zfree ( session->ticket );
+	zfree ( session->ticket.data );
 
 	/* Free session */
 	zfree ( session );
@@ -1193,12 +1265,13 @@ static void free_tls ( struct refcnt *refcnt ) {
 	struct io_buffer *tmp;
 
 	/* Free dynamically-allocated resources */
-	zfree ( tls->new_session_ticket );
-	tls_clear_cipher ( tls, &tls->tx.cipherspec.active );
-	tls_clear_cipher ( tls, &tls->tx.cipherspec.pending );
-	tls_clear_cipher ( tls, &tls->rx.cipherspec.active );
-	tls_clear_cipher ( tls, &tls->rx.cipherspec.pending );
+	zfree ( tls->new_ticket.data );
+	zfree ( tls->new_nonce.data );
 	tls_clear_digest ( tls );
+	zfree ( tls->verify.dynamic );
+	zfree ( tls->cookie.data );
+	tls_clear_cipher ( tls, &tls->tx.cipherspec );
+	tls_clear_cipher ( tls, &tls->rx.cipherspec );
 	list_for_each_entry_safe ( iobuf, tmp, &tls->rx.data, list ) {
 		list_del ( &iobuf->list );
 		free_iob ( iobuf );
@@ -1206,6 +1279,8 @@ static void free_tls ( struct refcnt *refcnt ) {
 	free_iob ( tls->rx.handshake );
 	privkey_put ( tls->client.key );
 	x509_chain_put ( tls->client.chain );
+	zfree ( tls->client.context.data );
+	zfree ( tls->client.sigs.data );
 	x509_chain_put ( tls->server.chain );
 	x509_root_put ( tls->server.root );
 
@@ -1242,8 +1317,8 @@ static void tls_close ( struct tls_connection *tls, int rc ) {
 	list_del ( &tls->list );
 	INIT_LIST_HEAD ( &tls->list );
 
-	/* Destroy ephemeral master secret */
-	tls_regenerate_ephemeral_master ( tls );
+	/* Close secure channel */
+	channel_close ( &tls->channel );
 
 	/* Resume all other connections, in case we were the lead connection */
 	tls_tx_resume_all ( tls->session );
@@ -1257,8 +1332,11 @@ static void tls_close ( struct tls_connection *tls, int rc ) {
  */
 static void tls_close_alert ( struct tls_connection *tls, int rc ) {
 
-	/* Send closure alert */
-	tls_send_alert ( tls, TLS_ALERT_WARNING, TLS_ALERT_CLOSE_NOTIFY );
+	/* Send closure alert (if not already closed) */
+	if ( ! list_empty ( &tls->list ) ) {
+		tls_send_alert ( tls, TLS_ALERT_WARNING,
+				 TLS_ALERT_CLOSE_NOTIFY );
+	}
 
 	/* Close connection */
 	tls_close ( tls, rc );
@@ -1272,121 +1350,49 @@ static void tls_close_alert ( struct tls_connection *tls, int rc ) {
  */
 
 /**
- * Generate ephemeral master secret
+ * Generate deterministic connection nonce
  *
  * @v tls		TLS connection
- * @ret rc		Return status code
+ * @v random		Connection nonce to fill in
+ *
+ * The nonce is guaranteed to be deterministic and to be unique for
+ * each connection (or renegotiation within a connection).
+ *
+ * We choose to regenerate it afresh whenever the value is required
+ * (rather than generating it once and storing it) so that it is
+ * impossible to accidentally use a stale nonce.
  */
-static int tls_generate_ephemeral_master ( struct tls_connection *tls ) {
-	struct tls_key_schedule *key = &tls->key;
-	struct digest_algorithm *digest = &tls_ephemeral_algorithm;
-	static const char salt[16] = "ephemeral master";
-	int rc;
+static void tls_nonce ( struct tls_connection *tls,
+			struct tls_random *nonce ) {
+	static const char label[] = "tls connection nonce";
 
-	/* Generate random bits with no additional input and without
-	 * prediction resistance
-	 */
-	if ( ( rc = rbg_generate ( NULL, 0, 0, key->ephemeral,
-				   sizeof ( key->ephemeral ) ) ) != 0 ) {
-		DBGC ( tls, "TLS %p could not generate random data: %s\n",
-		       tls, strerror ( rc ) );
-		return rc;
-	}
-
-	/* Generate ephemeral master secret */
-	hkdf_extract ( digest, salt, sizeof ( salt ), key->ephemeral,
-		       sizeof ( key->ephemeral ), key->ephemeral );
-
-	return 0;
+	/* Generate nonce as an ephemeral secret */
+	channel_ephemeral_label ( &tls->channel, label, nonce,
+				  sizeof ( *nonce ) );
 }
 
 /**
- * Generate ephemeral secret
+ * Generate random nonce
  *
  * @v tls		TLS connection
- * @v info		Additional information (or NULL)
- * @v info_len		Length of additional information
- * @v out		Ephemeral secret to fill in
- * @v len		Length of ephemeral secret
+ * @v nonce		Nonce to fill in
+ * @v len		Length of nonce
  */
-static void tls_ephemeral ( struct tls_connection *tls, const void *info,
-			    size_t info_len, void *out, size_t len ) {
-	struct tls_key_schedule *key = &tls->key;
-	struct digest_algorithm *digest = &tls_ephemeral_algorithm;
+static void tls_random ( struct tls_connection *tls, void *nonce,
+			 size_t len ) {
+	static struct {
+		char label[16];
+		uint64_t counter;
+	} salt = {
+		.label = "tls random nonce",
+	};
 
-	/* Generate from ephemeral master secret and additional information */
-	hkdf_expand ( digest, key->ephemeral, info, info_len, out, len );
-}
+	/* Ensure uniqueness */
+	salt.counter++;
 
-/**
- * Generate ephemeral secret from label
- *
- * @v tls		TLS connection
- * @v label		Secret label
- * @v out		Ephemeral secret to fill in
- * @v len		Length of ephemeral secret
- */
-static void tls_ephemeral_label ( struct tls_connection *tls,
-				  const char *label, void *out, size_t len ) {
-
-	/* Generate from ephemeral master secret and label */
-	tls_ephemeral ( tls, label, strlen ( label ), out, len );
-	DBGC2 ( tls, "TLS %p ephemeral %s:\n", tls, label );
-	DBGC2_HDA ( tls, 0, out, len );
-}
-
-/**
- * Regenerate ephemeral master secret
- *
- * @v tls		TLS connection
- */
-static void tls_regenerate_ephemeral_master ( struct tls_connection *tls ) {
-	struct tls_key_schedule *key = &tls->key;
-
-	/* Derive a new ephemeral master secret */
-	tls_ephemeral_label ( tls, "key reset", key->ephemeral,
-			      sizeof ( key->ephemeral ) );
-
-	/* (Re)generate client random bytes */
-	tls_ephemeral_label ( tls, "client random", &tls->client.random.random,
-			      sizeof ( tls->client.random.random ) );
-}
-
-/**
- * Clear key schedule binding
- *
- * @v tls		TLS connection
- */
-static void tls_clear_binding ( struct tls_connection *tls ) {
-	struct tls_key_schedule *key = &tls->key;
-
-	/* Clear any existing binding */
-	x509_put ( key->bound );
-	key->bound = NULL;
-}
-
-/**
- * Bind key schedule to a server identity
- *
- * @v tls		TLS connection
- * @v cert		Server certificate
- */
-static void tls_set_binding ( struct tls_connection *tls,
-			      struct x509_certificate *cert ) {
-	struct tls_key_schedule *key = &tls->key;
-
-	/* Clear any existing binding */
-	tls_clear_binding ( tls );
-
-	/* Refuse to bind an empty shared secret */
-	if ( ! key->keyed ) {
-		DBGC ( tls, "TLS %p refusing empty binding\n", tls );
-		return;
-	}
-
-	/* Bind to new identity */
-	key->bound = x509_get ( cert );
-	DBGC ( tls, "TLS %p bound to %s\n", tls, x509_name ( cert ) );
+	/* Generate nonce as an ephemeral secret */
+	channel_ephemeral ( &tls->channel, &salt, sizeof ( salt ),
+			    nonce, len );
 }
 
 /**
@@ -1395,20 +1401,12 @@ static void tls_set_binding ( struct tls_connection *tls,
  * @v tls		TLS connection
  */
 static void tls_clear_digest ( struct tls_connection *tls ) {
-	struct tls_key_schedule *key = &tls->key;
 
-	/* Set null digest algorithm */
-	key->digest = &digest_null;
+	/* Inform secure channel that key material is being destroyed */
+	channel_unkey ( &tls->channel );
 
-	/* Free any dynamic storage */
-	zfree ( key->dynamic );
-	key->dynamic = NULL;
-	key->handshake = NULL;
-	key->kdf = NULL;
-
-	/* Key schedule no longer contains any shared secret */
-	tls_clear_binding ( tls );
-	key->keyed = 0;
+	/* Stop key schedule */
+	tlskey_stop ( &tls->key );
 }
 
 /**
@@ -1420,619 +1418,47 @@ static void tls_clear_digest ( struct tls_connection *tls ) {
  */
 static int tls_set_digest ( struct tls_connection *tls,
 			    struct digest_algorithm *digest ) {
-	struct tls_key_schedule *key = &tls->key;
-	size_t kdfsize;
-	size_t total;
-	void *dynamic;
+	const struct tls_key_schedule_operations *op;
+	struct tls_random nonce;
+	int rc;
 
 	/* Clear existing key schedule digest algorithm */
 	tls_clear_digest ( tls );
 
-	/* Allocate dynamic storage */
-	if ( tls_version ( tls, TLS_VERSION_TLS_1_2 ) ) {
-		kdfsize = hmac_keysize ( digest );
+	/* Select key schedule */
+	if ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) ) {
+		op = &tlskey_hkdf;
+	} else if ( tls_version ( tls, TLS_VERSION_TLS_1_2 ) ) {
+		op = &tlskey_hash;
 	} else {
-		kdfsize = sizeof ( struct md5_sha1_hmac_keys );
+		op = &tlskey_md5_sha1;
 	}
-	total = ( digest->ctxsize + kdfsize );
-	dynamic = zalloc ( total );
-	if ( ! dynamic )
-		return -ENOMEM;
 
-	/* Assign storage */
-	key->dynamic = dynamic;
-	key->handshake = dynamic;		dynamic += digest->ctxsize;
-	key->kdf = dynamic;			dynamic += kdfsize;
-	assert ( ( key->dynamic + total ) == dynamic );
+	/* Generate client random bytes */
+	tls_nonce ( tls, &nonce );
 
-	/* Store digest algorithm */
-	key->digest = digest;
-
-	/* Initialise handshake context */
-	digest_init ( digest, key->handshake );
-
-	/* Poison key derivation function master secret */
-	tls_ephemeral_label ( tls, "kdf poison", key->kdf, kdfsize );
-
-	/* Sanity checks */
-	assert ( ! key->keyed );
-	assert ( ! key->bound );
+	/* Start key schedule */
+	if ( ( rc = tlskey_start ( &tls->key, op, digest, &nonce ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not initialise key schedule: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
 
 	return 0;
 }
 
 /**
- * Update HMAC with a list of ( data, len ) pairs
- *
- * @v digest		Hash function to use
- * @v ctx		HMAC context
- * @v args		( data, len ) pairs of data, terminated by NULL
- */
-static void tls_hmac_update_va ( struct digest_algorithm *digest,
-				 void *ctx, va_list args ) {
-	void *data;
-	size_t len;
-
-	while ( ( data = va_arg ( args, void * ) ) ) {
-		len = va_arg ( args, size_t );
-		hmac_update ( digest, ctx, data, len );
-	}
-}
-
-/**
- * Generate secure pseudo-random data using a single hash function
- *
- * @v tls		TLS connection
- * @v digest		Hash function to use
- * @v hkey		HMAC key
- * @v out		Output buffer
- * @v out_len		Length of output buffer
- * @v seeds		( data, len ) pairs of seed data, terminated by NULL
- */
-static void tls_p_hash_va ( struct tls_connection *tls,
-			    struct digest_algorithm *digest, const void *hkey,
-			    void *out, size_t out_len, va_list seeds ) {
-	uint8_t ctx[ hmac_ctxsize ( digest ) ];
-	uint8_t ctx_partial[ sizeof ( ctx ) ];
-	uint8_t a[digest->digestsize];
-	uint8_t out_tmp[digest->digestsize];
-	size_t frag_len = digest->digestsize;
-	va_list tmp;
-
-	/* Calculate A(1) */
-	hmac_init_key ( digest, ctx, hkey );
-	va_copy ( tmp, seeds );
-	tls_hmac_update_va ( digest, ctx, tmp );
-	va_end ( tmp );
-	hmac_final ( digest, ctx, a );
-	DBGC2 ( tls, "TLS %p %s A(1):\n", tls, digest->name );
-	DBGC2_HD ( tls, &a, sizeof ( a ) );
-
-	/* Generate as much data as required */
-	while ( out_len ) {
-
-		/* Calculate output portion */
-		hmac_init_key ( digest, ctx, hkey );
-		hmac_update ( digest, ctx, a, sizeof ( a ) );
-		memcpy ( ctx_partial, ctx, sizeof ( ctx_partial ) );
-		va_copy ( tmp, seeds );
-		tls_hmac_update_va ( digest, ctx, tmp );
-		va_end ( tmp );
-		hmac_final ( digest, ctx, out_tmp );
-
-		/* Copy output */
-		if ( frag_len > out_len )
-			frag_len = out_len;
-		memcpy ( out, out_tmp, frag_len );
-		DBGC2 ( tls, "TLS %p %s output:\n", tls, digest->name );
-		DBGC2_HD ( tls, out, frag_len );
-
-		/* Calculate A(i) */
-		hmac_final ( digest, ctx_partial, a );
-		DBGC2 ( tls, "TLS %p %s A(n):\n", tls, digest->name );
-		DBGC2_HD ( tls, &a, sizeof ( a ) );
-
-		out += frag_len;
-		out_len -= frag_len;
-	}
-}
-
-/**
- * Generate secure pseudo-random data
- *
- * @v tls		TLS connection
- * @v out		Output buffer
- * @v out_len		Length of output buffer
- * @v ...		( data, len ) pairs of seed data, terminated by NULL
- */
-static void tls_prf ( struct tls_connection *tls, void *out,
-		      size_t out_len, ... ) {
-	struct tls_key_schedule *key = &tls->key;
-	struct md5_sha1_hmac_keys *hkeys;
-	va_list seeds;
-	va_list tmp;
-	uint8_t buf[out_len];
-	unsigned int i;
-
-	va_start ( seeds, out_len );
-
-	if ( tls_version ( tls, TLS_VERSION_TLS_1_2 ) ) {
-
-		/* Use P_Hash for TLSv1.2 and later */
-		tls_p_hash_va ( tls, key->digest, key->kdf,
-				out, out_len, seeds );
-
-	} else {
-
-		/* Use combination of P_MD5 and P_SHA-1 for TLSv1.1
-		 * and earlier
-		 */
-		hkeys = key->kdf;
-
-		/* Calculate MD5 portion */
-		va_copy ( tmp, seeds );
-		tls_p_hash_va ( tls, &md5_algorithm, hkeys->md5,
-				out, out_len, seeds );
-		va_end ( tmp );
-
-		/* Calculate SHA1 portion */
-		va_copy ( tmp, seeds );
-		tls_p_hash_va ( tls, &sha1_algorithm, hkeys->sha1,
-				buf, out_len, seeds );
-		va_end ( tmp );
-
-		/* XOR the two portions together into the final output buffer */
-		for ( i = 0 ; i < out_len ; i++ )
-			*( ( uint8_t * ) out + i ) ^= buf[i];
-	}
-
-	va_end ( seeds );
-}
-
-/**
- * Generate secure pseudo-random data
- *
- * @v tls		TLS connection
- * @v out		Output buffer
- * @v out_len		Length of output buffer
- * @v label		String literal label
- * @v ...		( data, len ) pairs of seed data
- */
-#define tls_prf_label( tls, out, out_len, label, ... )			\
-	tls_prf ( (tls), (out), (out_len),				\
-		  label, ( sizeof ( label ) - 1 ), __VA_ARGS__, NULL )
-
-/**
- * Set key derivation function master secret
- *
- * @v tls		TLS connection
- * @v secret		Secret
- * @v secret_len	Length of secret
- */
-static void tls_set_kdf_master ( struct tls_connection *tls,
-				 const void *secret, size_t secret_len ) {
-	struct tls_key_schedule *key = &tls->key;
-	struct digest_algorithm *digest = key->digest;
-	uint8_t ctx[ hmac_ctxsize ( digest ) ];
-	struct md5_sha1_hmac_keys *hkeys;
-	size_t subsecret_len;
-	const void *md5_secret;
-	const void *sha1_secret;
-
-	DBGC2 ( tls, "TLS %p KDF secret:\n", tls );
-	DBGC2_HD ( tls, secret, secret_len );
-
-	if ( tls_version ( tls, TLS_VERSION_TLS_1_2 ) ) {
-
-		/* Set HMAC key for TLSv1.2 and later */
-		hmac_key ( digest, ctx, secret, secret_len, key->kdf );
-
-	} else {
-
-		/* Set MD5+SHA1 HMAC keys for TLSv1.1 and earlier */
-		hkeys = key->kdf;
-		assert ( key->digest == &md5_sha1_algorithm );
-		assert ( sizeof ( ctx ) >= hmac_ctxsize ( &md5_algorithm ) );
-		assert ( sizeof ( ctx ) >= hmac_ctxsize ( &sha1_algorithm ) );
-
-		/* Split secret into two, with an overlap of up to one byte */
-		subsecret_len = ( ( secret_len + 1 ) / 2 );
-		md5_secret = secret;
-		sha1_secret = ( secret + secret_len - subsecret_len );
-
-		/* Set MD5 and SHA-1 HMAC keys */
-		hmac_key ( &md5_algorithm, ctx, md5_secret, subsecret_len,
-			   hkeys->md5 );
-		hmac_key ( &sha1_algorithm, ctx, sha1_secret, subsecret_len,
-			   hkeys->sha1 );
-	}
-}
-
-/**
- * Share ephemeral public key
- *
- * @v tls		TLS connection
- * @v public		Public key to fill in
- * @ret rc		Return status code
- */
-static int tls_share_ephemeral ( struct tls_connection *tls, void *public ) {
-	struct tls_key_schedule *key = &tls->key;
-	struct tls_named_group *group = key->group;
-	struct exchange_algorithm *exchange = group->exchange;
-	size_t privsize = exchange->privsize;
-	struct {
-		uint8_t private[privsize];
-	} tmp;
-	int rc;
-
-	/* (Re)generate ephemeral private key */
-	tls_ephemeral_label ( tls, exchange->name, tmp.private, privsize );
-
-	/* Derive public key */
-	if ( ( rc = exchange_share ( exchange, tmp.private, public ) ) != 0 ) {
-		DBGC ( tls, "TLS %p could not share ephemeral key: %s\n",
-		       tls, strerror ( rc ) );
-		goto err_share;
-	}
-
- err_share:
-	memset ( &tmp, 0, sizeof ( tmp ) );
-	return rc;
-}
-
-/**
- * Agree ephemeral public key (i.e. pre-master secret)
- *
- * @v tls		TLS connection
- * @v partner		Partner public key
- * @v partner_len	Length of partner public key
- * @v strip		Strip/pad leading zeros
- * @ret rc		Return status code
- */
-static int tls_agree_ephemeral ( struct tls_connection *tls,
-				 const void *partner, size_t partner_len,
-				 int strip ) {
-	struct tls_key_schedule *key = &tls->key;
-	struct tls_named_group *group = key->group;
-	struct exchange_algorithm *exchange = group->exchange;
-	size_t privsize = exchange->privsize;
-	size_t pubsize = exchange->pubsize;
-	size_t sharedsize = exchange->sharedsize;
-	struct {
-		uint8_t private[privsize];
-		uint8_t partner[pubsize];
-		uint8_t shared[sharedsize];
-	} *tmp;
-	size_t pad_len;
-	size_t shared_len;
-	uint8_t *shared;
-	int rc;
-
-	/* Allocate working space */
-	tmp = zalloc ( sizeof ( *tmp ) );
-	if ( ! tmp ) {
-		rc = -ENOMEM;
-		goto err_alloc;
-	}
-
-	/* (Re)generate ephemeral private key */
-	tls_ephemeral_label ( tls, exchange->name, tmp->private, privsize );
-
-	/* Zero-pad partner key if needed */
-	if ( partner_len > pubsize ) {
-		DBGC ( tls, "TLS %p partner key too long:\n", tls );
-		DBGC_HDA ( tls, 0, partner, partner_len );
-		rc = -EINVAL_KEY_EXCHANGE;
-		goto err_partner_len;
-	}
-	pad_len = ( pubsize - partner_len );
-	if ( pad_len && ( ! strip ) ) {
-		DBGC ( tls, "TLS %p partner key too short:\n", tls );
-		DBGC_HDA ( tls, 0, partner, partner_len );
-		rc = -EINVAL_KEY_EXCHANGE;
-		goto err_partner_len;
-	}
-	memcpy ( ( tmp->partner + pad_len ), partner, partner_len );
-
-	/* Agree shared secret */
-	if ( ( rc = exchange_agree ( exchange, tmp->private, tmp->partner,
-				     tmp->shared ) ) != 0 ) {
-		DBGC ( tls, "TLS %p could not agree shared key: %s\n",
-		       tls, strerror ( rc ) );
-		goto err_agree;
-	}
-
-	/* Strip leading zeros if needed */
-	shared = tmp->shared;
-	shared_len = sharedsize;
-	while ( strip && shared_len && ( ! *shared ) ) {
-		shared++;
-		shared_len--;
-	}
-
-	/* Set key derivation function secret to the shared secret */
-	DBGC ( tls, "TLS %p pre-master secret:\n", tls );
-	DBGC_HDA ( tls, 0, shared, shared_len );
-	tls_set_kdf_master ( tls, shared, shared_len );
-
-	/* Key derivation function secret has been overwritten with a
-	 * value that was not derived from its previous value, and so
-	 * is no longer bound to the server's identity.
-	 */
-	tls_clear_binding ( tls );
-
-	/* Key schedule now contains shared secret key material */
-	key->keyed = 1;
-
- err_agree:
- err_partner_len:
-	memset ( tmp, 0, sizeof ( *tmp ) );
-	zfree ( tmp );
- err_alloc:
-	return rc;
-}
-
-/**
- * Generate master secret
- *
- * @v tls		TLS connection
- *
- * The client and server random values must already be known.
- */
-static void tls_generate_master_secret ( struct tls_connection *tls ) {
-	struct tls_key_schedule *key = &tls->key;
-	struct digest_algorithm *digest = key->digest;
-	uint8_t digest_out[ digest->digestsize ];
-	uint8_t master_secret[48];
-
-	/* Sanity checks */
-	assert ( key->keyed );
-	assert ( key->bound );
-
-	/* Generate handshake digest */
-	tls_verify_handshake ( tls, digest_out );
-
-	/* Show inputs */
-	DBGC ( tls, "TLS %p client random bytes:\n", tls );
-	DBGC_HD ( tls, &tls->client.random, sizeof ( tls->client.random ) );
-	DBGC ( tls, "TLS %p server random bytes:\n", tls );
-	DBGC_HD ( tls, &tls->server.random, sizeof ( tls->server.random ) );
-	DBGC ( tls, "TLS %p session hash:\n", tls );
-	DBGC_HD ( tls, digest_out, sizeof ( digest_out ) );
-
-	/* Generate master secret */
-	if ( tls->extended_master_secret ) {
-		tls_prf_label ( tls, master_secret, sizeof ( master_secret ),
-				"extended master secret",
-				digest_out, sizeof ( digest_out ) );
-	} else {
-		tls_prf_label ( tls, master_secret, sizeof ( master_secret ),
-				"master secret",
-				&tls->client.random,
-				sizeof ( tls->client.random ),
-				&tls->server.random,
-				sizeof ( tls->server.random ) );
-	}
-
-	/* Show output */
-	DBGC ( tls, "TLS %p generated %smaster secret:\n", tls,
-	       ( tls->extended_master_secret ? "extended ": "" ) );
-	DBGC_HD ( tls, master_secret, sizeof ( master_secret ) );
-
-	/* Set key derivation function secret to the master secret */
-	tls_set_kdf_master ( tls, master_secret, sizeof ( master_secret ) );
-}
-
-/**
- * Generate key material
- *
- * @v tls		TLS connection
- *
- * The master secret must already be known.
- */
-static int tls_generate_keys ( struct tls_connection *tls ) {
-	struct tls_cipherspec *tx_cipherspec = &tls->tx.cipherspec.pending;
-	struct tls_cipherspec *rx_cipherspec = &tls->rx.cipherspec.pending;
-	size_t hash_size = tx_cipherspec->suite->mac_len;
-	size_t key_size = tx_cipherspec->suite->key_len;
-	size_t iv_size = tx_cipherspec->suite->fixed_iv_len;
-	size_t total = ( 2 * ( hash_size + key_size + iv_size ) );
-	uint8_t key_block[total];
-	uint8_t *key;
-	int rc;
-
-	/* Sanity checks */
-	assert ( tls->key.keyed );
-	assert ( tls->key.bound );
-
-	/* Generate key block */
-	tls_prf_label ( tls, key_block, sizeof ( key_block ), "key expansion",
-			&tls->server.random, sizeof ( tls->server.random ),
-			&tls->client.random, sizeof ( tls->client.random ) );
-
-	/* Split key block into portions */
-	key = key_block;
-
-	/* TX MAC secret */
-	memcpy ( tx_cipherspec->mac_secret, key, hash_size );
-	DBGC ( tls, "TLS %p TX MAC secret:\n", tls );
-	DBGC_HD ( tls, key, hash_size );
-	key += hash_size;
-
-	/* RX MAC secret */
-	memcpy ( rx_cipherspec->mac_secret, key, hash_size );
-	DBGC ( tls, "TLS %p RX MAC secret:\n", tls );
-	DBGC_HD ( tls, key, hash_size );
-	key += hash_size;
-
-	/* TX key */
-	if ( ( rc = cipher_setkey ( tx_cipherspec->suite->cipher,
-				    tx_cipherspec->cipher_ctx,
-				    key, key_size ) ) != 0 ) {
-		DBGC ( tls, "TLS %p could not set TX key: %s\n",
-		       tls, strerror ( rc ) );
-		return rc;
-	}
-	DBGC ( tls, "TLS %p TX key:\n", tls );
-	DBGC_HD ( tls, key, key_size );
-	key += key_size;
-
-	/* RX key */
-	if ( ( rc = cipher_setkey ( rx_cipherspec->suite->cipher,
-				    rx_cipherspec->cipher_ctx,
-				    key, key_size ) ) != 0 ) {
-		DBGC ( tls, "TLS %p could not set TX key: %s\n",
-		       tls, strerror ( rc ) );
-		return rc;
-	}
-	DBGC ( tls, "TLS %p RX key:\n", tls );
-	DBGC_HD ( tls, key, key_size );
-	key += key_size;
-
-	/* TX initialisation vector */
-	memcpy ( tx_cipherspec->fixed_iv, key, iv_size );
-	DBGC ( tls, "TLS %p TX IV:\n", tls );
-	DBGC_HD ( tls, key, iv_size );
-	key += iv_size;
-
-	/* RX initialisation vector */
-	memcpy ( rx_cipherspec->fixed_iv, key, iv_size );
-	DBGC ( tls, "TLS %p RX IV:\n", tls );
-	DBGC_HD ( tls, key, iv_size );
-	key += iv_size;
-
-	assert ( ( key_block + total ) == key );
-
-	return 0;
-}
-
-/**
- * Generate resumption master secret
- *
- * @v tls		TLS connection
- */
-static void tls_generate_resumption_master ( struct tls_connection *tls ) {
-	struct tls_session *session = tls->session;
-	struct tls_key_schedule *key = &tls->key;
-	struct digest_algorithm *digest = key->digest;
-	struct md5_sha1_hmac_keys *hkeys;
-	union {
-		uint8_t opaque[48];
-		struct {
-			uint8_t md5[24];
-			uint8_t sha1[24];
-		} __attribute__ (( packed ));
-	} *secret;
-
-	/* Sanity checks */
-	assert ( key->keyed );
-	assert ( key->bound );
-	assert ( x509_is_valid ( key->bound, tls->server.root ) );
-	assert ( sizeof ( *secret ) <=
-		 sizeof ( session->resumption_master_secret ) );
-	secret = ( ( void * ) session->resumption_master_secret );
-
-	if ( tls_version ( tls, TLS_VERSION_TLS_1_2 ) ) {
-
-		/* For TLSv1.2, the pre-master secret may be any
-		 * length but the master secret is fixed at 48 bytes.
-		 * This is smaller than the block size for all
-		 * supported digest algorithms.  The HMAC key
-		 * constructed from the master secret will therefore
-		 * be just the zero-padded master secret value.  We
-		 * can therefore preserve just these first 48 bytes of
-		 * the KDF master secret (ignoring the zero padding up
-		 * to the digest block size).
-		 */
-		assert ( sizeof ( *secret ) <= hmac_keysize ( digest ) );
-		memcpy ( secret, key->kdf, sizeof ( *secret ) );
-		session->resumption_master_secret_len = sizeof ( *secret );
-
-	} else {
-
-		/* For TLSv1.1 and earlier, the master secret is again
-		 * fixed at 48 bytes, but will be split as 24 bytes in
-		 * each of the MD5 and SHA-1 HMAC keys.
-		 */
-		assert ( key->digest == &md5_sha1_algorithm );
-		assert ( sizeof ( secret->md5 ) <=
-			 hmac_keysize ( &md5_algorithm ) );
-		assert ( sizeof ( secret->sha1 ) <=
-			 hmac_keysize ( &sha1_algorithm ) );
-		hkeys = key->kdf;
-		memcpy ( secret->md5, hkeys->md5, sizeof ( secret->md5 ) );
-		memcpy ( secret->sha1, hkeys->sha1, sizeof ( secret->sha1 ) );
-		session->resumption_master_secret_len = sizeof ( *secret );
-	}
-}
-
-/**
- * Resume from resumption master secret
- *
- * @v tls		TLS connection
- */
-static void tls_resume_secret ( struct tls_connection *tls ) {
-	struct tls_session *session = tls->session;
-	struct tls_key_schedule *key = &tls->key;
-	size_t len = session->resumption_master_secret_len;
-
-	/* For TLSv1.2 and earlier, the resumption master secret is
-	 * just the original master secret value.
-	 */
-	tls_set_kdf_master ( tls, session->resumption_master_secret, len );
-
-	/* If the resumption master secret was non-empty, then the key
-	 * schedule now contains a shared secret that is already bound
-	 * to the server's identity.
-	 *
-	 * If the resumption master secret was empty (which should not
-	 * be possible if this function is called), then the key
-	 * schedule no longer contains any shared secret.
-	 */
-	assert ( len );
-	key->keyed = len;
-	tls_set_binding ( tls, session->cert );
-}
-
-/******************************************************************************
- *
- * Handshake verification
- *
- ******************************************************************************
- */
-
-/**
- * Add handshake record to verification hash
+ * Add handshake record to transcript digest
  *
  * @v tls		TLS connection
  * @v data		Handshake record
  * @v len		Length of handshake record
- * @ret rc		Return status code
  */
-static int tls_add_handshake ( struct tls_connection *tls,
-			       const void *data, size_t len ) {
-	struct tls_key_schedule *key = &tls->key;
-	struct digest_algorithm *digest = key->digest;
+static void tls_add_handshake ( struct tls_connection *tls,
+				const void *data, size_t len ) {
 
-	digest_update ( digest, key->handshake, data, len );
-	return 0;
-}
-
-/**
- * Calculate handshake verification hash
- *
- * @v tls		TLS connection
- * @v out		Output buffer
- *
- * Calculates the digest over all handshake messages seen so far.
- */
-static void tls_verify_handshake ( struct tls_connection *tls, void *out ) {
-	struct tls_key_schedule *key = &tls->key;
-	struct digest_algorithm *digest = key->digest;
-	uint8_t ctx[ digest->ctxsize ];
-
-	memcpy ( ctx, key->handshake, sizeof ( ctx ) );
-	digest_final ( digest, ctx, out );
+	/* Record in transcript digest */
+	tlskey_digest ( &tls->key, data, len );
 }
 
 /******************************************************************************
@@ -2048,10 +1474,66 @@ struct tls_cipher_suite tls_cipher_suite_null = {
 	.pubkey = &pubkey_null,
 	.cipher = &cipher_null,
 	.digest = &digest_null,
+	.handshake = &digest_null,
 };
 
 /** Number of supported cipher suites */
 #define TLS_NUM_CIPHER_SUITES table_num_entries ( TLS_CIPHER_SUITES )
+
+/**
+ * Get protocol version name (for debugging)
+ *
+ * @v version		Protocol version
+ * @ret name		Protocol version name
+ */
+static const char * tls_version_name ( unsigned int version ) {
+	static char buf[ 7 /* "0xXXXX" + NUL */ ];
+
+	switch ( version ) {
+	case TLS_VERSION_TLS_1_1:	return "TLSv1.1";
+	case TLS_VERSION_TLS_1_2:	return "TLSv1.2";
+	case TLS_VERSION_TLS_1_3:	return "TLSv1.3";
+	default:
+		snprintf ( buf, sizeof ( buf ), "%#04x", version );
+		return buf;
+	}
+}
+
+/**
+ * Get cipher suite name (for debugging)
+ *
+ * @v suite		Cipher suite
+ * @ret name		Cipher suite name
+ */
+static const char * tls_cipher_name ( struct tls_cipher_suite *suite ) {
+	struct tls_key_exchange_algorithm *exchange = suite->exchange;
+	struct pubkey_algorithm *pubkey = suite->pubkey;
+	struct cipher_algorithm *cipher = suite->cipher;
+	struct digest_algorithm *digest = suite->digest;
+	struct digest_algorithm *handshake = suite->handshake;
+	const char *exchange_name;
+	const char *pubkey_name;
+	const char *digest_name;
+	static char buf[64];
+
+	/* Strip uninteresting name components */
+	exchange_name = ( ( ( exchange == &tls_null_exchange_algorithm ) ||
+			    ( exchange == &tls_pubkey_exchange_algorithm ) ) ?
+			  NULL : exchange->name );
+	pubkey_name = ( ( pubkey == &pubkey_null ) ? NULL : pubkey->name );
+	digest_name = ( ( digest == &digest_null ) ?
+			handshake->name : digest->name );
+
+	/* Construct name */
+	snprintf ( buf, sizeof ( buf ), "%s%s%s%s%s-%d-%s",
+		   ( exchange_name ? exchange_name : "" ),
+		   ( exchange_name ? "-" : "" ),
+		   ( pubkey_name ? pubkey_name : "" ),
+		   ( pubkey_name ? "-" : "" ),
+		   cipher->name, ( suite->key_len * 8 ), digest_name );
+
+	return buf;
+}
 
 /**
  * Identify cipher suite
@@ -2073,78 +1555,102 @@ tls_find_cipher_suite ( unsigned int cipher_suite ) {
 }
 
 /**
- * Clear cipher suite
- *
- * @v cipherspec	TLS cipher specification
- */
-static void tls_clear_cipher ( struct tls_connection *tls __unused,
-			       struct tls_cipherspec *cipherspec ) {
-
-	zfree ( cipherspec->dynamic );
-	memset ( cipherspec, 0, sizeof ( *cipherspec ) );
-	cipherspec->suite = &tls_cipher_suite_null;
-}
-
-/**
- * Set cipher suite
+ * Set verification data length
  *
  * @v tls		TLS connection
- * @v cipherspec	TLS cipher specification
- * @v suite		Cipher suite
+ * @v verify_len	Verification data length
  * @ret rc		Return status code
  */
-static int tls_set_cipher ( struct tls_connection *tls,
-			    struct tls_cipherspec *cipherspec,
-			    struct tls_cipher_suite *suite ) {
-	struct cipher_algorithm *cipher = suite->cipher;
+static int tls_set_verify_len ( struct tls_connection *tls,
+				size_t verify_len ) {
+	struct tls_verify_data *verify = &tls->verify;
 	size_t total;
 	void *dynamic;
 
-	/* Clear out old cipher contents, if any */
-	tls_clear_cipher ( tls, cipherspec );
+	/* Free any existing dynamically allocated storage */
+	zfree ( verify->dynamic );
+	memset ( verify, 0, sizeof ( *verify ) );
 
 	/* Allocate dynamic storage */
-	total = ( cipher->ctxsize + suite->mac_len + suite->fixed_iv_len );
+	total = ( verify_len * 2 );
 	dynamic = zalloc ( total );
-	if ( ! dynamic ) {
-		DBGC ( tls, "TLS %p could not allocate %zd bytes for crypto "
-		       "context\n", tls, total );
-		return -ENOMEM_CONTEXT;
-	}
+	if ( ! dynamic )
+		return -ENOMEM;
+	verify->len = verify_len;
 
 	/* Assign storage */
-	cipherspec->dynamic = dynamic;
-	cipherspec->cipher_ctx = dynamic;	dynamic += cipher->ctxsize;
-	cipherspec->mac_secret = dynamic;	dynamic += suite->mac_len;
-	cipherspec->fixed_iv = dynamic;		dynamic += suite->fixed_iv_len;
-	assert ( ( cipherspec->dynamic + total ) == dynamic );
-
-	/* Store parameters */
-	cipherspec->suite = suite;
+	verify->dynamic = dynamic;
+	verify->client = dynamic;		dynamic += verify_len;
+	verify->server = dynamic;		dynamic += verify_len;
+	assert ( ( verify->dynamic + total ) == dynamic );
 
 	return 0;
 }
 
 /**
- * Select next cipher suite
+ * Select protocol version and cipher suite
  *
  * @v tls		TLS connection
+ * @v version		Protocol version
  * @v cipher_suite	Cipher suite specification
  * @ret rc		Return status code
  */
 static int tls_select_cipher ( struct tls_connection *tls,
+			       unsigned int version,
 			       unsigned int cipher_suite ) {
 	struct tls_cipher_suite *suite;
 	struct digest_algorithm *digest;
 	int rc;
 
+	/* Check protocol version */
+	if ( version < TLS_VERSION_MIN ) {
+		DBGC ( tls, "TLS %p does not support protocol version %s\n",
+		       tls, tls_version_name ( version ) );
+		return -ENOTSUP_VERSION;
+	}
+	if ( version > tls->version ) {
+		DBGC ( tls, "TLS %p refusing illegal upgrade to protocol "
+		       "version %s\n", tls, tls_version_name ( version ) );
+		return -EPROTO_VERSION;
+	}
+
 	/* Identify cipher suite */
 	suite = tls_find_cipher_suite ( cipher_suite );
 	if ( ! suite ) {
-		DBGC ( tls, "TLS %p does not support cipher %04x\n",
+		DBGC ( tls, "TLS %p does not support cipher suite %#04x\n",
 		       tls, ntohs ( cipher_suite ) );
 		return -ENOTSUP_CIPHER;
 	}
+
+	/* Sanity checks */
+	if ( ! ( suite->exchange && suite->pubkey && suite->cipher &&
+		 suite->digest && suite->handshake ) ) {
+		DBGC ( tls, "TLS %p cannot use broken cipher suite %#04x\n",
+		       tls, ntohs ( cipher_suite ) );
+		return -ENOTSUP_CIPHER;
+	}
+
+	/* If cipher suite is already active (e.g. due to a valid
+	 * HelloRetryRequest), leave it intact.
+	 */
+	if ( ( version == tls->version ) && ( suite == tls->suite ) )
+		return 0;
+
+	/* Refuse any attempt to change an active cipher suite */
+	if ( tls->suite != &tls_cipher_suite_null ) {
+		DBGC ( tls, "TLS %p refusing to change to %s %s\n",
+		       tls, tls_version_name ( version ),
+		       tls_cipher_name ( suite ) );
+		return -EPROTO_CIPHER_CHANGE;
+	}
+
+	/* Set protocol version */
+	tls->version = version;
+	tls->legacy_version = version;
+	if ( tls->legacy_version > TLS_LEGACY_VERSION_MAX )
+		tls->legacy_version = TLS_LEGACY_VERSION_MAX;
+	DBGC ( tls, "TLS %p using protocol version %s\n",
+	       tls, tls_version_name ( version ) );
 
 	/* Set key schedule digest algorithm */
 	digest = ( tls_version ( tls, TLS_VERSION_TLS_1_2 ) ?
@@ -2152,40 +1658,196 @@ static int tls_select_cipher ( struct tls_connection *tls,
 	if ( ( rc = tls_set_digest ( tls, digest ) ) != 0 )
 		return rc;
 
-	/* Set ciphers */
-	if ( ( rc = tls_set_cipher ( tls, &tls->tx.cipherspec.pending,
-				     suite ) ) != 0 )
-		return rc;
-	if ( ( rc = tls_set_cipher ( tls, &tls->rx.cipherspec.pending,
-				     suite ) ) != 0 )
+	/* Add initial Client Hello to handshake digest
+	 *
+	 * When the Client Hello was originally sent, the digest
+	 * algorithm selected by the server's choice of cipher suite
+	 * was not yet known.  This is the earliest point at which it
+	 * can be incorporated into the handshake transcript digest.
+	 */
+	if ( ( rc = tls_client_hello ( tls, tls_replay_handshake ) ) != 0 )
 		return rc;
 
-	DBGC ( tls, "TLS %p selected %s-%s-%s-%d-%s\n", tls,
-	       suite->exchange->name, suite->pubkey->name,
-	       suite->cipher->name, ( suite->key_len * 8 ),
-	       suite->digest->name );
+	/* Set verification data length */
+	if ( ( rc = tls_set_verify_len ( tls, suite->verify_len ) ) != 0 )
+		return rc;
+
+	/* Set default named group */
+	tls->group = suite->exchange->group;
+
+	/* Set cipher suite */
+	tls->suite = suite;
+	DBGC ( tls, "TLS %p selected cipher suite %s\n",
+	       tls, tls_cipher_name ( suite ) );
 
 	return 0;
 }
 
 /**
- * Activate next cipher suite
+ * Clear cipher specification
  *
  * @v tls		TLS connection
- * @v pair		Cipher specification pair
+ * @v cipherspec	TLS cipher specification
+ */
+static void tls_clear_cipher ( struct tls_connection *tls __unused,
+			       struct tls_cipherspec *cipherspec ) {
+
+	/* Clear cipher */
+	channel_clear_cipher ( cipherspec->pipe );
+
+	/* Reset to the null cipher suite (with no dynamic storage) */
+	cipherspec->suite = &tls_cipher_suite_null;
+
+	/* Clear and free any dynamically-allocated storage */
+	zfree ( cipherspec->dynamic );
+	cipherspec->dynamic = NULL;
+	cipherspec->cipher_key = NULL;
+	cipherspec->mac_secret = NULL;
+	cipherspec->fixed_iv = NULL;
+
+	/* Reset sequence number */
+	cipherspec->seq = 0;
+}
+
+/**
+ * Prepare cipher specification for a new traffic phase
+ *
+ * @v tls		TLS connection
+ * @v cipherspec	TLS cipher specification
+ * @v phase		Traffic phase
+ * @ret rc		Return status code
+ */
+static int tls_prep_cipher ( struct tls_connection *tls,
+			     struct tls_cipherspec *cipherspec,
+			     const struct tls_phase *phase ) {
+	const struct tls_endpoint *writer = cipherspec->writer;
+	struct secure_pipe *pipe = cipherspec->pipe;
+	int rc;
+
+	/* Generate traffic secret */
+	if ( ( rc = tlskey_traffic ( &tls->key, writer, phase ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not generate %s %s traffic secret: "
+		       "%s\n", tls, tls_pipe_name ( tls, pipe ),
+		       writer->name, strerror ( rc ) );
+		return rc;
+	}
+
+	return 0;
+}
+
+/**
+ * Change cipher specification
+ *
+ * @v tls		TLS connection
+ * @v cipherspec	TLS cipher specification
+ * @v phase		New traffic phase (or NULL to retain existing phase)
  * @ret rc		Return status code
  */
 static int tls_change_cipher ( struct tls_connection *tls,
-			       struct tls_cipherspec_pair *pair ) {
+			       struct tls_cipherspec *cipherspec,
+			       const struct tls_phase *phase ) {
+	struct tls_cipher_suite *suite = tls->suite;
+	const struct tls_endpoint *writer = cipherspec->writer;
+	struct secure_pipe *pipe = cipherspec->pipe;
+	size_t total;
+	void *dynamic;
+	int rc;
+
+	/* Clear any existing cipher specification */
+	tls_clear_cipher ( tls, cipherspec );
 
 	/* Sanity check */
-	if ( pair->pending.suite == &tls_cipher_suite_null ) {
-		DBGC ( tls, "TLS %p refusing to use null cipher\n", tls );
-		return -ENOTSUP_NULL;
+	if ( suite == &tls_cipher_suite_null ) {
+		DBGC ( tls, "TLS %p refusing to use null %s cipher\n",
+		       tls, tls_pipe_name ( tls, pipe ) );
+		rc = -ENOTSUP_NULL;
+		goto err_null;
 	}
 
-	tls_clear_cipher ( tls, &pair->active );
-	memswap ( &pair->active, &pair->pending, sizeof ( pair->active ) );
+	/* Allocate dynamic storage */
+	total = ( suite->key_len + suite->mac_len + suite->fixed_iv_len );
+	dynamic = zalloc ( total );
+	if ( ! dynamic ) {
+		DBGC ( tls, "TLS %p could not allocate %zd bytes for crypto "
+		       "context\n", tls, total );
+		rc = -ENOMEM_CONTEXT;
+		goto err_alloc;
+	}
+
+	/* Assign storage */
+	cipherspec->dynamic = dynamic;
+	cipherspec->cipher_key = dynamic;	dynamic += suite->key_len;
+	cipherspec->mac_secret = dynamic;	dynamic += suite->mac_len;
+	cipherspec->fixed_iv = dynamic;		dynamic += suite->fixed_iv_len;
+	assert ( ( cipherspec->dynamic + total ) == dynamic );
+
+	/* Record cipher suite */
+	cipherspec->suite = suite;
+
+	/* Prepare for new traffic phase, if applicable */
+	if ( phase &&
+	     ( ( rc = tls_prep_cipher ( tls, cipherspec, phase ) ) != 0 ) ) {
+		goto err_prep;
+	}
+
+	/* Generate cipher key material */
+	if ( ( rc = tlskey_cipher ( &tls->key, writer,
+				    cipherspec->cipher_key, suite->key_len,
+				    cipherspec->fixed_iv, suite->fixed_iv_len,
+				    cipherspec->mac_secret,
+				    suite->mac_len ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not generate %s %s keys: %s\n",
+		       tls, tls_pipe_name ( tls, pipe ), writer->name,
+		       strerror ( rc ) );
+		goto err_cipher;
+	}
+
+	/* Set cipher algorithm and key */
+	if ( ( rc = channel_set_cipher ( &tls->channel, pipe, suite->cipher,
+					 cipherspec->cipher_key,
+					 suite->key_len ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not set %s cipher: %s\n",
+		       tls, tls_pipe_name ( tls, pipe ), strerror ( rc ) );
+		goto err_channel;
+	}
+
+	DBGC ( tls, "TLS %p activated %s cipher %s\n",
+	       tls, tls_pipe_name ( tls, pipe ), tls_cipher_name ( suite ) );
+	return 0;
+
+ err_channel:
+ err_cipher:
+ err_prep:
+	tls_clear_cipher ( tls, cipherspec );
+ err_alloc:
+ err_null:
+	return rc;
+}
+
+/**
+ * Apply pending traffic phase change (if any)
+ *
+ * @v tls		TLS connection
+ * @v cipherspec	TLS cipher specification
+ * @ret rc		Return status code
+ */
+static int tls_pending_cipher ( struct tls_connection *tls,
+				struct tls_cipherspec *cipherspec ) {
+	const struct tls_phase *pending;
+	int rc;
+
+	/* Do nothing if no change is pending */
+	pending = cipherspec->pending;
+	if ( ! pending )
+		return 0;
+
+	/* Change cipher */
+	if ( ( rc = tls_change_cipher ( tls, cipherspec, pending ) ) != 0 )
+		return rc;
+
+	/* Clear pending change */
+	cipherspec->pending = NULL;
+
 	return 0;
 }
 
@@ -2199,29 +1861,6 @@ static int tls_change_cipher ( struct tls_connection *tls,
 /** Number of supported signature and hash algorithms */
 #define TLS_NUM_SIG_HASH_ALGORITHMS \
 	table_num_entries ( TLS_SIG_HASH_ALGORITHMS )
-
-/**
- * Find TLS signature and hash algorithm
- *
- * @v pubkey		Public-key algorithm
- * @v digest		Digest algorithm
- * @ret sig_hash	Signature and hash algorithm, or NULL
- */
-static struct tls_signature_hash_algorithm *
-tls_signature_hash_algorithm ( struct pubkey_algorithm *pubkey,
-			       struct digest_algorithm *digest ) {
-	struct tls_signature_hash_algorithm *sig_hash;
-
-	/* Identify signature and hash algorithm */
-	for_each_table_entry ( sig_hash, TLS_SIG_HASH_ALGORITHMS ) {
-		if ( ( sig_hash->pubkey == pubkey ) &&
-		     ( sig_hash->digest == digest ) ) {
-			return sig_hash;
-		}
-	}
-
-	return NULL;
-}
 
 /**
  * Find TLS signature and hash algorithm
@@ -2242,9 +1881,66 @@ tls_find_signature_hash ( unsigned int code ) {
 	return NULL;
 }
 
+/**
+ * Check applicability of signature and hash algorithm to certificate
+ *
+ * @v tls		TLS connection
+ * @v sig_hash		Signature and hash algorithm
+ * @v cert		Certificate
+ * @ret applies		Algorithm applies to this certificate
+ */
+static int
+tls_signature_hash_applies ( struct tls_connection *tls,
+			     struct tls_signature_hash_algorithm *sig_hash,
+			     struct x509_certificate *cert ) {
+	struct asn1_algorithm *algorithm = cert->subject.public_key.algorithm;
+	struct asn1_algorithm *parameter = cert->subject.public_key.parameter;
+
+	/* Check applicability */
+	return ( ( ( sig_hash->algorithm == NULL ) ||
+		   ( sig_hash->algorithm == algorithm ) ) &&
+		 ( ( ! tls_version ( tls, TLS_VERSION_TLS_1_3 ) ) ||
+		   ( sig_hash->parameter == NULL ) ||
+		   ( sig_hash->parameter == parameter ) ) );
+}
+
+/**
+ * Select signature and hash algorithm
+ *
+ * @v tls		TLS connection
+ * @v cert		Certificate
+ * @v codes		Signature and hash algorithm identifiers
+ * @ret sig_hash	Signature and hash algorithm, or NULL
+ */
+static struct tls_signature_hash_algorithm *
+tls_select_signature_hash ( struct tls_connection *tls,
+			    struct x509_certificate *cert,
+			    const struct tls_cursor *codes ) {
+	uint16_t __attribute__ (( aligned ( 1 ) )) *code = codes->data;
+	unsigned int count = ( codes->len / sizeof ( *code ) );
+	struct tls_signature_hash_algorithm *sig_hash;
+
+	/* Select first matching signature and hash algorithm */
+	while ( count-- ) {
+
+		/* Identify signature and hash algorithm */
+		sig_hash = tls_find_signature_hash ( *(code++) );
+		if ( ! sig_hash )
+			continue;
+
+		/* Check applicability */
+		if ( ! tls_signature_hash_applies ( tls, sig_hash, cert ) )
+			continue;
+
+		return sig_hash;
+	}
+
+	return NULL;
+}
+
 /******************************************************************************
  *
- * Ephemeral key exchange
+ * Named key exchange groups
  *
  ******************************************************************************
  */
@@ -2272,21 +1968,19 @@ tls_find_named_group ( unsigned int named_group ) {
  * Identify named key exchange group by Diffie-Hellman parameters
  *
  * @v dh_p		Prime modulus
- * @v dh_p_len		Length of prime modulus
  * @v dh_g		Generator
- * @v dh_g_len		Length of generator
  * @ret group		Named group, or NULL
  */
 static struct tls_named_group *
-tls_find_param_group ( const void *dh_p, size_t dh_p_len, const void *dh_g,
-		       size_t dh_g_len ) {
+tls_find_param_group ( const struct tls_cursor *dh_p,
+		       const struct tls_cursor *dh_g ) {
 	struct tls_named_group *group;
 
 	/* Identify named group by parameters */
 	for_each_table_entry ( group, TLS_NAMED_GROUPS ) {
 		if ( is_ffdhe ( group->exchange ) &&
-		     ffdhe_has_params ( group->exchange, dh_p, dh_p_len,
-					dh_g, dh_g_len ) ) {
+		     ffdhe_has_params ( group->exchange, dh_p->data,
+					dh_p->len, dh_g->data, dh_g->len ) ) {
 			return group;
 		}
 	}
@@ -2295,456 +1989,138 @@ tls_find_param_group ( const void *dh_p, size_t dh_p_len, const void *dh_g,
 }
 
 /**
- * Verify Diffie-Hellman parameter signature
+ * Parse key exchange parameters from unexpected Server Key Exchange record
  *
- * @v tls		TLS connection
- * @v data		Server Key Exchange handshake record
- * @v len		Length of Server Key Exchange handshake record
- * @v param_len		Length of Diffie-Hellman parameters
+ * @v cursor		Server Key Exchange handshake record
+ * @v kex		Key exchange parameters to fill in
  * @ret rc		Return status code
  */
-static int tls_verify_dh_params ( struct tls_connection *tls, const void *data,
-				  size_t len, size_t param_len ) {
-	struct tls_cipherspec *cipherspec = &tls->tx.cipherspec.pending;
-	struct tls_signature_hash_algorithm *sig_hash;
-	struct x509_certificate *cert;
-	struct pubkey_algorithm *pubkey;
-	struct digest_algorithm *digest;
-	int use_sig_hash = tls_version ( tls, TLS_VERSION_TLS_1_2 );
-	const struct {
-		uint16_t sig_hash[use_sig_hash];
-		uint16_t signature_len;
-		uint8_t signature[0];
-	} __attribute__ (( packed )) *sig;
-	struct asn1_cursor signature;
-	size_t remaining;
-	int rc;
+static int
+tls_parse_null ( struct tls_connection *tls, const struct tls_cursor *cursor,
+		 struct tls_key_exchange_parameters *kex __unused ) {
 
-	/* Identify server certificate */
-	cert = x509_first ( tls->server.chain );
-	if ( ! cert ) {
-		DBGC ( tls, "TLS %p has no server certificate\n", tls );
-		return -ENOENT_CERT;
-	}
-
-	/* Signature follows parameters */
-	assert ( param_len <= len );
-	sig = ( data + param_len );
-	remaining = ( len - param_len );
-
-	/* Parse signature from ServerKeyExchange */
-	if ( ( sizeof ( *sig ) > remaining ) ||
-	     ( ntohs ( sig->signature_len ) > ( remaining -
-						sizeof ( *sig ) ) ) ) {
-		DBGC ( tls, "TLS %p received underlength ServerKeyExchange\n",
-		       tls );
-		DBGC_HDA ( tls, 0, data, len );
-		return -EINVAL_KEY_EXCHANGE;
-	}
-	signature.data = sig->signature;
-	signature.len = ntohs ( sig->signature_len );
-
-	/* Identify signature and hash algorithm */
-	if ( use_sig_hash ) {
-		sig_hash = tls_find_signature_hash ( sig->sig_hash[0] );
-		if ( ! sig_hash ) {
-			DBGC ( tls, "TLS %p unsupported signature hash "
-			       "%#04x\n", tls, sig->sig_hash[0] );
-			return -ENOTSUP_SIG_HASH;
-		}
-		pubkey = sig_hash->pubkey;
-		digest = sig_hash->digest;
-		DBGC ( tls, "TLS %p using signature hash %s-%s\n",
-		       tls, pubkey->name, digest->name );
-		if ( sig_hash->algorithm !=
-		     cert->subject.public_key.algorithm ) {
-			DBGC ( tls, "TLS %p cannot use %s public key\n", tls,
-			       cert->subject.public_key.algorithm->name );
-			return -EPERM_KEY_EXCHANGE;
-		}
-	} else {
-		pubkey = cipherspec->suite->pubkey;
-		digest = &md5_sha1_algorithm;
-	}
-
-	/* Verify signature */
-	{
-		uint8_t ctx[digest->ctxsize];
-		uint8_t hash[digest->digestsize];
-
-		/* Calculate digest */
-		digest_init ( digest, ctx );
-		digest_update ( digest, ctx, &tls->client.random,
-				sizeof ( tls->client.random ) );
-		digest_update ( digest, ctx, tls->server.random,
-				sizeof ( tls->server.random ) );
-		digest_update ( digest, ctx, data, param_len );
-		digest_final ( digest, ctx, hash );
-
-		/* Verify signature */
-		if ( ( rc = pubkey_verify ( pubkey,
-					    &cert->subject.public_key.raw,
-					    digest, hash,
-					    &signature ) ) != 0 ) {
-			DBGC ( tls, "TLS %p ServerKeyExchange failed "
-			       "verification\n", tls );
-			DBGC_HDA ( tls, 0, data, len );
-			return -EPERM_KEY_EXCHANGE;
-		}
-	}
-
-	/* The verified signature indicates the server's intention to
-	 * delegate authority to the shared secret key material.  The
-	 * shared secret is therefore bound to the server's identity.
-	 */
-	tls_set_binding ( tls, cert );
-
-	return 0;
-}
-
-/**
- * Receive new Server Key Exchange record using public key transport
- *
- * @v tls		TLS connection
- * @v data		Server Key Exchange handshake record
- * @v len		Length of Server Key Exchange handshake record
- * @ret rc		Return status code
- */
-static int tls_new_server_key_exchange_pubkey ( struct tls_connection *tls,
-						const void *data, size_t len ){
-
-	/* Should never be received */
 	DBGC ( tls, "TLS %p received unexpected ServerKeyExchange:\n", tls );
-	DBGC_HDA ( tls, 0, data, len );
-	return -EPROTO;
+	DBGC_HDA ( tls, 0, cursor->data, cursor->len );
+	return -EINVAL_KEY_EXCHANGE;
 }
 
-/**
- * Transmit Client Key Exchange record using public key exchange
- *
- * @v tls		TLS connection
- * @ret rc		Return status code
- */
-static int tls_send_client_key_exchange_pubkey ( struct tls_connection *tls ) {
-	struct tls_cipherspec *cipherspec = &tls->tx.cipherspec.pending;
-	struct tls_key_schedule *key = &tls->key;
-	struct pubkey_algorithm *pubkey = cipherspec->suite->pubkey;
-	struct x509_certificate *cert;
-	struct {
-		uint16_t version;
-		uint8_t random[46];
-	} __attribute__ (( packed )) pre_master_secret;
-	struct asn1_cursor cursor = {
-		.data = &pre_master_secret,
-		.len = sizeof ( pre_master_secret ),
-	};
-	struct asn1_builder builder = { NULL, 0 };
-	int rc;
+/** Null named group */
+struct tls_named_group tls_null_named_group __tls_anon_named_group = {
+	.exchange = &exchange_null,
+};
 
-	/* Generate pre-master secret */
-	pre_master_secret.version = htons ( TLS_VERSION_MAX );
-	tls_ephemeral_label ( tls, "classic pre-master",
-			      &pre_master_secret.random,
-			      sizeof ( pre_master_secret.random ) );
-	tls_set_kdf_master ( tls, &pre_master_secret,
-			     sizeof ( pre_master_secret ) );
+/** Null key exchange algorithm */
+struct tls_key_exchange_algorithm tls_null_exchange_algorithm = {
+	.name = "null",
+	.group = &tls_null_named_group,
+	.parse = tls_parse_null,
+	.map = tls_client_key_exchange_pubkey_map,
+};
 
-	/* Key derivation function secret has been overwritten with a
-	 * value that was not derived from its previous value, and so
-	 * is no longer bound to the server's identity.
-	 */
-	tls_clear_binding ( tls );
-
-	/* Key schedule now contains shared secret key material */
-	key->keyed = 1;
-
-	/* Identify server certificate */
-	cert = x509_first ( tls->server.chain );
-	if ( ! cert ) {
-		DBGC ( tls, "TLS %p has no server certificate\n", tls );
-		rc = -ENOENT_CERT;
-		goto err_cert;
-	}
-
-	/* Encrypt pre-master secret using server's public key */
-	if ( ( rc = pubkey_encrypt ( pubkey, &cert->subject.public_key.raw,
-				     &cursor, &builder ) ) != 0 ) {
-		DBGC ( tls, "TLS %p could not encrypt pre-master secret: %s\n",
-		       tls, strerror ( rc ) );
-		goto err_encrypt;
-	}
-
-	/* Construct Client Key Exchange record */
-	{
-		struct {
-			uint32_t type_length;
-			uint16_t encrypted_pre_master_secret_len;
-		} __attribute__ (( packed )) header;
-
-		header.type_length =
-			( cpu_to_le32 ( TLS_CLIENT_KEY_EXCHANGE ) |
-			  htonl ( builder.len + sizeof ( header ) -
-				  sizeof ( header.type_length ) ) );
-		header.encrypted_pre_master_secret_len = htons ( builder.len );
-
-		if ( ( rc = asn1_prepend_raw ( &builder, &header,
-					       sizeof ( header ) ) ) != 0 ) {
-			DBGC ( tls, "TLS %p could not construct Client Key "
-			       "Exchange: %s\n", tls, strerror ( rc ) );
-			goto err_prepend;
-		}
-	}
-
-	/* Transmit Client Key Exchange record */
-	if ( ( rc = tls_send_handshake ( tls, builder.data,
-					 builder.len ) ) != 0 ) {
-		goto err_send;
-	}
-
-	/* Shared secret has now been incorporated into the handshake
-	 * digest.  It can be decrypted only with access to the
-	 * certificate's private key, and has thereby been bound to
-	 * the server's identity.
-	 */
-	tls_set_binding ( tls, cert );
-
- err_send:
- err_prepend:
- err_encrypt:
-	zfree ( builder.data );
- err_cert:
-	return rc;
-}
+/** Public key named group */
+struct tls_named_group tls_pubkey_named_group __tls_anon_named_group = {
+	.exchange = &tls_classic_pre_master_algorithm,
+};
 
 /** Public key exchange algorithm */
 struct tls_key_exchange_algorithm tls_pubkey_exchange_algorithm = {
 	.name = "pubkey",
-	.server = tls_new_server_key_exchange_pubkey,
-	.client = tls_send_client_key_exchange_pubkey,
+	.group = &tls_pubkey_named_group,
+	.parse = tls_parse_null,
+	.map = tls_client_key_exchange_pubkey_map,
 };
 
 /**
- * Receive new Server Key Exchange record using DHE key exchange
+ * Parse key exchange parameters from DHE Server Key Exchange record
  *
  * @v tls		TLS connection
- * @v data		Server Key Exchange handshake record
- * @v len		Length of Server Key Exchange handshake record
+ * @v cursor		Server Key Exchange handshake record
+ * @v kex		Key exchange parameters to fill in
  * @ret rc		Return status code
  */
-static int tls_new_server_key_exchange_dhe ( struct tls_connection *tls,
-					     const void *data, size_t len ) {
+static int tls_parse_dhe ( struct tls_connection *tls,
+			   const struct tls_cursor *cursor,
+			   struct tls_key_exchange_parameters *kex ) {
+	struct tls_server_key_exchange_dhe dhe;
 	struct tls_named_group *group;
-	struct exchange_algorithm *exchange;
-	const struct {
-		uint16_t len;
-		uint8_t data[0];
-	} __attribute__ (( packed )) *dh_val[3];
-	typeof ( dh_val[0] ) dh_p;
-	typeof ( dh_val[1] ) dh_g;
-	typeof ( dh_val[2] ) dh_ys;
-	const void *param;
-	size_t remaining;
-	size_t frag_len;
-	size_t param_len;
-	unsigned int i;
 	int rc;
 
-	/* Parse ServerKeyExchange */
-	param = data;
-	remaining = len;
-	for ( i = 0 ; i < ( sizeof ( dh_val ) / sizeof ( dh_val[0] ) ) ; i++ ){
-		dh_val[i] = param;
-		if ( ( sizeof ( *dh_val[i] ) > remaining ) ||
-		     ( ntohs ( dh_val[i]->len ) > ( remaining -
-						    sizeof ( *dh_val[i] ) ) )){
-			DBGC ( tls, "TLS %p received underlength "
-			       "ServerKeyExchange\n", tls );
-			DBGC_HDA ( tls, 0, data, len );
-			return -EINVAL_KEY_EXCHANGE;
-		}
-		frag_len = ( sizeof ( *dh_val[i] ) + ntohs ( dh_val[i]->len ));
-		param += frag_len;
-		remaining -= frag_len;
+	/* Parse ServerKeyExchange structure */
+	if ( ( rc = tls_parse ( tls_server_key_exchange_dhe, tls->version,
+				cursor, &dhe ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not parse ServerKeyExchange: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
 	}
-	param_len = ( len - remaining );
 
 	/* Identify named group */
-	dh_p = dh_val[0];
-	dh_g = dh_val[1];
-	dh_ys = dh_val[2];
-	group = tls_find_param_group ( dh_p->data, ntohs ( dh_p->len ),
-				       dh_g->data, ntohs ( dh_g->len ) );
+	group = tls_find_param_group ( &dhe.dh_p, &dhe.dh_g );
 	if ( ! group ) {
-		DBGC ( tls, "TLS %p unsupported %d-bit group:\n",
-		       tls, ( 8 * ntohs ( dh_p->len ) ) );
-		DBGC_HDA ( tls, 0, data, len );
+		DBGC ( tls, "TLS %p unsupported %zd-bit group:\n",
+		       tls, ( 8 * dhe.dh_p.len ) );
+		DBGC_HDA ( tls, 0, cursor->data, cursor->len );
 		return -ENOTSUP_GROUP;
 	}
-	tls->key.group = group;
-	exchange = group->exchange;
-	DBGC ( tls, "TLS %p using named group %s\n", tls, exchange->name );
 
-	/* Generate pre-master secret */
-	if ( ( rc = tls_agree_ephemeral ( tls, dh_ys->data,
-					  ntohs ( dh_ys->len ), 1 ) ) != 0 ) {
-		return rc;
-	}
-
-	/* Verify parameter signature */
-	if ( ( rc = tls_verify_dh_params ( tls, data, len, param_len ) ) != 0 )
-		return rc;
+	/* Construct parameters */
+	kex->len = ( cursor->len - dhe.dsig.len );
+	kex->group = group;
+	kex->partner = dhe.dh_ys;
 
 	return 0;
-}
-
-/**
- * Transmit Client Key Exchange record using DHE key exchange
- *
- * @v tls		TLS connection
- * @ret rc		Return status code
- */
-static int tls_send_client_key_exchange_dhe ( struct tls_connection *tls ) {
-	struct tls_key_schedule *key = &tls->key;
-	struct tls_named_group *group = key->group;
-	struct exchange_algorithm *exchange = group->exchange;
-	size_t pubsize = exchange->pubsize;
-	struct {
-		uint32_t type_length;
-		uint16_t dh_xs_len;
-		uint8_t dh_xs[pubsize];
-	} __attribute__ (( packed )) *key_xchg;
-	int rc;
-
-	/* Allocate space */
-	key_xchg = malloc ( sizeof ( *key_xchg ) );
-	if ( ! key_xchg ) {
-		rc = -ENOMEM;
-		goto err_alloc;
-	}
-
-	/* Generate Client Key Exchange record */
-	key_xchg->type_length =
-		( cpu_to_le32 ( TLS_CLIENT_KEY_EXCHANGE ) |
-		  htonl ( sizeof ( *key_xchg ) -
-			  sizeof ( key_xchg->type_length ) ) );
-	key_xchg->dh_xs_len = htons ( sizeof ( key_xchg->dh_xs ) );
-	if ( ( rc = tls_share_ephemeral ( tls, key_xchg->dh_xs ) ) != 0 )
-		goto err_share;
-
-	/* Transmit Client Key Exchange record */
-	if ( ( rc = tls_send_handshake ( tls, key_xchg,
-					 sizeof ( *key_xchg ) ) ) !=0 ) {
-		goto err_send_handshake;
-	}
-
- err_send_handshake:
- err_share:
-	zfree ( key_xchg );
- err_alloc:
-	return rc;
 }
 
 /** Ephemeral Diffie-Hellman key exchange algorithm */
 struct tls_key_exchange_algorithm tls_dhe_exchange_algorithm = {
 	.name = "dhe",
-	.server = tls_new_server_key_exchange_dhe,
-	.client = tls_send_client_key_exchange_dhe,
+	.group = &tls_null_named_group,
+	.parse = tls_parse_dhe,
+	.map = tls_client_key_exchange_dhe_map,
 };
 
 /**
- * Receive new Server Key Exchange record using ECDHE key exchange
+ * Parse key exchange parameters from ECDHE Server Key Exchange record
  *
  * @v tls		TLS connection
- * @v data		Server Key Exchange handshake record
+ * @v cursor		Server Key Exchange handshake record
  * @v len		Length of Server Key Exchange handshake record
+ * @v kex		Key exchange parameters to fill in
  * @ret rc		Return status code
  */
-static int tls_new_server_key_exchange_ecdhe ( struct tls_connection *tls,
-					       const void *data, size_t len ) {
+static int tls_parse_ecdhe ( struct tls_connection *tls,
+			     const struct tls_cursor *cursor,
+			     struct tls_key_exchange_parameters *kex ) {
+	struct tls_server_key_exchange_ecdhe ecdhe;
 	struct tls_named_group *group;
-	struct exchange_algorithm *exchange;
-	const struct {
-		uint8_t curve_type;
-		uint16_t named_group;
-		uint8_t public_len;
-		uint8_t public[0];
-	} __attribute__ (( packed )) *ecdh = data;
-	size_t param_len;
 	int rc;
 
-	/* Parse ServerKeyExchange record */
-	if ( ( sizeof ( *ecdh ) > len ) ||
-	     ( ecdh->public_len > ( len - sizeof ( *ecdh ) ) ) ) {
-		DBGC ( tls, "TLS %p received underlength ServerKeyExchange\n",
-		       tls );
-		DBGC_HDA ( tls, 0, data, len );
-		return -EINVAL_KEY_EXCHANGE;
+	/* Parse ServerKeyExchange structure */
+	if ( ( rc = tls_parse ( tls_server_key_exchange_ecdhe, tls->version,
+				cursor, &ecdhe ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not parse ServerKeyExchange: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
 	}
-	param_len = ( sizeof ( *ecdh ) + ecdh->public_len );
 
 	/* Identify named group */
-	if ( ecdh->curve_type != TLS_NAMED_CURVE_TYPE ) {
+	if ( ecdhe.curve->type != TLS_NAMED_CURVE_TYPE ) {
 		DBGC ( tls, "TLS %p unsupported curve type %d\n",
-		       tls, ecdh->curve_type );
-		DBGC_HDA ( tls, 0, data, len );
+		       tls, ecdhe.curve->type );
+		DBGC_HDA ( tls, 0, cursor->data, cursor->len );
 		return -ENOTSUP_GROUP;
 	}
-	group = tls_find_named_group ( ecdh->named_group );
+	group = tls_find_named_group ( ecdhe.curve->group );
 	if ( ! group ) {
 		DBGC ( tls, "TLS %p unsupported named group %d\n",
-		       tls, ntohs ( ecdh->named_group ) );
-		DBGC_HDA ( tls, 0, data, len );
+		       tls, ntohs ( ecdhe.curve->group ) );
+		DBGC_HDA ( tls, 0, cursor->data, cursor->len );
 		return -ENOTSUP_GROUP;
 	}
-	tls->key.group = group;
-	exchange = group->exchange;
-	DBGC ( tls, "TLS %p using named group %s\n", tls, exchange->name );
 
-	/* Generate pre-master secret */
-	if ( ( rc = tls_agree_ephemeral ( tls, ecdh->public,
-					  ecdh->public_len, 0 ) ) != 0 ) {
-		return rc;
-	}
-
-	/* Verify parameter signature */
-	if ( ( rc = tls_verify_dh_params ( tls, data, len, param_len ) ) != 0 )
-		return rc;
-
-	return 0;
-}
-
-/**
- * Transmit Client Key Exchange record using ECDHE key exchange
- *
- * @v tls		TLS connection
- * @ret rc		Return status code
- */
-static int tls_send_client_key_exchange_ecdhe ( struct tls_connection *tls ) {
-	struct tls_key_schedule *key = &tls->key;
-	struct tls_named_group *group = key->group;
-	struct exchange_algorithm *exchange = group->exchange;
-	size_t pubsize = exchange->pubsize;
-	struct {
-		uint32_t type_length;
-		uint8_t public_len;
-		uint8_t public[pubsize];
-	} __attribute__ (( packed )) key_xchg;
-	int rc;
-
-	/* Generate Client Key Exchange record */
-	key_xchg.type_length =
-		( cpu_to_le32 ( TLS_CLIENT_KEY_EXCHANGE ) |
-		  htonl ( sizeof ( key_xchg ) -
-			  sizeof ( key_xchg.type_length ) ) );
-	key_xchg.public_len = sizeof ( key_xchg.public );
-	if ( ( rc = tls_share_ephemeral ( tls, key_xchg.public ) ) != 0 )
-		return rc;
-
-	/* Transmit Client Key Exchange record */
-	if ( ( rc = tls_send_handshake ( tls, &key_xchg,
-					 sizeof ( key_xchg ) ) ) !=0 ) {
-		return rc;
-	}
+	/* Construct parameters */
+	kex->len = ( cursor->len - ecdhe.dsig.len );
+	kex->group = group;
+	kex->partner = ecdhe.point;
 
 	return 0;
 }
@@ -2752,8 +2128,649 @@ static int tls_send_client_key_exchange_ecdhe ( struct tls_connection *tls ) {
 /** Ephemeral Elliptic Curve Diffie-Hellman key exchange algorithm */
 struct tls_key_exchange_algorithm tls_ecdhe_exchange_algorithm = {
 	.name = "ecdhe",
-	.server = tls_new_server_key_exchange_ecdhe,
-	.client = tls_send_client_key_exchange_ecdhe,
+	.group = &tls_null_named_group,
+	.parse = tls_parse_ecdhe,
+	.map = tls_client_key_exchange_ecdhe_map,
+};
+
+/**
+ * Check if key exchange keys have a variable size
+ *
+ * @v tls		TLS connection
+ * @v exchange		Key exchange algorithm
+ * @ret is_variable	Key exchange keys have a variable size
+ *
+ * TLS versions 1.2 and earlier treat FFDHE public and shared keys as
+ * unsigned big-endian integers using a minimal byte representation.
+ * For all other purposes, key exchange keys have a fixed size
+ * determined by the key exchange algorithm.
+ */
+static int tls_keysize_is_variable ( struct tls_connection *tls,
+				     struct exchange_algorithm *exchange ) {
+
+	/* TLS versions 1.3 and later always have fixed-size keys */
+	if ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) )
+		return 0;
+
+	/* TLS versions 1.2 and earlier have variable-sized FFDHE keys */
+	return is_ffdhe ( exchange );
+}
+
+/******************************************************************************
+ *
+ * Key agreement
+ *
+ ******************************************************************************
+ */
+
+/**
+ * Share public key
+ *
+ * @v tls		TLS connection
+ * @v group		Named group
+ * @v public		Public key to fill in
+ * @ret rc		Return status code
+ */
+static int tls_key_share ( struct tls_connection *tls,
+			   struct tls_named_group *group,
+			   struct tls_cursor *public ) {
+	struct secure_channel *channel = &tls->channel;
+	struct exchange_algorithm *exchange = group->exchange;
+	size_t pubsize = exchange->pubsize;
+	int rc;
+
+	/* Check key length */
+	if ( pubsize != public->len ) {
+		DBGC ( tls, "TLS %p wrong public %s key size (%zd bytes)\n",
+		       tls, exchange->name, public->len );
+		return -EINVAL_KEY_EXCHANGE;
+	}
+
+	/* Share public key */
+	if ( ( rc = channel_key_share ( channel, exchange,
+					public->data ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not share public %s key: %s\n",
+		       tls, exchange->name, strerror ( rc ) );
+		return rc;
+	}
+
+	return 0;
+}
+
+/**
+ * Agree shared secret
+ *
+ * @v tls		TLS connection
+ * @v group		Named group
+ * @v partner		Partner public key
+ * @ret rc		Return status code
+ */
+static int tls_key_agree ( struct tls_connection *tls,
+			   struct tls_named_group *group,
+			   const struct tls_cursor *partner ) {
+	struct secure_channel *channel = &tls->channel;
+	struct exchange_algorithm *exchange = group->exchange;
+	size_t pubsize = exchange->pubsize;
+	uint8_t *tmp;
+	size_t pad_len;
+	int strip;
+	int rc;
+
+	/* Allocate space for potentially padded partner key */
+	tmp = zalloc ( pubsize );
+	if ( ! tmp ) {
+		rc = -ENOMEM;
+		goto err_alloc;
+	}
+
+	/* Validate partner key */
+	if ( partner->len > pubsize ) {
+		DBGC ( tls, "TLS %p overlength partner %s key:\n",
+		       tls, exchange->name );
+		DBGC_HDA ( tls, 0, partner->data, partner->len );
+		rc = -EINVAL_KEY_EXCHANGE;
+		goto err_len;
+	}
+
+	/* TLSv1.2 and earlier may require zero-padding for FFDHE keys */
+	strip = tls_keysize_is_variable ( tls, exchange );
+	pad_len = ( pubsize - partner->len );
+	if ( pad_len && ( ! strip ) ) {
+		DBGC ( tls, "TLS %p underlength partner %s key:\n",
+		       tls, exchange->name );
+		DBGC_HDA ( tls, 0, partner->data, partner->len );
+		rc = -EINVAL_KEY_EXCHANGE;
+		goto err_pad;
+	}
+	memcpy ( ( tmp + pad_len ), partner->data, partner->len );
+
+	/* Agree shared secret */
+	if ( ( rc = channel_key_agree ( channel, exchange, tmp ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not agree shared %s key: %s\n",
+		       tls, exchange->name, strerror ( rc ) );
+		goto err_agree;
+	}
+
+ err_agree:
+ err_pad:
+ err_len:
+	zfree ( tmp );
+ err_alloc:
+	return rc;
+}
+
+/**
+ * Encrypt (and implicitly bind) shared secret
+ *
+ * @v tls		TLS connection
+ * @v group		Named group
+ * @v builder		ASN.1 builder
+ * @ret rc		Return status code
+ */
+static int tls_key_encrypt ( struct tls_connection *tls,
+			     struct tls_named_group *group,
+			     struct asn1_builder *builder ) {
+	struct secure_channel *channel = &tls->channel;
+	struct exchange_algorithm *exchange = group->exchange;
+	struct pubkey_algorithm *pubkey;
+	struct x509_certificate *cert;
+	int rc;
+
+	/* Identify server certificate */
+	if ( ! tls->server.chain ) {
+		DBGC ( tls, "TLS %p has no server certificate chain\n", tls );
+		return -ENOENT_CERT;
+	}
+	cert = x509_first ( tls->server.chain );
+	if ( ! cert ) {
+		DBGC ( tls, "TLS %p has no server certificate\n", tls );
+		return -ENOENT_CERT;
+	}
+	pubkey = cert->subject.public_key.algorithm->pubkey;
+
+	/* Encrypt (and implicitly bind) shared secret */
+	if ( ( rc = channel_bind_encrypt ( channel, cert, exchange, pubkey,
+					   builder ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not encrypt %s key: %s\n",
+		       tls, exchange->name, strerror ( rc ) );
+		return rc;
+	}
+
+	return 0;
+}
+
+/**
+ * Create signature over parameters used to construct shared secret
+ *
+ * @v tls		TLS connection
+ * @v sig_hash		Signature hash algorithm
+ * @v cert		Certificate
+ * @v sig		Signature to fill in
+ * @ret rc		Return status code
+ */
+static int tls_hash_sign ( struct tls_connection *tls,
+			   struct tls_signature_hash_algorithm *sig_hash,
+			   struct x509_certificate *cert,
+			   struct asn1_builder *sig ) {
+	struct asn1_cursor *key = privkey_cursor ( tls->client.key );
+	struct pubkey_algorithm *pubkey = sig_hash->pubkey;
+	struct digest_algorithm *digest = sig_hash->digest;
+	uint8_t tbshash[digest->digestsize];
+	int rc;
+
+	/* Identify algorithms */
+	if ( ! tls_signature_hash_applies ( tls, sig_hash, cert ) ) {
+		DBGC ( tls, "TLS %p cannot use %s public key\n",
+		       tls, cert->subject.public_key.algorithm->name );
+		return -EPERM_KEY_EXCHANGE;
+	}
+	DBGC ( tls, "TLS %p signing with %s-%s\n",
+	       tls, pubkey->name, digest->name );
+
+	/* Calculate digest */
+	if ( ( rc = tlskey_tbshash ( &tls->key, &tls_client, digest,
+				     NULL, 0, tbshash ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not generate signable digest: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
+
+	/* Create signature */
+	if ( ( rc = pubkey_sign ( pubkey, key, digest, tbshash,
+				  sig ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not sign: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
+
+	return 0;
+}
+
+/**
+ * Verify signature over parameters used to construct shared secret
+ *
+ * @v tls		TLS connection
+ * @v sig_hash		Signature hash algorithm
+ * @v cert		Certificate
+ * @v params		Additional parameters
+ * @v sig		Signature
+ * @ret rc		Return status code
+ */
+static int tls_hash_verify ( struct tls_connection *tls,
+			     struct tls_signature_hash_algorithm *sig_hash,
+			     struct x509_certificate *cert,
+			     const struct tls_cursor *params,
+			     const struct asn1_cursor *sig ) {
+	struct pubkey_algorithm *pubkey = sig_hash->pubkey;
+	struct digest_algorithm *digest = sig_hash->digest;
+	uint8_t tbshash[digest->digestsize];
+	int rc;
+
+	/* Identify algorithms */
+	if ( ! tls_signature_hash_applies ( tls, sig_hash, cert ) ) {
+		DBGC ( tls, "TLS %p cannot use %s public key\n",
+		       tls, cert->subject.public_key.algorithm->name );
+		return -EPERM_KEY_EXCHANGE;
+	}
+	DBGC ( tls, "TLS %p verifying with %s-%s\n",
+	       tls, pubkey->name, digest->name );
+
+	/* Calculate digest */
+	if ( ( rc = tlskey_tbshash ( &tls->key, &tls_server, digest,
+				     params->data, params->len,
+				     tbshash ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not generate signable digest: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
+
+	/* Verify signature and bind shared secret */
+	if ( ( rc = channel_bind_verify ( &tls->channel, cert, pubkey,
+					  digest, tbshash, sig ) ) != 0 ) {
+		DBGC ( tls, "TLS %p failed signature verification: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
+
+	return 0;
+}
+
+/******************************************************************************
+ *
+ * Secure channel operations
+ *
+ ******************************************************************************
+ */
+
+/**
+ * Reset the key schedule
+ *
+ * @v channel		Secure channel
+ */
+static void tls_channel_reset ( struct secure_channel *channel ) {
+	struct tls_connection *tls =
+		container_of ( channel, struct tls_connection, channel );
+
+	/* Reset key schedule */
+	tlskey_reset ( &tls->key );
+}
+
+/**
+ * Apply a new shared secret to key schedule
+ *
+ * @v channel		Secure channel
+ * @v exchange		Key exchange algorithm
+ * @v shared		New shared secret
+ * @v accumulated	Accumulation flag to fill in
+ * @ret rc		Return status code
+ */
+static int tls_channel_apply ( struct secure_channel *channel,
+			       struct exchange_algorithm *exchange,
+			       const void *shared, int *accumulated ) {
+	struct tls_connection *tls =
+		container_of ( channel, struct tls_connection, channel );
+	size_t shared_len = exchange->sharedsize;
+	int rc;
+
+	/* Strip leading zeros if needed */
+	if ( tls_keysize_is_variable ( tls, exchange ) ) {
+		/* TLS v1.2 and earlier strip leading zeros for FFDHE
+		 *
+		 * This code can be reached only with the result from
+		 * a successful FFDHE key exchange, and so the shared
+		 * secret cannot ever end up as all zeros.
+		 */
+		while ( shared_len && ( ! *( ( const uint8_t * ) shared ) ) ) {
+			shared++;
+			shared_len--;
+		}
+		assert ( shared_len > 0 );
+	}
+	DBGC ( tls, "TLS %p shared (pre-master) secret:\n", tls );
+	DBGC_HDA ( tls, 0, shared, shared_len );
+
+	/* Apply shared secret to key schedule */
+	if ( ( rc = tlskey_apply ( &tls->key, shared, shared_len ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not apply shared secret: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
+
+	/* Set accumulation flag if applicable */
+	*accumulated = tlskey_is_accumulating ( &tls->key );
+
+	return 0;
+}
+
+/**
+ * Save a pre-shared key for future resumption of the key schedule
+ *
+ * @v channel		Secure channel
+ * @v psid		Pre-shared bound peer identity
+ * @ret rc		Return status code
+ */
+static int tls_channel_save ( struct secure_channel *channel,
+			      struct secure_preshared_identity *psid ) {
+	struct tls_connection *tls =
+		container_of ( channel, struct tls_connection, channel );
+	struct tls_session *session =
+		container_of ( psid, struct tls_session, psid );
+	struct tls_cursor *nonce = &tls->new_nonce;
+	int rc;
+
+	/* We support saving pre-shared keys only once the secure
+	 * channel has been established (since resumed connections
+	 * will not receive a certificate chain and so will have no
+	 * further opportunities to validate the bound identity).
+	 */
+	if ( ! channel_is_established ( channel ) ) {
+		DBGC ( tls, "TLS %p cannot save pre-shared key before "
+		       "channel is established\n", tls );
+		return -EPERM_SAVE;
+	}
+
+	/* Save key material */
+	if ( ( rc = tlskey_save ( &tls->key, nonce->data, nonce->len,
+				  &session->psk ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not save key material: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
+
+	return 0;
+}
+
+/**
+ * Load a pre-shared key and resume the key schedule
+ *
+ * @v channel		Secure channel
+ * @v psid		Pre-shared bound peer identity
+ * @ret rc		Return status code
+ */
+static int tls_channel_load ( struct secure_channel *channel,
+			      struct secure_preshared_identity *psid ) {
+	struct tls_connection *tls =
+		container_of ( channel, struct tls_connection, channel );
+	struct tls_session *session =
+		container_of ( psid, struct tls_session, psid );
+	int rc;
+
+	/* Load key material */
+	if ( ( rc = tlskey_load ( &tls->key, tls->extended_master_secret,
+				  &session->psk ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not load key material: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
+
+	return 0;
+}
+
+/**
+ * Verify authenticator value
+ *
+ * @v channel		Secure channel
+ * @v auth		Authenticator value
+ * @v len		Length of authenticator value
+ * @ret rc		Return status code
+ */
+static int tls_channel_verify ( struct secure_channel *channel,
+				const void *auth, size_t len ) {
+	struct tls_connection *tls =
+		container_of ( channel, struct tls_connection, channel );
+	int rc;
+
+	/* Sanity checks */
+	if ( ( len == 0 ) || ( len != tls->verify.len ) ) {
+		DBGC ( tls, "TLS %p invalid authenticator value:\n", tls );
+		DBGC_HDA ( tls, 0, auth, len );
+		return -EPERM_VERIFY;
+	}
+
+	/* Generate verification data */
+	if ( ( rc = tlskey_verify ( &tls->key, &tls_server,
+				    tls->verify.server, len ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not generate server verification: "
+		       "%s\n", tls, strerror ( rc ) );
+		return rc;
+	}
+
+	/* Verify data */
+	if ( memcmp ( tls->verify.server, auth, len ) != 0 ) {
+		DBGC ( tls, "TLS %p incorrect authenticator value:\n", tls );
+		return -EPERM_VERIFY;
+	}
+
+	return 0;
+}
+
+/** Secure channel operations */
+static struct secure_channel_operations tls_channel_ops = {
+	.reset = tls_channel_reset,
+	.apply = tls_channel_apply,
+	.save = tls_channel_save,
+	.load = tls_channel_load,
+	.verify = tls_channel_verify,
+};
+
+/******************************************************************************
+ *
+ * Session management
+ *
+ ******************************************************************************
+ */
+
+/**
+ * Set a random session ID
+ *
+ * @v tls		TLS connection
+ *
+ * The session ID will be generated deterministically using the
+ * per-connection ephemeral secret and will therefore be guaranteed to
+ * differ between connections (including restarted connections).
+ */
+static void tls_set_session_id ( struct tls_connection *tls ) {
+	struct tls_session *session = tls->session;
+
+	/* Generate session ID */
+	tls_random ( tls, session->id.data, sizeof ( session->id.data ) );
+	session->id.len = sizeof ( session->id.data );
+}
+
+/**
+ * Find or create session for TLS connection
+ *
+ * @v tls		TLS connection
+ * @v name		Server name
+ * @ret rc		Return status code
+ */
+static int tls_session ( struct tls_connection *tls, const char *name ) {
+	struct tls_session *session;
+	char *name_copy;
+	int rc;
+
+	/* Find existing matching session, if any */
+	list_for_each_entry ( session, &tls_sessions, list ) {
+		if ( ( strcmp ( name, session->name ) == 0 ) &&
+		     ( tls->server.root == session->root ) &&
+		     ( tls->client.key == session->key ) ) {
+			ref_get ( &session->refcnt );
+			tls->session = session;
+			DBGC ( tls, "TLS %p joining %s session %s:\n", tls,
+			       ( session->ticket.len ? "stateless" :
+				 "stateful" ), name );
+			DBGC_HDA ( tls, 0, session->id.data, session->id.len );
+			return 0;
+		}
+	}
+
+	/* Create new session */
+	session = zalloc ( sizeof ( *session ) + strlen ( name )
+			   + 1 /* NUL */ );
+	if ( ! session ) {
+		rc = -ENOMEM;
+		goto err_alloc;
+	}
+	ref_init ( &session->refcnt, free_tls_session );
+	name_copy = ( ( ( void * ) session ) + sizeof ( *session ) );
+	strcpy ( name_copy, name );
+	session->name = name_copy;
+	session->root = x509_root_get ( tls->server.root );
+	session->key = privkey_get ( tls->client.key );
+	INIT_LIST_HEAD ( &session->conn );
+
+	/* Generate random initial session ID */
+	tls->session = session;
+	tls_set_session_id ( tls );
+	DBGC ( tls, "TLS %p created session %s:\n", tls, name );
+	DBGC_HDA ( tls, 0, session->id.data, session->id.len );
+
+	/* Add to session cache */
+	ref_get ( &session->refcnt );
+	list_add ( &session->list, &tls_sessions );
+
+	return 0;
+
+	ref_put ( &session->refcnt );
+ err_alloc:
+	return rc;
+}
+
+/**
+ * Save session for future resumption
+ *
+ * @v tls		TLS connection
+ * @ret rc		Return status code
+ */
+static int tls_save ( struct tls_connection *tls ) {
+	struct tls_session *session = tls->session;
+	const char *name = session->name;
+	int rc;
+
+	/* Sanity check */
+	assert ( tls->new_id.len || tls->new_ticket.len );
+
+	/* Clear any existing session state */
+	tls_set_session_id ( tls );
+	zfree ( session->ticket.data );
+	session->ticket.data = NULL;
+	session->ticket.len = 0;
+
+	/* Save pre-shared key and peer identity */
+	if ( ( rc = channel_save ( &tls->channel, &session->psid ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not save: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
+
+	/* Record new session ID, if provided */
+	if ( tls->new_id.len )
+		memcpy ( &session->id, &tls->new_id, sizeof ( session->id ) );
+	DBGC ( tls, "TLS %p %s session %s:\n",
+	       tls, ( tls->new_id.len ? "saved stateful" : "reset" ), name );
+	DBGC_HDA ( tls, 0, session->id.data, session->id.len );
+
+	/* Record (and consume) new session ticket, if provided */
+	if ( tls->new_ticket.len ) {
+		session->ticket.data = tls->new_ticket.data;
+		session->ticket.len = tls->new_ticket.len;
+		tls->new_ticket.data = NULL;
+		tls->new_ticket.len = 0;
+		DBGC ( tls, "TLS %p saved stateless session %s:\n",
+		       tls, name );
+		DBGC_HDA ( tls, 0, session->ticket.data,
+			   session->ticket.len );
+	}
+
+	/* Record creation time */
+	session->created = currticks();
+
+	/* Record new session ticket age addend */
+	session->age = tls->new_age;
+
+	/* Consume new session nonce, if provided */
+	zfree ( tls->new_nonce.data );
+	tls->new_nonce.data = NULL;
+	tls->new_nonce.len = 0;
+
+	return 0;
+}
+
+/**
+ * Resume session
+ *
+ * @v tls		TLS connection
+ * @ret rc		Return status code
+ */
+static int tls_resume ( struct tls_connection *tls ) {
+	struct tls_session *session = tls->session;
+	int rc;
+
+	DBGC ( tls, "TLS %p resuming %s session %s\n",
+	       tls, ( session->ticket.len ? "stateless" : "stateful" ),
+	       session->name );
+
+	/* Load pre-shared key and peer identity */
+	if ( ( rc = channel_load ( &tls->channel, &session->psid ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not resume: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
+
+	return 0;
+}
+
+/**
+ * Discard a cached session
+ *
+ * @ret discarded	Number of cached items discarded
+ */
+static unsigned int tls_discard ( void ) {
+	struct tls_session *session;
+
+	/* Discard any session for which the only reference is held by
+	 * the cache itself.
+	 */
+	list_for_each_entry ( session, &tls_sessions, list ) {
+
+		/* Skip sessions for which another reference is held */
+		if ( session->refcnt.count > 0 )
+			continue;
+
+		/* Discard session */
+		DBGC ( &tls_sessions, "TLS discarding session %s\n",
+		       session->name );
+		list_del ( &session->list );
+		ref_put ( &session->refcnt );
+		return 1;
+	}
+
+	return 0;
+}
+
+/** Session cache discarder */
+struct cache_discarder tls_discarder __cache_discarder ( CACHE_NORMAL ) = {
+	.discard = tls_discard,
 };
 
 /******************************************************************************
@@ -2797,8 +2814,11 @@ static void tls_restart ( struct tls_connection *tls ) {
 	assert ( ! is_pending ( &tls->server.negotiation ) );
 	assert ( ! is_pending ( &tls->server.validation ) );
 
-	/* Reset ephemeral master secret */
-	tls_regenerate_ephemeral_master ( tls );
+	/* Reset secure channel */
+	channel_reopen ( &tls->channel );
+
+	/* Reset cipher suite (leaving ciphers intact) */
+	tls->suite = &tls_cipher_suite_null;
 
 	/* (Re)start negotiation */
 	tls->tx.pending = TLS_TX_CLIENT_HELLO;
@@ -2808,18 +2828,127 @@ static void tls_restart ( struct tls_connection *tls ) {
 }
 
 /**
+ * Establish secure channel
+ *
+ * @v tls		TLS connection
+ * @ret rc		Return status code
+ */
+static int tls_establish ( struct tls_connection *tls ) {
+	struct tls_session *session = tls->session;
+	int rc;
+
+	/* Establish channel as trusted for server name */
+	if ( ( rc = channel_establish ( &tls->channel, session->name,
+					tls->server.root ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not establish channel: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
+
+	/* Save session for future resumption, if applicable */
+	if ( tls->new_id.len || tls->new_ticket.len )
+		tls_save ( tls );
+
+	/* Move to end of session's connection list and allow other
+	 * connections to start making progress.
+	 */
+	list_del ( &tls->list );
+	list_add_tail ( &tls->list, &session->conn );
+	tls_tx_resume_all ( session );
+
+	/* Send notification of a window change */
+	xfer_window_changed ( &tls->plainstream );
+
+	return 0;
+}
+
+/**
+ * Allocate Handshake record
+ *
+ * @v tls		TLS connection
+ * @v cursor		Cursor to hold handshake message
+ * @v type		Record type
+ * @ret iobuf		I/O buffer, or NULL on error
+ */
+static struct io_buffer * tls_alloc_handshake ( struct tls_connection *tls,
+						struct tls_cursor *cursor,
+						unsigned int type ) {
+	union tls_handshake_header *handshake;
+	struct io_buffer *iobuf;
+
+	/* Allocate I/O buffer */
+	iobuf = tls_alloc_iob ( tls, sizeof ( *handshake ) + cursor->len );
+	if ( ! iobuf )
+		return NULL;
+
+	/* Construct handshake header */
+	handshake = iob_put ( iobuf, sizeof ( *handshake ) );
+	handshake->type_len = htonl ( cursor->len );
+	handshake->type = type;
+
+	/* Construct space for handshake message */
+	cursor->data = iob_put ( iobuf, cursor->len );
+
+	return iobuf;
+}
+
+/**
  * Transmit Handshake record
  *
  * @v tls		TLS connection
- * @v data		Plaintext record
- * @v len		Length of plaintext record
+ * @v iobuf		I/O buffer
  * @ret rc		Return status code
  */
 static int tls_send_handshake ( struct tls_connection *tls,
-				const void *data, size_t len ) {
+				struct io_buffer *iobuf ) {
+	const union tls_handshake_header *handshake;
+	int rc;
+
+	/* Sanity check */
+	assert ( iob_len ( iobuf ) >= sizeof ( *handshake ) );
+	handshake = iobuf->data;
+
+	/* Add to transcript digest if this handshake contributes to
+	 * the client negotiation (i.e. if client negotiation is still
+	 * pending).
+	 *
+	 * Always add Certificate and Certificate Verify handshakes
+	 * (which may be used for post-handshake authentication after
+	 * both ends have completed negotiation).
+	 */
+	if ( is_pending ( &tls->client.negotiation ) ||
+	     ( handshake->type == TLS_CERTIFICATE ) ||
+	     ( handshake->type == TLS_CERTIFICATE_VERIFY ) ) {
+		tls_add_handshake ( tls, iobuf->data, iob_len ( iobuf ) );
+	}
 
 	/* Send record */
-	return tls_send_plaintext ( tls, TLS_TYPE_HANDSHAKE, data, len );
+	if ( ( rc = tls_send_record ( tls, TLS_TYPE_HANDSHAKE,
+				      iob_disown ( iobuf ) ) ) != 0 ) {
+		return rc;
+	}
+
+	return 0;
+}
+
+/**
+ * Add Handshake record to transcript digest (without transmitting)
+ *
+ * @v tls		TLS connection
+ * @v iobuf		I/O buffer
+ * @ret rc		Return status code
+ */
+static int tls_replay_handshake ( struct tls_connection *tls,
+				  struct io_buffer *iobuf ) {
+
+	/* Add to transcript digest */
+	assert ( is_pending ( &tls->client.negotiation ) );
+	tls_add_handshake ( tls, iobuf->data, iob_len ( iobuf ) );
+
+	/* Free I/O buffer */
+	free_iob ( iobuf );
+
+	return 0;
 }
 
 /**
@@ -2831,179 +2960,237 @@ static int tls_send_handshake ( struct tls_connection *tls,
  */
 static int tls_client_hello ( struct tls_connection *tls,
 			      int ( * action ) ( struct tls_connection *tls,
-						 const void *data,
-						 size_t len ) ) {
+						 struct io_buffer *iobuf ) ) {
 	struct tls_session *session = tls->session;
-	size_t name_len = strlen ( session->name );
-	struct {
-		uint16_t type;
-		uint16_t len;
-		struct {
-			uint16_t len;
-			struct {
-				uint8_t type;
-				uint16_t len;
-				uint8_t name[name_len];
-			} __attribute__ (( packed )) list[1];
-		} __attribute__ (( packed )) data;
-	} __attribute__ (( packed )) *server_name_ext;
-	struct {
-		uint16_t type;
-		uint16_t len;
-		struct {
-			uint8_t max;
-		} __attribute__ (( packed )) data;
-	} __attribute__ (( packed )) *max_fragment_length_ext;
-	struct {
-		uint16_t type;
-		uint16_t len;
-		struct {
-			uint16_t len;
-			uint16_t code[TLS_NUM_SIG_HASH_ALGORITHMS];
-		} __attribute__ (( packed )) data;
-	} __attribute__ (( packed )) *signature_algorithms_ext;
-	struct {
-		uint16_t type;
-		uint16_t len;
-		struct {
-			uint8_t len;
-			uint8_t data[ tls->secure_renegotiation ?
-				      sizeof ( tls->verify.client ) :0 ];
-		} __attribute__ (( packed )) data;
-	} __attribute__ (( packed )) *renegotiation_info_ext;
-	struct {
-		uint16_t type;
-		uint16_t len;
-		struct {
-			uint8_t data[session->ticket_len];
-		} __attribute__ (( packed )) data;
-	} __attribute__ (( packed )) *session_ticket_ext;
-	struct {
-		uint16_t type;
-		uint16_t len;
-		struct {
-			uint16_t len;
-			uint16_t code[TLS_NUM_NAMED_GROUPS];
-		} __attribute__ (( packed )) data;
-	} __attribute__ (( packed )) *named_group_ext;
-	struct {
-		uint16_t type;
-		uint16_t len;
-	} __attribute__ (( packed )) *extended_master_secret_ext;
-	struct {
-		typeof ( *server_name_ext ) server_name;
-		typeof ( *max_fragment_length_ext ) max_fragment_length;
-		typeof ( *signature_algorithms_ext ) signature_algorithms;
-		typeof ( *renegotiation_info_ext ) renegotiation_info;
-		typeof ( *session_ticket_ext ) session_ticket;
-		typeof ( *extended_master_secret_ext ) extended_master_secret;
-		typeof ( *named_group_ext )
-			named_group[TLS_NUM_NAMED_GROUPS ? 1 : 0];
-	} __attribute__ (( packed )) *extensions;
-	struct {
-		uint32_t type_length;
-		uint16_t version;
-		uint8_t random[32];
-		uint8_t session_id_len;
-		uint8_t session_id[tls->session_id_len];
-		uint16_t cipher_suite_len;
-		uint16_t cipher_suites[TLS_NUM_CIPHER_SUITES];
-		uint8_t compression_methods_len;
-		uint8_t compression_methods[1];
-		uint16_t extensions_len;
-		typeof ( *extensions ) extensions;
-	} __attribute__ (( packed )) hello;
-	struct tls_cipher_suite *suite;
 	struct tls_signature_hash_algorithm *sighash;
+	struct tls_cipher_suite *suite;
 	struct tls_named_group *group;
+	struct {
+		struct tls_client_hello hello;
+		struct tls_psk_binder_entry binder;
+		struct tls_named_group_list groups;
+		struct tls_psk_identity identity;
+		struct tls_key_share_entry key;
+		struct tls_key_share_client_hello keys;
+		struct tls_server_name name;
+		struct tls_server_name_list names;
+		struct tls_offered_psks psks;
+		struct tls_psk_key_exchange_modes pskmodes;
+		struct tls_renegotiation_info reneg;
+		struct tls_signature_scheme_list sigs;
+		struct tls_supported_versions supvers;
+	} s;
+	struct tls_client_hello *hello = &s.hello;
+	struct tls_psk_binder_entry *binder = &s.binder;
+	struct tls_named_group_list *groups = &s.groups;
+	struct tls_psk_identity *identity = &s.identity;
+	struct tls_key_share_entry *key = &s.key;
+	struct tls_key_share_client_hello *keys = &s.keys;
+	struct tls_server_name *name = &s.name;
+	struct tls_server_name_list *names = &s.names;
+	struct tls_offered_psks *psks = &s.psks;
+	struct tls_psk_key_exchange_modes *pskmodes = &s.pskmodes;
+	struct tls_renegotiation_info *reneg = &s.reneg;
+	struct tls_signature_scheme_list *sigs = &s.sigs;
+	struct tls_supported_versions *supvers = &s.supvers;
+	typeof ( hello->ext ) *ext = &hello->ext;
+	struct tls_cursor cursor;
+	struct io_buffer *iobuf;
+	uint16_t *code;
+	uint8_t *compression;
+	uint8_t *pskmode;
+	uint8_t *frag;
+	uint8_t empty[0];
+	size_t bind_len;
+	unsigned long elapsed;
+	unsigned int version;
 	unsigned int i;
+	int rc;
 
-	/* Construct record */
-	memset ( &hello, 0, sizeof ( hello ) );
-	hello.type_length = ( cpu_to_le32 ( TLS_CLIENT_HELLO ) |
-			      htonl ( sizeof ( hello ) -
-				      sizeof ( hello.type_length ) ) );
-	hello.version = htons ( TLS_VERSION_MAX );
-	memcpy ( &hello.random, &tls->client.random, sizeof ( hello.random ) );
-	hello.session_id_len = tls->session_id_len;
-	memcpy ( hello.session_id, tls->session_id,
-		 sizeof ( hello.session_id ) );
-	hello.cipher_suite_len = htons ( sizeof ( hello.cipher_suites ) );
+	/* Initialise data structures */
+	memset ( &s, 0, sizeof ( s ) );
+	version = tls->version;
+
+	/* Prepare ServerNameList extension */
+	name->name.data = ( ( void * ) session->name );
+	name->name.len = strlen ( session->name );
+	tls_size ( tls_server_name, version, name, &names->list );
+	tls_size ( tls_server_name_list, version, names, &ext->names );
+
+	/* Prepare SupportedVersions extension */
+	supvers->list.len = ( TLS_NUM_VERSIONS * sizeof ( *code ) );
+	tls_size ( tls_supported_versions, version, supvers, &ext->supvers );
+
+	/* Prepare SignatureSchemeList extension */
+	sigs->list.len = ( TLS_NUM_SIG_HASH_ALGORITHMS * sizeof ( *code ) );
+	tls_size ( tls_signature_scheme_list, version, sigs, &ext->sigs );
+
+	/* Prepare NamedGroupList extension */
+	groups->list.len = ( TLS_NUM_NAMED_GROUPS * sizeof ( *code ) );
+	tls_size ( tls_named_group_list, version, groups, &ext->groups );
+	if ( ! groups->list.len )
+		ext->groups.len = 0;
+
+	/* Prepare PskKeyExchangeModes extension */
+	pskmodes->list.len = sizeof ( *pskmode );
+	tls_size ( tls_psk_key_exchange_modes, version, pskmodes,
+		   &ext->pskmodes );
+
+	/* Prepare ExtendedMasterSecret extension */
+	ext->ems.data = empty;
+
+	/* Prepare PostHandshakeAuth extension */
+	ext->postauth.data = empty;
+
+	/* Prepare MaxFragmentLength extension */
+	ext->frag.len = sizeof ( *frag );
+
+	/* Prepare Cookie extension */
+	ext->cookie.data = tls->cookie.data;
+	ext->cookie.len = tls->cookie.len;
+
+	/* Prepare RenegotiationInfo extension */
+	reneg->verify.data = tls->verify.client;
+	reneg->verify.len = tls->verify.len;
+	if ( ! tls->secure_renegotiation )
+		reneg->verify.len = 0;
+	tls_size ( tls_renegotiation_info, version, reneg, &ext->reneg );
+
+	/* Prepare SessionTicket extension */
+	ext->ticket.data = session->ticket.data;
+	ext->ticket.len = session->ticket.len;
+	if ( ! session->ticket.len )
+		ext->ticket.data = empty;
+
+	/* Prepare PreSharedKey extension */
+	if ( session->psk.binder_len ) {
+		identity->identity.data = session->ticket.data;
+		identity->identity.len = session->ticket.len;
+		tls_size ( tls_psk_identity, version, identity,
+			   &psks->identities );
+		binder->binder.len = session->psk.binder_len;
+		tls_size ( tls_psk_binder_entry, version, binder,
+			   &psks->binders );
+		tls_size ( tls_offered_psks, version, psks, &ext->psks );
+	}
+
+	/* Prepare KeyShareClientHello extension */
+	key->group = &tls->group->code;
+	key->public.len = tls->group->exchange->pubsize;
+	tls_size ( tls_key_share_entry, version, key, &keys->list );
+	if ( ! key->public.len )
+		keys->list.len = 0;
+	tls_size ( tls_key_share_client_hello, version, keys, &ext->keys );
+
+	/* Prepare ClientHello structure */
+	hello->session_id.data = session->id.data;
+	hello->session_id.len = session->id.len;
+	hello->suites.len = ( TLS_NUM_CIPHER_SUITES * sizeof ( *code ) );
+	hello->compression.len = sizeof ( *compression );
+	if ( ( rc = tls_size ( tls_client_hello, version, hello,
+			       &cursor ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not size ClientHello: %s\n",
+		       tls, strerror ( rc ) );
+		goto err_size;
+	}
+
+	/* Allocate I/O buffer */
+	iobuf = tls_alloc_handshake ( tls, &cursor, TLS_CLIENT_HELLO );
+	if ( ! iobuf ) {
+		rc = -ENOMEM;
+		goto err_alloc;
+	}
+
+	/* Build ClientHello structure */
+	tls_build ( tls_client_hello, version, hello, &cursor );
+	hello->a->version = htons ( TLS_LEGACY_VERSION_MAX );
+	tls_nonce ( tls, ( ( struct tls_random * ) hello->a->random ) );
+	code = hello->suites.data;
 	i = 0 ; for_each_table_entry ( suite, TLS_CIPHER_SUITES )
-		hello.cipher_suites[i++] = suite->code;
-	hello.compression_methods_len = sizeof ( hello.compression_methods );
-	hello.extensions_len = htons ( sizeof ( hello.extensions ) );
-	extensions = &hello.extensions;
+		code[i++] = suite->code;
 
-	/* Construct server name extension */
-	server_name_ext = &extensions->server_name;
-	server_name_ext->type = htons ( TLS_SERVER_NAME );
-	server_name_ext->len = htons ( sizeof ( server_name_ext->data ) );
-	server_name_ext->data.len
-		= htons ( sizeof ( server_name_ext->data.list ) );
-	server_name_ext->data.list[0].type = TLS_SERVER_NAME_HOST_NAME;
-	server_name_ext->data.list[0].len
-		= htons ( sizeof ( server_name_ext->data.list[0].name ) );
-	memcpy ( server_name_ext->data.list[0].name, session->name,
-		 sizeof ( server_name_ext->data.list[0].name ) );
+	/* Build ServerNameList extension */
+	tls_build ( tls_server_name_list, version, names, &ext->names );
+	tls_build ( tls_server_name, version, name, &names->list );
 
-	/* Construct maximum fragment length extension */
-	max_fragment_length_ext = &extensions->max_fragment_length;
-	max_fragment_length_ext->type = htons ( TLS_MAX_FRAGMENT_LENGTH );
-	max_fragment_length_ext->len
-		= htons ( sizeof ( max_fragment_length_ext->data ) );
-	max_fragment_length_ext->data.max = TLS_MAX_FRAGMENT_LENGTH_VALUE;
+	/* Build SupportedVersions extension */
+	tls_build ( tls_supported_versions, version, supvers, &ext->supvers );
+	code = supvers->list.data;
+	for ( i = 0 ; i < TLS_NUM_VERSIONS ; i++ )
+		code[i] = htons ( TLS_VERSION_MAX - i );
 
-	/* Construct supported signature algorithms extension */
-	signature_algorithms_ext = &extensions->signature_algorithms;
-	signature_algorithms_ext->type = htons ( TLS_SIGNATURE_ALGORITHMS );
-	signature_algorithms_ext->len
-		= htons ( sizeof ( signature_algorithms_ext->data ) );
-	signature_algorithms_ext->data.len
-		= htons ( sizeof ( signature_algorithms_ext->data.code ) );
+	/* Build SignatureSchemeList extension */
+	tls_build ( tls_signature_scheme_list, version, sigs, &ext->sigs );
+	code = sigs->list.data;
 	i = 0 ; for_each_table_entry ( sighash, TLS_SIG_HASH_ALGORITHMS )
-		signature_algorithms_ext->data.code[i++] = sighash->code;
+		code[i++] = sighash->code;
 
-	/* Construct renegotiation information extension */
-	renegotiation_info_ext = &extensions->renegotiation_info;
-	renegotiation_info_ext->type = htons ( TLS_RENEGOTIATION_INFO );
-	renegotiation_info_ext->len
-		= htons ( sizeof ( renegotiation_info_ext->data ) );
-	renegotiation_info_ext->data.len
-		= sizeof ( renegotiation_info_ext->data.data );
-	memcpy ( renegotiation_info_ext->data.data, tls->verify.client,
-		 sizeof ( renegotiation_info_ext->data.data ) );
-
-	/* Construct session ticket extension */
-	session_ticket_ext = &extensions->session_ticket;
-	session_ticket_ext->type = htons ( TLS_SESSION_TICKET );
-	session_ticket_ext->len
-		= htons ( sizeof ( session_ticket_ext->data ) );
-	memcpy ( session_ticket_ext->data.data, session->ticket,
-		 sizeof ( session_ticket_ext->data.data ) );
-
-	/* Construct extended master secret extension */
-	extended_master_secret_ext = &extensions->extended_master_secret;
-	extended_master_secret_ext->type
-		= htons ( TLS_EXTENDED_MASTER_SECRET );
-	extended_master_secret_ext->len = 0;
-
-	/* Construct named groups extension, if applicable */
-	if ( sizeof ( extensions->named_group ) ) {
-		named_group_ext = &extensions->named_group[0];
-		named_group_ext->type = htons ( TLS_NAMED_GROUP );
-		named_group_ext->len
-			= htons ( sizeof ( named_group_ext->data ) );
-		named_group_ext->data.len
-			= htons ( sizeof ( named_group_ext->data.code ) );
+	/* Build NamedGroupList extension */
+	if ( ext->groups.len ) {
+		tls_build ( tls_named_group_list, version, groups,
+			    &ext->groups );
+		code = groups->list.data;
 		i = 0 ; for_each_table_entry ( group, TLS_NAMED_GROUPS ) {
 			if ( group->code )
-				named_group_ext->data.code[i++] = group->code;
+				code[i++] = group->code;
 		}
 		assert ( i == TLS_NUM_NAMED_GROUPS );
 	}
 
-	return action ( tls, &hello, sizeof ( hello ) );
+	/* Build PskKeyExchangeModes extension  */
+	tls_build ( tls_psk_key_exchange_modes, version, pskmodes,
+		    &ext->pskmodes );
+	pskmode = pskmodes->list.data;
+	*pskmode = TLS_PSK_MODE_DHE_KE;
+
+	/* Build MaxFragmentLength extension */
+	frag = ext->frag.data;
+	*frag = TLS_MAX_FRAGMENT_LENGTH_VALUE;
+
+	/* Build RenegotiationInfo extension */
+	tls_build ( tls_renegotiation_info, version, reneg, &ext->reneg );
+
+	/* Build PreSharedKey extension */
+	tls_build ( tls_offered_psks, version, psks, &ext->psks );
+	tls_build ( tls_psk_identity, version, identity, &psks->identities );
+	tls_build ( tls_psk_binder_entry, version, binder, &psks->binders );
+
+	/* Build KeyShareClientHello extension */
+	tls_build ( tls_key_share_client_hello, version, keys, &ext->keys );
+	if ( keys->list.len ) {
+		tls_build ( tls_key_share_entry, version, key, &keys->list );
+		if ( ( rc = tls_key_share ( tls, tls->group,
+					    &key->public ) ) != 0 ) {
+			goto err_key;
+		}
+	}
+
+	/* Calculate pre-shared key binder, if applicable */
+	if ( binder->binder.len ) {
+		elapsed = ( tls->started - session->created );
+		*identity->age = htonl ( session->age +
+					 ( elapsed / TICKS_PER_MS ) );
+		bind_len = ( ( psks->identities.data - iobuf->data ) +
+			     psks->identities.len );
+		if ( ( rc = tlskey_bind ( &session->psk, iobuf->data, bind_len,
+					  binder->binder.data ) ) != 0 ) {
+			DBGC ( tls, "TLS %p could not bind pre-shared key: "
+			       "%s\n", tls, strerror ( rc ) );
+			goto err_bind;
+		}
+	}
+
+	/* Transmit (or digest) record */
+	if ( ( rc = action ( tls, iob_disown ( iobuf ) ) ) != 0 )
+		goto err_action;
+
+ err_bind:
+ err_action:
+ err_key:
+	free_iob ( iobuf );
+ err_alloc:
+ err_size:
+	return rc;
 }
 
 /**
@@ -3025,53 +3212,88 @@ static int tls_send_client_hello ( struct tls_connection *tls ) {
  */
 static int tls_send_certificate ( struct tls_connection *tls ) {
 	struct {
-		tls24_t length;
-		uint8_t data[0];
-	} __attribute__ (( packed )) *certificate;
-	struct {
-		uint32_t type_length;
-		tls24_t length;
-		typeof ( *certificate ) certificates[0];
-	} __attribute__ (( packed )) *certificates;
+		struct tls_certificate certificate;
+		struct tls_certificate_entry entry;
+	} s;
+	struct tls_certificate *certificate = &s.certificate;
+	struct tls_certificate_entry *entry = &s.entry;
+	struct tls_cursor cursor;
+	struct tls_cursor *next;
 	struct x509_link *link;
 	struct x509_certificate *cert;
 	struct io_buffer *iobuf;
-	size_t len;
+	unsigned int version;
+	int rc;
 
-	/* Calculate length of client certificates */
-	len = 0;
+	/* Initialise data structures */
+	memset ( &s, 0, sizeof ( s ) );
+	version = tls->version;
+
+	/* Sanity check */
+	if ( ! tls->client.chain ) {
+		DBGC ( tls, "TLS %p has no client certificate chain\n", tls );
+		rc = -ENOENT_CERT;
+		goto err_chain;
+	}
+
+	/* Prepare Certificate */
+	certificate->context.data = tls->client.context.data;
+	certificate->context.len = tls->client.context.len;
 	list_for_each_entry ( link, &tls->client.chain->links, list ) {
 		cert = link->cert;
-		len += ( sizeof ( *certificate ) + cert->raw.len );
 		DBGC ( tls, "TLS %p sending client certificate %s\n",
 		       tls, x509_name ( cert ) );
+		entry->cert.len = cert->raw.len;
+		if ( ( rc = tls_size ( tls_certificate_entry, version,
+				       entry, &cursor ) ) != 0 ) {
+			DBGC ( tls, "TLS %p could not size CertificateEntry: "
+			       "%s\n", tls, strerror ( rc ) );
+			goto err_size;
+		}
+		certificate->list.len += cursor.len;
+	}
+	if ( ( rc = tls_size ( tls_certificate, version, certificate,
+			       &cursor ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not size Certificate: %s\n",
+		       tls, strerror ( rc ) );
+		goto err_size;
 	}
 
-	/* Allocate storage for Certificate record (which may be too
-	 * large for the stack).
-	 */
-	iobuf = tls_alloc_iob ( tls, ( sizeof ( *certificates ) + len ) );
-	if ( ! iobuf )
-		return -ENOMEM_CERTIFICATE;
+	/* Allocate I/O buffer */
+	iobuf = tls_alloc_handshake ( tls, &cursor, TLS_CERTIFICATE );
+	if ( ! iobuf ) {
+		rc = -ENOMEM;
+		goto err_alloc;
+	}
 
-	/* Populate record */
-	certificates = iob_put ( iobuf, sizeof ( *certificates ) );
-	certificates->type_length =
-		( cpu_to_le32 ( TLS_CERTIFICATE ) |
-		  htonl ( sizeof ( *certificates ) + len -
-			  sizeof ( certificates->type_length ) ) );
-	tls_set_uint24 ( &certificates->length, len );
+	/* Build Certificate */
+	tls_build ( tls_certificate, version, certificate, &cursor );
+	next = &certificate->list;
 	list_for_each_entry ( link, &tls->client.chain->links, list ) {
 		cert = link->cert;
-		certificate = iob_put ( iobuf, sizeof ( *certificate ) );
-		tls_set_uint24 ( &certificate->length, cert->raw.len );
-		memcpy ( iob_put ( iobuf, cert->raw.len ), cert->raw.data,
-			 cert->raw.len );
+		entry->cert.data = ( ( void * ) cert->raw.data );
+		entry->cert.len = cert->raw.len;
+		entry->next.len = 0;
+		tls_build ( tls_certificate_entry, version, entry, next );
+		next = &entry->next;
 	}
+	assert ( next->data == iobuf->tail );
 
 	/* Transmit record */
-	return tls_send_record ( tls, TLS_TYPE_HANDSHAKE,
-				 iob_disown ( iobuf ) );
+	if ( ( rc = tls_send_handshake ( tls, iob_disown ( iobuf ) ) ) != 0 )
+		goto err_send;
+
+	/* Free certificate request context (if any) */
+	zfree ( tls->client.context.data );
+	tls->client.context.data = NULL;
+	tls->client.context.len = 0;
+
+ err_send:
+	free_iob ( iobuf );
+ err_alloc:
+ err_size:
+ err_chain:
+	return rc;
 }
 
 /**
@@ -3081,28 +3303,70 @@ static int tls_send_certificate ( struct tls_connection *tls ) {
  * @ret rc		Return status code
  */
 static int tls_send_client_key_exchange ( struct tls_connection *tls ) {
-	struct tls_cipherspec *cipherspec = &tls->tx.cipherspec.pending;
-	struct tls_cipher_suite *suite = cipherspec->suite;
+	struct asn1_builder builder = { NULL, 0 };
+	struct tls_cipher_suite *suite = tls->suite;
+	struct tls_named_group *group = tls->group;
+	struct exchange_algorithm *exchange = group->exchange;
+	const uint8_t *map = suite->exchange->map;
+	union tls_client_key_exchange kex;
+	struct tls_cursor cursor;
+	struct io_buffer *iobuf;
 	int rc;
 
-	/* Transmit Client Key Exchange record via key exchange algorithm */
-	if ( ( rc = suite->exchange->client ( tls ) ) != 0 ) {
-		DBGC ( tls, "TLS %p could not exchange keys: %s\n",
-		       tls, strerror ( rc ) );
-		return rc;
+	/* Encrypt (and implicitly bind) shared secret, if applicable */
+	if ( is_key_transport ( exchange ) ) {
+		if ( ( rc = tls_key_encrypt ( tls, group, &builder ) ) != 0 )
+			goto err_encrypt;
+		kex.cursor.data = builder.data;
+		kex.cursor.len = builder.len;
+	} else {
+		kex.cursor.data = NULL;
+		kex.cursor.len = exchange->pubsize;
 	}
+
+	/* Prepare ClientKeyExchange structure */
+	if ( ( rc = tls_size_map ( map, tls->version, kex.desc,
+				   &cursor ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not size ClientKeyExchange: %s\n",
+		       tls, strerror ( rc ) );
+		goto err_size;
+	}
+
+	/* Allocate I/O buffer */
+	iobuf = tls_alloc_handshake ( tls, &cursor, TLS_CLIENT_KEY_EXCHANGE );
+	if ( ! iobuf ) {
+		rc = -ENOMEM;
+		goto err_alloc;
+	}
+
+	/* Build ClientKeyExchange structure */
+	tls_build_map ( map, tls->version, kex.desc, &cursor );
+	if ( ( ! is_key_transport ( exchange ) ) &&
+	     ( ( rc = tls_key_share ( tls, group, &kex.cursor ) ) != 0 ) ) {
+		goto err_share;
+	}
+
+	/* Transmit record */
+	if ( ( rc = tls_send_handshake ( tls, iob_disown ( iobuf ) ) ) != 0 )
+		goto err_send;
 
 	/* Generate master secret */
-	tls_generate_master_secret ( tls );
-
-	/* Generate keys from master secret */
-	if ( ( rc = tls_generate_keys ( tls ) ) != 0 ) {
-		DBGC ( tls, "TLS %p could not generate keys: %s\n",
+	if ( ( rc = tlskey_master ( &tls->key,
+				    tls->extended_master_secret ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not generate master secret: %s\n",
 		       tls, strerror ( rc ) );
-		return rc;
+		goto err_master;
 	}
 
-	return 0;
+ err_master:
+ err_send:
+ err_share:
+	free_iob ( iobuf );
+ err_alloc:
+ err_size:
+ err_encrypt:
+	zfree ( builder.data );
+	return rc;
 }
 
 /**
@@ -3112,76 +3376,95 @@ static int tls_send_client_key_exchange ( struct tls_connection *tls ) {
  * @ret rc		Return status code
  */
 static int tls_send_certificate_verify ( struct tls_connection *tls ) {
-	struct digest_algorithm *digest = tls->key.digest;
-	struct x509_certificate *cert = x509_first ( tls->client.chain );
-	struct pubkey_algorithm *pubkey = cert->signature_algorithm->pubkey;
-	struct asn1_cursor *key = privkey_cursor ( tls->client.key );
-	uint8_t digest_out[ digest->digestsize ];
-	struct tls_signature_hash_algorithm *sig_hash = NULL;
 	struct asn1_builder builder = { NULL, 0 };
+	struct tls_signature_hash_algorithm *sig_hash;
+	struct tls_signature_hash_algorithm tmp;
+	struct tls_digitally_signed dsig;
+	struct x509_certificate *cert;
+	struct tls_cursor cursor;
+	struct io_buffer *iobuf;
 	int rc;
 
-	/* Generate digest to be signed */
-	tls_verify_handshake ( tls, digest_out );
+	/* Identify client certificate */
+	if ( ! tls->client.chain ) {
+		DBGC ( tls, "TLS %p has no client certificate chain\n", tls );
+		rc = -ENOENT_CERT;
+		goto err_chain;
+	}
+	cert = x509_first ( tls->client.chain );
+	if ( ! cert ) {
+		DBGC ( tls, "TLS %p has no client certificate\n", tls );
+		rc = -ENOENT_CERT;
+		goto err_cert;
+	}
 
-	/* TLSv1.2 and later use explicit algorithm identifiers */
+	/* Identify signature and hash algorithm */
 	if ( tls_version ( tls, TLS_VERSION_TLS_1_2 ) ) {
-		sig_hash = tls_signature_hash_algorithm ( pubkey, digest );
+
+		/* TLSv1.2 and above use explicit algorithm identifiers */
+		sig_hash = tls_select_signature_hash ( tls, cert,
+						       &tls->client.sigs );
 		if ( ! sig_hash ) {
-			DBGC ( tls, "TLS %p could not identify (%s,%s) "
-			       "signature and hash algorithm\n", tls,
-			       pubkey->name, digest->name );
+			DBGC ( tls, "TLS %p has no usable signature and "
+			       "hash algorithm:\n", tls );
+			DBGC_HDA ( tls, 0, tls->client.sigs.data,
+				   tls->client.sigs.len );
 			rc = -ENOTSUP_SIG_HASH;
 			goto err_sig_hash;
 		}
+
+	} else {
+
+		/* TLSv1.1 and below use fixed algorithms */
+		sig_hash = &tmp;
+		memset ( sig_hash, 0, sizeof ( *sig_hash ) );
+		sig_hash->pubkey = cert->subject.public_key.algorithm->pubkey;
+		sig_hash->digest = ( ( sig_hash->pubkey == &rsa_algorithm ) ?
+				     &md5_sha1_algorithm : &sha1_algorithm );
 	}
 
-	/* Sign digest */
-	if ( ( rc = pubkey_sign ( pubkey, key, digest, digest_out,
-				  &builder ) ) != 0 ) {
-		DBGC ( tls, "TLS %p could not sign %s digest using %s client "
-		       "private key: %s\n", tls, digest->name, pubkey->name,
-		       strerror ( rc ) );
-		goto err_pubkey_sign;
+	/* Create signature */
+	if ( ( rc = tls_hash_sign ( tls, sig_hash, cert, &builder ) ) != 0 )
+		goto err_sign;
+
+	/* Prepare DigitallySigned structure */
+	dsig.sig_hash = &sig_hash->code;
+	dsig.sig.data = builder.data;
+	dsig.sig.len = builder.len;
+	if ( ( rc = tls_size ( tls_digitally_signed, tls->version,
+			       &dsig, &cursor ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not size DigitallySigned: %s\n",
+		       tls, strerror ( rc ) );
+		goto err_size;
 	}
 
-	/* Construct Certificate Verify record */
-	{
-		int use_sig_hash = ( ( sig_hash == NULL ) ? 0 : 1 );
-		struct {
-			uint32_t type_length;
-			uint16_t sig_hash[use_sig_hash];
-			uint16_t signature_len;
-		} __attribute__ (( packed )) header;
-
-		header.type_length = ( cpu_to_le32 ( TLS_CERTIFICATE_VERIFY ) |
-				       htonl ( builder.len +
-					       sizeof ( header ) -
-					       sizeof ( header.type_length )));
-		if ( use_sig_hash ) {
-			memcpy ( &header.sig_hash[0], &sig_hash->code,
-				 sizeof ( header.sig_hash[0] ) );
-		}
-		header.signature_len = htons ( builder.len );
-
-		if ( ( rc = asn1_prepend_raw ( &builder, &header,
-					       sizeof ( header ) ) ) != 0 ) {
-			DBGC ( tls, "TLS %p could not construct Certificate "
-			       "Verify: %s\n", tls, strerror ( rc ) );
-			goto err_prepend;
-		}
+	/* Allocate I/O buffer */
+	iobuf = tls_alloc_handshake ( tls, &cursor, TLS_CERTIFICATE_VERIFY );
+	if ( ! iobuf ) {
+		rc = -ENOMEM;
+		goto err_alloc;
 	}
+
+	/* Build DigitallySigned structure */
+	tls_build ( tls_digitally_signed, tls->version, &dsig, &cursor );
 
 	/* Transmit record */
-	if ( ( rc = tls_send_handshake ( tls, builder.data,
-					 builder.len ) ) != 0 ) {
+	if ( ( rc = tls_send_handshake ( tls, iob_disown ( iobuf ) ) ) != 0 )
 		goto err_send;
-	}
+
+	/* Free requested signature and hash algorithms (if any) */
+	zfree ( tls->client.sigs.data );
+	tls->client.sigs.data = NULL;
+	tls->client.sigs.len = 0;
 
  err_send:
- err_prepend:
- err_pubkey_sign:
+	free_iob ( iobuf );
+ err_alloc:
+ err_size:
+ err_sign:
  err_sig_hash:
+ err_cert:
+ err_chain:
 	zfree ( builder.data );
 	return rc;
 }
@@ -3198,9 +3481,22 @@ static int tls_send_change_cipher ( struct tls_connection *tls ) {
 	} __attribute__ (( packed )) change_cipher = {
 		.spec = TLS_CHANGE_CIPHER_SPEC,
 	};
+	int rc;
 
-	return tls_send_plaintext ( tls, TLS_TYPE_CHANGE_CIPHER,
-				    &change_cipher, sizeof ( change_cipher ) );
+	/* Transmit record */
+	if ( ( rc = tls_send_plaintext ( tls, TLS_TYPE_CHANGE_CIPHER,
+					 &change_cipher,
+					 sizeof ( change_cipher ) ) ) != 0 ) {
+		return rc;
+	}
+
+	/* Change transmit cipher spec */
+	if ( ( rc = tls_change_cipher ( tls, &tls->tx.cipherspec,
+					&tls_application ) ) != 0 ) {
+		return rc;
+	}
+
+	return 0;
 }
 
 /**
@@ -3210,44 +3506,128 @@ static int tls_send_change_cipher ( struct tls_connection *tls ) {
  * @ret rc		Return status code
  */
 static int tls_send_finished ( struct tls_connection *tls ) {
-	struct digest_algorithm *digest = tls->key.digest;
-	struct tls_key_schedule *key = &tls->key;
-	struct {
-		uint32_t type_length;
-		uint8_t verify_data[ sizeof ( tls->verify.client ) ];
-	} __attribute__ (( packed )) finished;
-	uint8_t digest_out[ digest->digestsize ];
+	struct tls_cipherspec *cipherspec = &tls->tx.cipherspec;
+	size_t verify_len = tls->verify.len;
+	struct tls_cursor cursor;
+	struct io_buffer *iobuf;
 	int rc;
 
-	/* Fail unless bound identity has been validated */
-	if ( ! ( key->bound &&
-		 x509_is_valid ( key->bound, tls->server.root ) ) ) {
-		DBGC ( tls, "TLS %p bound identity is not valid\n", tls );
-		return -EPERM_BOUND;
+	/* Allocate I/O buffer */
+	cursor.len = verify_len;
+	iobuf = tls_alloc_handshake ( tls, &cursor, TLS_FINISHED );
+	if ( ! iobuf ) {
+		rc = -ENOMEM;
+		goto err_alloc;
 	}
 
 	/* Construct client verification data */
-	tls_verify_handshake ( tls, digest_out );
-	tls_prf_label ( tls, tls->verify.client, sizeof ( tls->verify.client ),
-			"client finished", digest_out, sizeof ( digest_out ) );
+	if ( ( rc = tlskey_verify ( &tls->key, &tls_client, tls->verify.client,
+				    verify_len ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not generate client verification: "
+		       "%s\n", tls, strerror ( rc ) );
+		goto err_verify;
+	}
+	memcpy ( cursor.data, tls->verify.client, verify_len );
 
-	/* Construct record */
-	memset ( &finished, 0, sizeof ( finished ) );
-	finished.type_length = ( cpu_to_le32 ( TLS_FINISHED ) |
-				 htonl ( sizeof ( finished ) -
-					 sizeof ( finished.type_length ) ) );
-	memcpy ( finished.verify_data, tls->verify.client,
-		 sizeof ( finished.verify_data ) );
+	/* TLS version 1.3 has an awkward design quirk in which the
+	 * application traffic secret must be generated using the
+	 * digest state prior to sending the client Finished, but the
+	 * corresponding application traffic keys must not be
+	 * activated until after sending the record.
+	 */
+	if ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) &&
+	     ( ! tls_ready ( tls ) ) &&
+	     ( ( rc = tls_prep_cipher ( tls, cipherspec,
+					&tls_application ) ) != 0 ) ) {
+		goto err_prep;
+	}
 
 	/* Transmit record */
-	if ( ( rc = tls_send_handshake ( tls, &finished,
-					 sizeof ( finished ) ) ) != 0 )
-		return rc;
+	if ( ( rc = tls_send_handshake ( tls, iob_disown ( iobuf ) ) ) != 0 )
+		goto err_send;
+
+	/* Do nothing more if this is a post-handshake authentication */
+	if ( tls_ready ( tls ) )
+		goto post_handshake_auth;
+
+	/* Change the (already prepared) cipher specification */
+	if ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) &&
+	     ( ( rc = tls_change_cipher ( tls, cipherspec, NULL ) ) != 0 ) ) {
+		goto err_change;
+	}
 
 	/* Mark client as finished */
 	pending_put ( &tls->client.negotiation );
 
-	return 0;
+	/* If server has finished, then establish the secure channel */
+	if ( ( ! is_pending ( &tls->server.negotiation ) ) &&
+	     ( ( rc = tls_establish ( tls ) ) != 0 ) ) {
+		goto err_establish;
+	}
+
+ err_establish:
+ err_change:
+ post_handshake_auth:
+ err_send:
+ err_prep:
+ err_verify:
+	free_iob ( iobuf );
+ err_alloc:
+	return rc;
+}
+
+/**
+ * Transmit Key Update record
+ *
+ * @v tls		TLS connection
+ * @ret rc		Return status code
+ */
+static int tls_send_key_update ( struct tls_connection *tls ) {
+	struct {
+		struct tls_key_update update;
+	} s;
+	struct tls_key_update *update = &s.update;
+	struct tls_cursor cursor;
+	struct io_buffer *iobuf;
+	int rc;
+
+	/* Initialise data structures */
+	memset ( &s, 0, sizeof ( s ) );
+
+	/* Prepare KeyUpdate structure */
+	if ( ( rc = tls_size ( tls_key_update, tls->version, update,
+			       &cursor ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not size KeyUpdate: %s\n",
+		       tls, strerror ( rc ) );
+		goto err_size;
+	}
+
+	/* Allocate I/O buffer */
+	iobuf = tls_alloc_handshake ( tls, &cursor, TLS_KEY_UPDATE );
+	if ( ! iobuf ) {
+		rc = -ENOMEM;
+		goto err_alloc;
+	}
+
+	/* Build KeyUpdate structure */
+	tls_build ( tls_key_update, tls->version, update, &cursor );
+
+	/* Transmit record */
+	if ( ( rc = tls_send_handshake ( tls, iob_disown ( iobuf ) ) ) != 0 )
+		goto err_send;
+
+	/* Change transmit cipher spec */
+	if ( ( rc = tls_change_cipher ( tls, &tls->tx.cipherspec,
+					&tls_application ) ) != 0 ) {
+		goto err_change;
+	}
+
+ err_change:
+ err_send:
+	free_iob ( iobuf );
+ err_alloc:
+ err_size:
+	return rc;
 }
 
 /**
@@ -3286,7 +3666,6 @@ static int tls_new_change_cipher ( struct tls_connection *tls,
 		uint8_t spec;
 	} __attribute__ (( packed )) *change_cipher = iobuf->data;
 	size_t len = iob_len ( iobuf );
-	int rc;
 
 	/* Sanity check */
 	if ( ( sizeof ( *change_cipher ) != len ) ||
@@ -3297,13 +3676,9 @@ static int tls_new_change_cipher ( struct tls_connection *tls,
 	}
 	iob_pull ( iobuf, sizeof ( *change_cipher ) );
 
-	/* Change receive cipher spec */
-	if ( ( rc = tls_change_cipher ( tls, &tls->rx.cipherspec ) ) != 0 ) {
-		DBGC ( tls, "TLS %p could not activate RX cipher: %s\n",
-		       tls, strerror ( rc ) );
-		return rc;
-	}
-	tls->rx.seq = ~( ( uint64_t ) 0 );
+	/* Schedule change to application traffic keys, if applicable */
+	if ( ! tls_version ( tls, TLS_VERSION_TLS_1_3 ) )
+		tls->rx.cipherspec.pending = &tls_application;
 
 	return 0;
 }
@@ -3361,13 +3736,21 @@ static int tls_new_alert ( struct tls_connection *tls,
  * Receive new Hello Request handshake record
  *
  * @v tls		TLS connection
- * @v data		Plaintext handshake record
- * @v len		Length of plaintext handshake record
+ * @v cursor		Plaintext handshake record
  * @ret rc		Return status code
  */
 static int tls_new_hello_request ( struct tls_connection *tls,
-				   const void *data __unused,
-				   size_t len __unused ) {
+				   const struct tls_cursor *cursor ) {
+	struct tls_hello_request request;
+	int rc;
+
+	/* Parse HelloRequest structure */
+	if ( ( rc = tls_parse ( tls_hello_request, tls->version, cursor,
+				&request ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not parse HelloRequest: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
 
 	/* Ignore if a handshake is in progress */
 	if ( ! tls_ready ( tls ) ) {
@@ -3376,7 +3759,9 @@ static int tls_new_hello_request ( struct tls_connection *tls,
 	}
 
 	/* Fail unless server supports secure renegotiation */
-	if ( ! ( tls->secure_renegotiation && tls->extended_master_secret ) ) {
+	if ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) ||
+	     ( ! tls->secure_renegotiation ) ||
+	     ( ! tls->extended_master_secret ) ) {
 		DBGC ( tls, "TLS %p refusing to renegotiate insecurely\n",
 		       tls );
 		return -EPERM_RENEG_INSECURE;
@@ -3392,200 +3777,200 @@ static int tls_new_hello_request ( struct tls_connection *tls,
  * Receive new Server Hello handshake record
  *
  * @v tls		TLS connection
- * @v data		Plaintext handshake record
- * @v len		Length of plaintext handshake record
+ * @v cursor		Plaintext handshake record
  * @ret rc		Return status code
  */
 static int tls_new_server_hello ( struct tls_connection *tls,
-				  const void *data, size_t len ) {
-	const struct {
-		uint16_t version;
-		uint8_t random[32];
-		uint8_t session_id_len;
-		uint8_t session_id[0];
-	} __attribute__ (( packed )) *hello_a = data;
-	const uint8_t *session_id;
-	const struct {
-		uint16_t cipher_suite;
-		uint8_t compression_method;
-		char next[0];
-	} __attribute__ (( packed )) *hello_b;
-	const struct {
-		uint16_t len;
-		uint8_t data[0];
-	} __attribute__ (( packed )) *exts;
-	const struct {
-		uint16_t type;
-		uint16_t len;
-		uint8_t data[0];
-	} __attribute__ (( packed )) *ext;
-	const struct {
-		uint8_t len;
-		uint8_t data[0];
-	} __attribute__ (( packed )) *reneg = NULL;
-	const struct {
-		uint8_t data[0];
-	} __attribute__ (( packed )) *ems = NULL;
+				  const struct tls_cursor *cursor ) {
+	struct tls_session *session = tls->session;
+	struct tls_named_group *group;
+	struct tls_server_hello hello;
+	struct tls_renegotiation_info reneg;
+	struct tls_supported_version supver;
+	struct tls_pre_shared_key_extension psk;
+	union tls_key_share_server key;
+	union tls_server_random *random;
+	const uint8_t *key_map;
 	uint16_t version;
-	size_t exts_len;
-	size_t ext_len;
-	size_t remaining;
+	uint16_t suite;
+	size_t verify_len;
+	int retry;
 	int rc;
 
-	/* Parse header */
-	if ( ( sizeof ( *hello_a ) > len ) ||
-	     ( hello_a->session_id_len > ( len - sizeof ( *hello_a ) ) ) ||
-	     ( sizeof ( *hello_b ) > ( len - sizeof ( *hello_a ) -
-				       hello_a->session_id_len ) ) ) {
-		DBGC ( tls, "TLS %p received underlength Server Hello\n", tls );
-		DBGC_HD ( tls, data, len );
-		return -EINVAL_HELLO;
-	}
-	session_id = hello_a->session_id;
-	hello_b = ( ( void * ) ( session_id + hello_a->session_id_len ) );
-
-	/* Parse extensions, if present */
-	remaining = ( len - sizeof ( *hello_a ) - hello_a->session_id_len -
-		      sizeof ( *hello_b ) );
-	if ( remaining ) {
-
-		/* Parse extensions length */
-		exts = ( ( void * ) hello_b->next );
-		if ( ( sizeof ( *exts ) > remaining ) ||
-		     ( ( exts_len = ntohs ( exts->len ) ) >
-		       ( remaining - sizeof ( *exts ) ) ) ) {
-			DBGC ( tls, "TLS %p received underlength extensions\n",
-			       tls );
-			DBGC_HD ( tls, data, len );
-			return -EINVAL_HELLO;
-		}
-
-		/* Parse extensions */
-		for ( ext = ( ( void * ) exts->data ), remaining = exts_len ;
-		      remaining ;
-		      ext = ( ( ( void * ) ext ) + sizeof ( *ext ) + ext_len ),
-			      remaining -= ( sizeof ( *ext ) + ext_len ) ) {
-
-			/* Parse extension length */
-			if ( ( sizeof ( *ext ) > remaining ) ||
-			     ( ( ext_len = ntohs ( ext->len ) ) >
-			       ( remaining - sizeof ( *ext ) ) ) ) {
-				DBGC ( tls, "TLS %p received underlength "
-				       "extension\n", tls );
-				DBGC_HD ( tls, data, len );
-				return -EINVAL_HELLO;
-			}
-
-			/* Record known extensions */
-			switch ( ext->type ) {
-			case htons ( TLS_RENEGOTIATION_INFO ) :
-				reneg = ( ( void * ) ext->data );
-				if ( ( sizeof ( *reneg ) > ext_len ) ||
-				     ( reneg->len >
-				       ( ext_len - sizeof ( *reneg ) ) ) ) {
-					DBGC ( tls, "TLS %p received "
-					       "underlength renegotiation "
-					       "info\n", tls );
-					DBGC_HD ( tls, data, len );
-					return -EINVAL_HELLO;
-				}
-				break;
-			case htons ( TLS_EXTENDED_MASTER_SECRET ) :
-				ems = ( ( void * ) ext->data );
-				break;
-			}
-		}
-	}
-
-	/* Check and store protocol version */
-	version = ntohs ( hello_a->version );
-	if ( version < TLS_VERSION_MIN ) {
-		DBGC ( tls, "TLS %p does not support protocol version %d.%d\n",
-		       tls, ( version >> 8 ), ( version & 0xff ) );
-		return -ENOTSUP_VERSION;
-	}
-	if ( version > tls->version ) {
-		DBGC ( tls, "TLS %p server attempted to illegally upgrade to "
-		       "protocol version %d.%d\n",
-		       tls, ( version >> 8 ), ( version & 0xff ) );
-		return -EPROTO_VERSION;
-	}
-	tls->version = version;
-	DBGC ( tls, "TLS %p using protocol version %d.%d\n",
-	       tls, ( version >> 8 ), ( version & 0xff ) );
-
-	/* Select cipher suite */
-	if ( ( rc = tls_select_cipher ( tls, hello_b->cipher_suite ) ) != 0 )
+	/* Parse ServerHello structure */
+	if ( ( rc = tls_parse ( tls_server_hello, tls->version, cursor,
+				&hello ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not parse ServerHello: %s\n",
+		       tls, strerror ( rc ) );
 		return rc;
+	}
+	random = container_of ( &hello.a->random[0], union tls_server_random,
+				random[0] );
 
-	/* Add preceding Client Hello to handshake digest */
-	if ( ( rc = tls_client_hello ( tls, tls_add_handshake ) ) != 0 )
+	/* Parse RenegotiationInfo structure, if present */
+	if ( ( rc = tls_parse_opt ( tls_renegotiation_info, tls->version,
+				    &hello.ext.reneg, &reneg ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not parse RenegotiationInfo: %s\n",
+		       tls, strerror ( rc ) );
 		return rc;
+	}
 
-	/* Copy out server random bytes */
-	memcpy ( &tls->server.random, &hello_a->random,
-		 sizeof ( tls->server.random ) );
+	/* Parse SupportedVersions structure, if present */
+	if ( ( rc = tls_parse_opt ( tls_supported_version, tls->version,
+				    &hello.ext.supver, &supver ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not parse SupportedVersion: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
 
-	/* Handle extended master secret */
-	tls->extended_master_secret = ( !! ems );
+	/* Parse KeyShareEntry structure, if present */
+	retry = ( memcmp ( random, &tls_hrr_magic,
+			   sizeof ( *random ) ) == 0 );
+	key_map = ( retry ? tls_key_share_hello_retry_request_map :
+		    tls_key_share_server_hello_map );
+	if ( ( rc = tls_parse_opt_map ( key_map, tls->version,
+					&hello.ext.key, key.desc ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not parse KeyShare%s: %s\n",
+		       tls, ( retry ? "HelloRetryRequest" : "ServerHello" ),
+		       strerror ( rc ) );
+		return rc;
+	}
 
-	/* Check session ID */
-	if ( hello_a->session_id_len &&
-	     ( hello_a->session_id_len == tls->session_id_len ) &&
-	     ( memcmp ( session_id, tls->session_id,
-			tls->session_id_len ) == 0 ) ) {
+	/* Parse PreSharedKey structure, if present */
+	if ( ( rc = tls_parse_opt ( tls_pre_shared_key_extension, tls->version,
+				    &hello.ext.psk, &psk ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not parse PreSharedKey: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
+	if ( psk.selected && ( *psk.selected != 0 ) ) {
+		DBGC ( tls, "TLS %p invalid selected identity %d\n",
+		       tls, ntohs ( *psk.selected ) );
+		return -EPROTO_PSK;
+	}
 
-		/* Session ID match: reuse master secret */
-		DBGC ( tls, "TLS %p resuming session ID:\n", tls );
-		DBGC_HDA ( tls, 0, tls->session_id, tls->session_id_len );
-		tls_resume_secret ( tls );
-		if ( ( rc = tls_generate_keys ( tls ) ) != 0 )
-			return rc;
-
-		/* Ensure master secret generation method matches */
-		if ( tls->extended_master_secret !=
-		     tls->session->extended_master_secret ) {
-			DBGC ( tls, "TLS %p mismatched extended master secret "
-			       "extension\n", tls );
-			return -EPERM_EMS;
-		}
-
-	} else {
-
-		/* Record new session ID, if present */
-		if ( hello_a->session_id_len &&
-		     ( hello_a->session_id_len <= sizeof ( tls->session_id ))){
-			tls->session_id_len = hello_a->session_id_len;
-			memcpy ( tls->session_id, session_id,
-				 tls->session_id_len );
-			DBGC ( tls, "TLS %p new session ID:\n", tls );
-			DBGC_HDA ( tls, 0, tls->session_id,
-				   tls->session_id_len );
-		}
+	/* Refuse repeated retries */
+	if ( retry && ( tls->suite != &tls_cipher_suite_null ) ) {
+		DBGC ( tls, "TLS %p refusing repeated retry request\n", tls );
+		return -EPROTO_RETRY;
 	}
 
 	/* Handle secure renegotiation */
 	if ( tls->secure_renegotiation ) {
 
 		/* Secure renegotiation is expected; verify data */
-		if ( ( reneg == NULL ) ||
-		     ( reneg->len != sizeof ( tls->verify ) ) ||
-		     ( memcmp ( reneg->data, &tls->verify,
-				sizeof ( tls->verify ) ) != 0 ) ) {
+		verify_len = ( 2 * tls->verify.len );
+		if ( ( reneg.verify.data == NULL ) ||
+		     ( reneg.verify.len != verify_len ) ||
+		     ( memcmp ( reneg.verify.data, tls->verify.dynamic,
+				verify_len ) != 0 ) ) {
 			DBGC ( tls, "TLS %p server failed secure "
 			       "renegotiation\n", tls );
 			return -EPERM_RENEG_VERIFY;
 		}
 
-	} else if ( reneg != NULL ) {
+	} else if ( reneg.verify.data != NULL ) {
 
 		/* Secure renegotiation is being enabled */
-		if ( reneg->len != 0 ) {
+		if ( reneg.verify.len != 0 ) {
 			DBGC ( tls, "TLS %p server provided non-empty initial "
 			       "renegotiation\n", tls );
 			return -EPERM_RENEG_VERIFY;
 		}
 		tls->secure_renegotiation = 1;
+	}
+
+	/* Select protocol version and cipher suite */
+	version = ntohs ( supver.selected ? *supver.selected :
+			  hello.a->version );
+	suite = hello.b->suite;
+	if ( ( rc = tls_select_cipher ( tls, version, suite ) ) != 0 )
+		return rc;
+
+	/* Check for downgrade attacks */
+	if ( ( TLS_VERSION_TLS_1_1 < TLS_VERSION_MAX ) &&
+	     ( tls->version < TLS_VERSION_MAX ) &&
+	     ( memcmp ( random->downgrade.magic, tls_downgrade_magic,
+			sizeof ( random->downgrade.magic ) ) == 0 ) &&
+	     ( ( random->downgrade.version + TLS_VERSION_TLS_1_1 ) <
+	       TLS_VERSION_MAX ) ) {
+		DBGC ( tls, "TLS %p detected downgrade attack:\n", tls );
+		DBGC_HDA ( tls, 0, &random->downgrade,
+			   sizeof ( random->downgrade ) );
+		return -EPERM_DOWNGRADE;
+	}
+
+	/* Handle extended master secret */
+	tls->extended_master_secret =
+		( tls_version ( tls, TLS_VERSION_TLS_1_3 ) ||
+		  ( !! hello.ext.ems.data ) );
+
+	/* Check session ID */
+	if ( hello.session_id.len &&
+	     ( hello.session_id.len == session->id.len ) &&
+	     ( memcmp ( hello.session_id.data, session->id.data,
+			hello.session_id.len ) == 0 ) ) {
+
+		/* Session ID match: resume session if applicable */
+		if ( psk.selected ||
+		     ( ! tls_version ( tls, TLS_VERSION_TLS_1_3 ) ) ) {
+			if ( ( rc = tls_resume ( tls ) ) != 0 )
+				return rc;
+		}
+
+	} else {
+
+		/* Session ID echo mismatch: abort for TLSv1.3 or later */
+		if ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) ) {
+			DBGC ( tls, "TLS %p session ID mismatch\n", tls );
+			DBGC_HDA ( tls, 0, hello.session_id.data,
+				   hello.session_id.len );
+			return -EPERM_SESSION_ID;
+		}
+
+		/* Record new session ID, if possible */
+		if ( hello.session_id.len &&
+		     ( hello.session_id.len <= sizeof ( tls->new_id.data ) ) ){
+			tls->new_id.len = hello.session_id.len;
+			memcpy ( tls->new_id.data, hello.session_id.data,
+				 hello.session_id.len );
+		}
+	}
+
+	/* Select named group, if applicable */
+	if ( key.group ) {
+		group = tls_find_named_group ( *key.group );
+		if ( ! group ) {
+			DBGC ( tls, "TLS %p unsupported named group %d\n",
+			       tls, ntohs ( *key.group ) );
+			return -ENOTSUP_GROUP;
+		}
+		tls->group = group;
+	}
+
+	/* Agree shared key, if applicable */
+	if ( ( ! retry ) && key.hello.public.data &&
+	     ( ( rc = tls_key_agree ( tls, tls->group,
+				      &key.hello.public ) ) != 0 ) ) {
+		return rc;
+	}
+
+	/* Record cookie, if any */
+	if ( ( rc = tls_copy ( &hello.ext.cookie, &tls->cookie ) ) != 0 )
+		return rc;
+
+	/* Retry ClientHello , if applicable */
+	if ( is_pending ( &tls->client.negotiation ) && retry ) {
+		tlskey_message ( &tls->key );
+		tls->tx.pending = TLS_TX_CLIENT_HELLO;
+		tls_tx_resume ( tls );
+		DBGC ( tls, "TLS %p retrying hello\n", tls );
+	}
+
+	/* Schedule change to handshake traffic keys, if applicable */
+	if ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) && ( ! retry ) ) {
+		tls->tx.cipherspec.pending = &tls_handshake;
+		tls->rx.cipherspec.pending = &tls_handshake;
 	}
 
 	return 0;
@@ -3595,75 +3980,58 @@ static int tls_new_server_hello ( struct tls_connection *tls,
  * Receive New Session Ticket handshake record
  *
  * @v tls		TLS connection
- * @v data		Plaintext handshake record
- * @v len		Length of plaintext handshake record
+ * @v cursor		Plaintext handshake record
  * @ret rc		Return status code
  */
 static int tls_new_session_ticket ( struct tls_connection *tls,
-				    const void *data, size_t len ) {
-	const struct {
-		uint32_t lifetime;
-		uint16_t len;
-		uint8_t ticket[0];
-	} __attribute__ (( packed )) *new_session_ticket = data;
-	size_t ticket_len;
+				    const struct tls_cursor *cursor ) {
+	struct tls_new_session_ticket ticket;
+	int rc;
 
-	/* Parse header */
-	if ( sizeof ( *new_session_ticket ) > len ) {
-		DBGC ( tls, "TLS %p received underlength New Session Ticket\n",
-		       tls );
-		DBGC_HD ( tls, data, len );
-		return -EINVAL_TICKET;
-	}
-	ticket_len = ntohs ( new_session_ticket->len );
-	if ( ticket_len > ( len - sizeof ( *new_session_ticket ) ) ) {
-		DBGC ( tls, "TLS %p received overlength New Session Ticket\n",
-		       tls );
-		DBGC_HD ( tls, data, len );
-		return -EINVAL_TICKET;
+	/* Parse NewSessionTicket structure */
+	if ( ( rc = tls_parse ( tls_new_session_ticket, tls->version,
+				cursor, &ticket ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not parse NewSessionTicket: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
 	}
 
-	/* Free any unapplied new session ticket */
-	zfree ( tls->new_session_ticket );
-	tls->new_session_ticket = NULL;
-	tls->new_session_ticket_len = 0;
+	/* Record age addend */
+	tls->new_age = ( ticket.age ? ntohl ( *ticket.age ) : 0 );
+
+	/* Record nonce */
+	if ( ( rc = tls_copy ( &ticket.nonce, &tls->new_nonce ) ) != 0 )
+		return rc;
 
 	/* Record ticket */
-	tls->new_session_ticket = malloc ( ticket_len );
-	if ( ! tls->new_session_ticket )
-		return -ENOMEM;
-	memcpy ( tls->new_session_ticket, new_session_ticket->ticket,
-		 ticket_len );
-	tls->new_session_ticket_len = ticket_len;
-	DBGC ( tls, "TLS %p new session ticket:\n", tls );
-	DBGC_HDA ( tls, 0, tls->new_session_ticket,
-		   tls->new_session_ticket_len );
+	if ( ( rc = tls_copy ( &ticket.ticket, &tls->new_ticket ) ) != 0 )
+		return rc;
+
+	/* Apply immediately, if applicable */
+	if ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) &&
+	     ( tls->new_ticket.len != 0 ) && tls_ready ( tls ) ) {
+		tls_save ( tls );
+	}
 
 	return 0;
 }
 
 /**
- * Parse certificate chain
+ * Receive new Certificate handshake record
  *
  * @v tls		TLS connection
- * @v data		Certificate chain
- * @v len		Length of certificate chain
+ * @v cursor		Plaintext handshake record
  * @ret rc		Return status code
  */
-static int tls_parse_chain ( struct tls_connection *tls,
-			     const void *data, size_t len ) {
-	struct x509_certificate *cert;
-	size_t remaining = len;
+static int tls_new_certificate ( struct tls_connection *tls,
+				 const struct tls_cursor *cursor ) {
+	struct tls_certificate certificate;
+	struct tls_certificate_entry entry;
 	int rc;
 
 	/* Free any existing certificate chain */
 	x509_chain_put ( tls->server.chain );
 	tls->server.chain = NULL;
-
-	/* Certificate has changed and so the key schedule is no
-	 * longer bound to the server identity.
-	 */
-	tls->key.bound = 0;
 
 	/* Create certificate chain */
 	tls->server.chain = x509_alloc_chain();
@@ -3672,71 +4040,41 @@ static int tls_parse_chain ( struct tls_connection *tls,
 		goto err_alloc_chain;
 	}
 
-	/* Add certificates to chain */
-	while ( remaining ) {
-		const struct {
-			tls24_t length;
-			uint8_t data[0];
-		} __attribute__ (( packed )) *certificate = data;
-		size_t certificate_len;
-		size_t record_len;
+	/* Parse Certificate structure */
+	if ( ( rc = tls_parse ( tls_certificate, tls->version, cursor,
+				&certificate ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not parse Certificate: %s\n",
+		       tls, strerror ( rc ) );
+		goto err_certificate;
+	}
 
-		/* Parse header */
-		if ( sizeof ( *certificate ) > remaining ) {
-			DBGC ( tls, "TLS %p underlength certificate:\n", tls );
-			DBGC_HDA ( tls, 0, data, remaining );
-			rc = -EINVAL_CERTIFICATE;
-			goto err_underlength;
+	/* Parse certificate list */
+	for ( cursor = &certificate.list ; cursor->len ;
+	      cursor = &entry.next ) {
+
+		/* Parse CertificateEntry structure */
+		if ( ( rc = tls_parse ( tls_certificate_entry, tls->version,
+					cursor, &entry ) ) != 0 ) {
+			DBGC ( tls, "TLS %p could not parse CertificateEntry: "
+			       "%s\n", tls, strerror ( rc ) );
+			goto err_entry;
 		}
-		certificate_len = tls_uint24 ( &certificate->length );
-		if ( certificate_len > ( remaining - sizeof ( *certificate ) )){
-			DBGC ( tls, "TLS %p overlength certificate:\n", tls );
-			DBGC_HDA ( tls, 0, data, remaining );
-			rc = -EINVAL_CERTIFICATE;
-			goto err_overlength;
-		}
-		record_len = ( sizeof ( *certificate ) + certificate_len );
 
 		/* Add certificate to chain */
 		if ( ( rc = x509_append_raw ( tls->server.chain,
-					      certificate->data,
-					      certificate_len ) ) != 0 ) {
-			DBGC ( tls, "TLS %p could not append certificate: %s\n",
-			       tls, strerror ( rc ) );
-			DBGC_HDA ( tls, 0, data, remaining );
-			goto err_parse;
+					      entry.cert.data,
+					      entry.cert.len ) ) != 0 ) {
+			DBGC ( tls, "TLS %p could not append certificate: "
+			       "%s\n", tls, strerror ( rc ) );
+			goto err_append;
 		}
-		cert = x509_last ( tls->server.chain );
-		DBGC ( tls, "TLS %p found certificate %s\n",
-		       tls, x509_name ( cert ) );
-
-		/* Move to next certificate in list */
-		data += record_len;
-		remaining -= record_len;
-	}
-
-	/* Identify server certificate */
-	cert = x509_first ( tls->server.chain );
-	if ( ! cert ) {
-		DBGC ( tls, "TLS %p certificate chain is empty\n", tls );
-		rc = -ENOENT_CERT;
-		goto err_empty;
-	}
-
-	/* Verify server name */
-	if ( ( rc = x509_check_name ( cert, tls->session->name ) ) != 0 ) {
-		DBGC ( tls, "TLS %p server certificate does not match %s: %s\n",
-		       tls, tls->session->name, strerror ( rc ) );
-		goto err_name;
 	}
 
 	return 0;
 
- err_name:
- err_empty:
- err_parse:
- err_overlength:
- err_underlength:
+ err_append:
+ err_entry:
+ err_certificate:
 	x509_chain_put ( tls->server.chain );
 	tls->server.chain = NULL;
  err_alloc_chain:
@@ -3744,40 +4082,87 @@ static int tls_parse_chain ( struct tls_connection *tls,
 }
 
 /**
- * Receive new Certificate handshake record
+ * Verify a signature record
  *
  * @v tls		TLS connection
- * @v data		Plaintext handshake record
- * @v len		Length of plaintext handshake record
+ * @v cursor		Signature record
+ * @v params		Additional parameters
  * @ret rc		Return status code
  */
-static int tls_new_certificate ( struct tls_connection *tls,
-				 const void *data, size_t len ) {
-	const struct {
-		tls24_t length;
-		uint8_t certificates[0];
-	} __attribute__ (( packed )) *certificate = data;
-	size_t certificates_len;
+static int tls_verify_signature ( struct tls_connection *tls,
+				  const struct tls_cursor *cursor,
+				  const struct tls_cursor *params ) {
+	struct tls_signature_hash_algorithm *sig_hash;
+	struct tls_signature_hash_algorithm tmp;
+	struct tls_digitally_signed dsig;
+	struct x509_certificate *cert;
 	int rc;
 
-	/* Parse header */
-	if ( sizeof ( *certificate ) > len ) {
-		DBGC ( tls, "TLS %p received underlength Server Certificate\n",
-		       tls );
-		DBGC_HD ( tls, data, len );
-		return -EINVAL_CERTIFICATES;
-	}
-	certificates_len = tls_uint24 ( &certificate->length );
-	if ( certificates_len > ( len - sizeof ( *certificate ) ) ) {
-		DBGC ( tls, "TLS %p received overlength Server Certificate\n",
-		       tls );
-		DBGC_HD ( tls, data, len );
-		return -EINVAL_CERTIFICATES;
+	/* Parse DigitallySigned structure */
+	if ( ( rc = tls_parse ( tls_digitally_signed, tls->version,
+				cursor, &dsig ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not parse DigitallySigned: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
 	}
 
-	/* Parse certificate chain */
-	if ( ( rc = tls_parse_chain ( tls, certificate->certificates,
-				      certificates_len ) ) != 0 )
+	/* Identify server certificate */
+	if ( ! tls->server.chain ) {
+		DBGC ( tls, "TLS %p has no server certificate chain\n", tls );
+		return -ENOENT_CERT;
+	}
+	cert = x509_first ( tls->server.chain );
+	if ( ! cert ) {
+		DBGC ( tls, "TLS %p has no server certificate\n", tls );
+		return -ENOENT_CERT;
+	}
+
+	/* Identify signature and hash algorithm */
+	if ( tls_version ( tls, TLS_VERSION_TLS_1_2 ) ) {
+
+		/* TLSv1.2 and above use explicit algorithm identifiers */
+		assert ( dsig.sig_hash != NULL );
+		sig_hash = tls_find_signature_hash ( *dsig.sig_hash );
+		if ( ! sig_hash ) {
+			DBGC ( tls, "TLS %p unsupported signature hash "
+			       "%#04x\n", tls, ntohs ( *dsig.sig_hash ) );
+			return -ENOTSUP_SIG_HASH;
+		}
+
+	} else {
+
+		/* TLSv1.1 and below use fixed algorithms */
+		assert ( dsig.sig_hash == NULL );
+		sig_hash = &tmp;
+		memset ( sig_hash, 0, sizeof ( *sig_hash ) );
+		sig_hash->pubkey = cert->subject.public_key.algorithm->pubkey;
+		sig_hash->digest = ( ( sig_hash->pubkey == &rsa_algorithm ) ?
+				     &md5_sha1_algorithm : &sha1_algorithm );
+	}
+
+	/* Verify signature */
+	if ( ( rc = tls_hash_verify ( tls, sig_hash, cert, params,
+				      tls_asn1 ( &dsig.sig ) ) ) != 0 ) {
+		return rc;
+	}
+
+	return 0;
+}
+
+/**
+ * Receive new Certificate Verify handshake record
+ *
+ * @v tls		TLS connection
+ * @v cursor		Plaintext handshake record
+ * @ret rc		Return status code
+ */
+static int tls_new_certificate_verify ( struct tls_connection *tls,
+					const struct tls_cursor *cursor ) {
+	static const struct tls_cursor params;
+	int rc;
+
+	/* Verify signature */
+	if ( ( rc = tls_verify_signature ( tls, cursor, &params ) ) != 0 )
 		return rc;
 
 	return 0;
@@ -3787,19 +4172,40 @@ static int tls_new_certificate ( struct tls_connection *tls,
  * Receive new Server Key Exchange handshake record
  *
  * @v tls		TLS connection
- * @v data		Plaintext handshake record
- * @v len		Length of plaintext handshake record
+ * @v cursor		Plaintext handshake record
  * @ret rc		Return status code
  */
 static int tls_new_server_key_exchange ( struct tls_connection *tls,
-					 const void *data, size_t len ) {
-	struct tls_cipherspec *cipherspec = &tls->tx.cipherspec.pending;
-	struct tls_cipher_suite *suite = cipherspec->suite;
+					 const struct tls_cursor *cursor ) {
+	struct tls_cipher_suite *suite = tls->suite;
+	struct tls_key_exchange_parameters kex;
+	struct tls_cursor params;
+	struct tls_cursor dsig;
 	int rc;
 
-	/* Parse via key exchange algorithm */
-	if ( ( rc = suite->exchange->server ( tls, data, len ) ) != 0 )
+	/* Parse parameters */
+	if ( ( rc = suite->exchange->parse ( tls, cursor, &kex ) ) != 0 )
 		return rc;
+	DBGC ( tls, "TLS %p using named group %s-%s\n",
+	       tls, suite->exchange->name, kex.group->exchange->name );
+
+	/* Signature follows key exchange parameters */
+	assert ( kex.len <= cursor->len );
+	params.data = cursor->data;
+	params.len = kex.len;
+	dsig.data = ( cursor->data + kex.len );
+	dsig.len = ( cursor->len - kex.len );
+
+	/* Generate pre-master secret */
+	if ( ( rc = tls_key_agree ( tls, kex.group, &kex.partner ) ) != 0 )
+		return rc;
+
+	/* Verify signature (immediately follows parameters) */
+	if ( ( rc = tls_verify_signature ( tls, &dsig, &params ) ) != 0 )
+		return rc;
+
+	/* Record named group */
+	tls->group = kex.group;
 
 	return 0;
 }
@@ -3808,19 +4214,58 @@ static int tls_new_server_key_exchange ( struct tls_connection *tls,
  * Receive new Certificate Request handshake record
  *
  * @v tls		TLS connection
- * @v data		Plaintext handshake record
+ * @v cursor		Plaintext handshake record
  * @v len		Length of plaintext handshake record
  * @ret rc		Return status code
  */
-static int tls_new_certificate_request ( struct tls_connection *tls,
-					 const void *data __unused,
-					 size_t len __unused ) {
+static int
+tls_new_certificate_request ( struct tls_connection *tls,
+			      const struct tls_cursor *cursor ) {
+	union {
+		struct tls_certificate_request_old old;
+		struct tls_certificate_request_new new;
+	} request;
+	struct tls_cursor *context;
+	struct tls_cursor *sigs;
 	struct x509_certificate *cert;
+	unsigned int version = tls->version;
 	int rc;
 
-	/* We can only send a single certificate, so there is no point
-	 * in parsing the Certificate Request.
-	 */
+	/* Parse CertificateRequest structure */
+	if ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) ) {
+
+		/* Parse new-format CertificateRequest structure */
+		if ( ( rc = tls_parse ( tls_certificate_request_new, version,
+					cursor, &request.new ) ) != 0 ) {
+			DBGC ( tls, "TLS %p could not parse Certificate"
+			       "Request: %s\n", tls, strerror ( rc ) );
+			return rc;
+		}
+		context = &request.new.context;
+		sigs = &request.new.ext.sigs;
+
+	} else {
+
+		/* Parse old-format CertificateRequest structure */
+		if ( ( rc = tls_parse ( tls_certificate_request_old, version,
+					cursor, &request.old ) ) != 0 ) {
+			DBGC ( tls, "TLS %p could not parse Certificate"
+			       "Request: %s\n", tls, strerror ( rc ) );
+			return rc;
+		}
+		context = NULL;
+		sigs = &request.old.sigs;
+	}
+
+	/* Record request context, if applicable */
+	if ( context &&
+	     ( ( rc = tls_copy ( context, &tls->client.context ) ) != 0 ) ) {
+		return rc;
+	}
+
+	/* Record requested signature and hash algorithms */
+	if ( ( rc = tls_copy ( sigs, &tls->client.sigs ) ) != 0 )
+		return rc;
 
 	/* Free any existing client certificate chain */
 	x509_chain_put ( tls->client.chain );
@@ -3828,10 +4273,8 @@ static int tls_new_certificate_request ( struct tls_connection *tls,
 
 	/* Create client certificate chain */
 	tls->client.chain = x509_alloc_chain();
-	if ( ! tls->client.chain ) {
-		rc = -ENOMEM;
-		goto err_alloc;
-	}
+	if ( ! tls->client.chain )
+		return -ENOMEM;
 
 	/* Determine client certificate to be sent, if any */
 	cert = x509_find_key ( NULL, tls->client.key );
@@ -3841,12 +4284,14 @@ static int tls_new_certificate_request ( struct tls_connection *tls,
 
 		/* Append client certificate to chain */
 		if ( ( rc = x509_append ( tls->client.chain, cert ) ) != 0 )
-			goto err_append;
+			return rc;
 
 		/* Append any relevant issuer certificates */
 		if ( ( rc = x509_auto_append ( tls->client.chain,
-					       &certstore ) ) != 0 )
-			goto err_auto_append;
+					       &certstore ) ) != 0 ) {
+			return rc;
+		}
+
 	} else {
 
 		/* Send an empty certificate chain */
@@ -3854,48 +4299,42 @@ static int tls_new_certificate_request ( struct tls_connection *tls,
 		       "to private key\n", tls );
 	}
 
-	return 0;
+	/* Schedule post-handshake authentication, if applicable */
+	if ( tls_ready ( tls ) ) {
+		tlskey_rewind ( &tls->key );
+		tls->tx.pending |= TLS_TX_CERTIFICATE;
+		if ( cert )
+			tls->tx.pending |= TLS_TX_CERTIFICATE_VERIFY;
+		tls->tx.pending |= TLS_TX_FINISHED;
+		tls_tx_resume ( tls );
+	}
 
- err_auto_append:
- err_append:
-	x509_chain_put ( tls->client.chain );
-	tls->client.chain = NULL;
- err_alloc:
-	return rc;
+	return 0;
 }
 
 /**
  * Receive new Server Hello Done handshake record
  *
  * @v tls		TLS connection
- * @v data		Plaintext handshake record
- * @v len		Length of plaintext handshake record
+ * @v cursor		Plaintext handshake record
  * @ret rc		Return status code
  */
 static int tls_new_server_hello_done ( struct tls_connection *tls,
-				       const void *data, size_t len ) {
-	const struct {
-		char next[0];
-	} __attribute__ (( packed )) *hello_done = data;
+				       const struct tls_cursor *cursor ) {
+	struct tls_server_hello_done done;
 	int rc;
 
-	/* Sanity check */
-	if ( sizeof ( *hello_done ) != len ) {
-		DBGC ( tls, "TLS %p received overlength Server Hello Done\n",
-		       tls );
-		DBGC_HD ( tls, data, len );
-		return -EINVAL_HELLO_DONE;
-	}
-
-	/* Begin certificate validation */
-	if ( ( rc = create_validator ( &tls->server.validator,
-				       tls->server.chain,
-				       tls->server.root ) ) != 0 ) {
-		DBGC ( tls, "TLS %p could not start certificate validation: "
-		       "%s\n", tls, strerror ( rc ) );
+	/* Parse ServerHelloDone structure */
+	if ( ( rc = tls_parse ( tls_server_hello_done, tls->version, cursor,
+				&done ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not parse ServerHelloDone: %s\n",
+		       tls, strerror ( rc ) );
 		return rc;
 	}
-	pending_get ( &tls->server.validation );
+
+	/* End of certificate-based handshake: start validation */
+	if ( ( rc = tls_validator_start ( tls ) ) != 0 )
+		return rc;
 
 	return 0;
 }
@@ -3904,85 +4343,102 @@ static int tls_new_server_hello_done ( struct tls_connection *tls,
  * Receive new Finished handshake record
  *
  * @v tls		TLS connection
- * @v data		Plaintext handshake record
- * @v len		Length of plaintext handshake record
+ * @v cursor		Plaintext handshake record
  * @ret rc		Return status code
  */
 static int tls_new_finished ( struct tls_connection *tls,
-			      const void *data, size_t len ) {
-	struct tls_session *session = tls->session;
-	struct tls_key_schedule *key = &tls->key;
-	struct digest_algorithm *digest = tls->key.digest;
-	const struct {
-		uint8_t verify_data[ sizeof ( tls->verify.server ) ];
-		char next[0];
-	} __attribute__ (( packed )) *finished = data;
-	uint8_t digest_out[ digest->digestsize ];
+			      const struct tls_cursor *cursor ) {
+	int ems = tls->extended_master_secret;
+	int rc;
 
-	/* Sanity checks */
-	if ( ! ( digest->digestsize && key->keyed && key->bound ) ) {
-		DBGC ( tls, "TLS %p received premature Finished\n", tls );
-		DBGC_HDA ( tls, 0, data, len );
-		return -EINVAL_FINISHED;
-	}
-	if ( sizeof ( *finished ) != len ) {
-		DBGC ( tls, "TLS %p received overlength Finished\n", tls );
-		DBGC_HDA ( tls, 0, data, len );
-		return -EINVAL_FINISHED;
-	}
-
-	/* Verify data */
-	tls_verify_handshake ( tls, digest_out );
-	tls_prf_label ( tls, tls->verify.server, sizeof ( tls->verify.server ),
-			"server finished", digest_out, sizeof ( digest_out ) );
-	if ( memcmp ( tls->verify.server, finished->verify_data,
-		      sizeof ( tls->verify.server ) ) != 0 ) {
-		DBGC ( tls, "TLS %p verification failed\n", tls );
-		return -EPERM_VERIFY;
+	/* Confirm peer identity */
+	if ( ( rc = channel_confirm ( &tls->channel, cursor->data,
+				      cursor->len ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not confirm peer identity: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
 	}
 
 	/* Mark server as finished */
 	pending_put ( &tls->server.negotiation );
 
-	/* If we are resuming a session (i.e. if the server Finished
-	 * arrives before the client Finished is sent), then schedule
-	 * transmission of Change Cipher and Finished.
+	/* Handle key schedule */
+	if ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) ) {
+
+		/* Generate master secret */
+		if ( ( rc = tlskey_master ( &tls->key, ems ) ) != 0 ) {
+			DBGC ( tls, "TLS %p could not generate master secret: "
+			       "%s\n", tls, strerror ( rc ) );
+			return rc;
+		}
+
+		/* Schedule change to application traffic keys */
+		tls->rx.cipherspec.pending = &tls_application;
+	}
+
+	/* Handle state transitions */
+	if ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) && tls->server.chain ) {
+
+		/* End of certificate-based handshake: start validation */
+		if ( ( rc = tls_validator_start ( tls ) ) != 0 )
+			return rc;
+
+	} else if ( is_pending ( &tls->client.negotiation ) ) {
+
+		/* Resuming session: trigger sending Finished */
+		if ( ! tls_version ( tls, TLS_VERSION_TLS_1_3 ) )
+			tls->tx.pending |= TLS_TX_CHANGE_CIPHER;
+		tls->tx.pending |= TLS_TX_FINISHED;
+		tls_tx_resume ( tls );
+
+	} else {
+
+		/* Client has already finished: establish session */
+		if ( ( rc = tls_establish ( tls ) ) != 0 )
+			return rc;
+	}
+
+	return 0;
+}
+
+/**
+ * Receive new Key Update handshake record
+ *
+ * @v tls		TLS connection
+ * @v cursor		Plaintext handshake record
+ * @ret rc		Return status code
+ */
+static int tls_new_key_update ( struct tls_connection *tls,
+				const struct tls_cursor *cursor ) {
+	struct tls_key_update update;
+	int rc;
+
+	/* Parse KeyUpdate structure */
+	if ( ( rc = tls_parse ( tls_key_update, tls->version, cursor,
+				&update ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not parse KeyUpdate: %s\n",
+		       tls, strerror ( rc ) );
+		return rc;
+	}
+
+	/* Fail if we have not yet received the server Finished */
+	if ( is_pending ( &tls->server.negotiation ) ) {
+		DBGC ( tls, "TLS %p received premature KeyUpdate\n", tls );
+		return -EPROTO_KEY_UPDATE;
+	}
+
+	/* Schedule receive key update */
+	tls->rx.cipherspec.pending = &tls_application;
+
+	/* Schedule transmit key update, if requested.  Ignore update
+	 * requests if we have not yet completed negotiation and
+	 * started using our own application traffic secret.
 	 */
-	if ( is_pending ( &tls->client.negotiation ) ) {
-		tls->tx.pending |= ( TLS_TX_CHANGE_CIPHER | TLS_TX_FINISHED );
+	if ( ( *update.requested == TLS_KEY_UPDATE_REQUESTED ) &&
+	     ( ! is_pending ( &tls->client.negotiation ) ) ) {
+		tls->tx.pending |= TLS_TX_KEY_UPDATE;
 		tls_tx_resume ( tls );
 	}
-
-	/* Record session ID, ticket, and master secret, if applicable */
-	if ( x509_is_valid ( key->bound, tls->server.root ) &&
-	     ( tls->session_id_len || tls->new_session_ticket_len ) ) {
-		tls_generate_resumption_master ( tls );
-		session->extended_master_secret = tls->extended_master_secret;
-		x509_put ( session->cert );
-		session->cert = x509_get ( key->bound );
-		if ( tls->session_id_len ) {
-			session->id_len = tls->session_id_len;
-			memcpy ( session->id, tls->session_id,
-				 sizeof ( session->id ) );
-		}
-		if ( tls->new_session_ticket_len ) {
-			zfree ( session->ticket );
-			session->ticket = tls->new_session_ticket;
-			session->ticket_len = tls->new_session_ticket_len;
-			tls->new_session_ticket = NULL;
-			tls->new_session_ticket_len = 0;
-		}
-	}
-
-	/* Move to end of session's connection list and allow other
-	 * connections to start making progress.
-	 */
-	list_del ( &tls->list );
-	list_add_tail ( &tls->list, &session->conn );
-	tls_tx_resume_all ( session );
-
-	/* Send notification of a window change */
-	xfer_window_changed ( &tls->plainstream );
 
 	return 0;
 }
@@ -3993,85 +4449,127 @@ static int tls_new_finished ( struct tls_connection *tls,
  * @v tls		TLS connection
  * @v iobuf		I/O buffer
  * @ret rc		Return status code
+ *
+ * Following the general robustness principle, we accept handshake
+ * records in any order of arrival and rely on the secure channel
+ * abstraction to determine whether or not the resulting sequence of
+ * operations is sufficient to establish the channel.
+ *
+ * Most non-standard handshake record sequences would not manage to
+ * successfully establish the channel.  For example: a premature
+ * Finished that attempts to skip the ServerKeyExchange would fail
+ * because the channel will reject an attempt to confirm an unbound
+ * peer identity.
+ *
+ * It would be possible for an inventive server to construct
+ * non-standard sequences of handshake records that do successfully
+ * establish the secure channel.  For example: a server could choose
+ * to send a second ServerKeyExchange record with a second valid
+ * signature (over the updated transcript digest that includes the
+ * first ServerKeyExchange).  This would be non-standard and rather
+ * pointless, but would be accepted for the purpose of establishing
+ * the secure channel since it does in fact provide the required
+ * security properties.
  */
 static int tls_new_handshake ( struct tls_connection *tls,
 			       struct io_buffer *iobuf ) {
+	int ( * handler ) ( struct tls_connection *tls,
+			    const struct tls_cursor *cursor );
+	const union tls_handshake_header *handshake;
+	struct tls_cursor cursor;
 	size_t remaining;
+	size_t len;
+	int pending;
 	int rc;
 
 	while ( ( remaining = iob_len ( iobuf ) ) ) {
-		const struct {
-			uint8_t type;
-			tls24_t length;
-			uint8_t payload[0];
-		} __attribute__ (( packed )) *handshake = iobuf->data;
-		const void *payload;
-		size_t payload_len;
-		size_t record_len;
+
+		/* Fail if receive cipher has changed mid-record */
+		if ( tls->rx.cipherspec.pending ) {
+			DBGC ( tls, "TLS %p cipher change mid-record\n", tls );
+			return -EPROTO_CIPHER_CHANGE;
+		}
 
 		/* Parse header */
-		if ( sizeof ( *handshake ) > remaining ) {
+		if ( remaining < sizeof ( *handshake ) ) {
 			/* Leave remaining fragment unconsumed */
 			break;
 		}
-		payload_len = tls_uint24 ( &handshake->length );
-		if ( payload_len > ( remaining - sizeof ( *handshake ) ) ) {
+		handshake = iobuf->data;
+		cursor.data = ( iobuf->data + sizeof ( *handshake ) );
+		cursor.len = TLS_HANDSHAKE_LEN ( handshake->type_len );
+		len = ( cursor.len + sizeof ( *handshake ) );
+		if ( remaining < len ) {
 			/* Leave remaining fragment unconsumed */
 			break;
 		}
-		payload = &handshake->payload;
-		record_len = ( sizeof ( *handshake ) + payload_len );
 
-		/* Handle payload */
+		/* Record pre-handshake state of server negotiation */
+		pending = is_pending ( &tls->server.negotiation );
+
+		/* Identify handshake type */
 		switch ( handshake->type ) {
 		case TLS_HELLO_REQUEST:
-			rc = tls_new_hello_request ( tls, payload,
-						     payload_len );
+			handler = tls_new_hello_request;
 			break;
 		case TLS_SERVER_HELLO:
-			rc = tls_new_server_hello ( tls, payload, payload_len );
+			handler = tls_new_server_hello;
 			break;
 		case TLS_NEW_SESSION_TICKET:
-			rc = tls_new_session_ticket ( tls, payload,
-						      payload_len );
+			handler = tls_new_session_ticket;
 			break;
 		case TLS_CERTIFICATE:
-			rc = tls_new_certificate ( tls, payload, payload_len );
+			handler = tls_new_certificate;
+			break;
+		case TLS_CERTIFICATE_VERIFY:
+			handler = tls_new_certificate_verify;
 			break;
 		case TLS_SERVER_KEY_EXCHANGE:
-			rc = tls_new_server_key_exchange ( tls, payload,
-							   payload_len );
+			handler = tls_new_server_key_exchange;
 			break;
 		case TLS_CERTIFICATE_REQUEST:
-			rc = tls_new_certificate_request ( tls, payload,
-							   payload_len );
+			handler = tls_new_certificate_request;
 			break;
 		case TLS_SERVER_HELLO_DONE:
-			rc = tls_new_server_hello_done ( tls, payload,
-							 payload_len );
+			handler = tls_new_server_hello_done;
 			break;
 		case TLS_FINISHED:
-			rc = tls_new_finished ( tls, payload, payload_len );
+			handler = tls_new_finished;
+			break;
+		case TLS_KEY_UPDATE:
+			handler = tls_new_key_update;
 			break;
 		default:
 			DBGC ( tls, "TLS %p ignoring handshake type %d\n",
 			       tls, handshake->type );
-			rc = 0;
+			handler = NULL;
 			break;
 		}
 
-		/* Add to handshake digest (except for Hello Requests,
-		 * which are explicitly excluded).
-		 */
-		if ( handshake->type != TLS_HELLO_REQUEST )
-			tls_add_handshake ( tls, handshake, record_len );
-
-		/* Abort on failure */
-		if ( rc != 0 )
+		/* Handle handshake */
+		if ( handler && ( ( rc = handler ( tls, &cursor ) ) != 0 ) )
 			return rc;
 
+		/* Add to transcript digest if this handshake
+		 * contributed to the server negotiation (i.e. if
+		 * negotiation was pending before the handshake was
+		 * handled).
+		 *
+		 * Exclude Hello Request handshakes (which are defined
+		 * to be explicitly excluded from the transcript even
+		 * if encountered mid-negotiation).
+		 *
+		 * Always add Certificate Request handshakes (which
+		 * may be used for post-handshake authentication after
+		 * both ends have completed negotiation).
+		 */
+		if ( ( pending && ( handshake->type != TLS_HELLO_REQUEST ) ) ||
+		     ( handshake->type == TLS_CERTIFICATE_REQUEST ) ) {
+			tls_add_handshake ( tls, handshake, len );
+		}
+
 		/* Move to next handshake record */
-		iob_pull ( iobuf, record_len );
+		iob_pull ( iobuf, len );
 	}
 
 	return 0;
@@ -4298,18 +4796,22 @@ static void tls_hmac_list ( struct tls_cipherspec *cipherspec,
  * @ret reserve		Maximum additional length to reserve
  */
 static size_t tls_iob_reserved ( struct tls_connection *tls, size_t len ) {
-	struct tls_cipherspec *cipherspec = &tls->tx.cipherspec.active;
+	struct tls_cipherspec *cipherspec = &tls->tx.cipherspec;
 	struct tls_cipher_suite *suite = cipherspec->suite;
-	struct cipher_algorithm *cipher = suite->cipher;
+	struct secure_pipe *pipe = &tls->channel.tx;
+	struct cipher_algorithm *cipher = pipe->cipher;
 	struct tls_header *tlshdr;
+	uint8_t *inner_type;
 	unsigned int count;
 	size_t each;
 
 	/* Calculate number of records (allowing for zero-length records) */
-	count = ( len ? ( ( len + TLS_TX_BUFSIZE - 1 ) / TLS_TX_BUFSIZE ) : 1 );
+	count = ( len ?
+		  ( ( len + TLS_TX_BUFSIZE - 1 ) / TLS_TX_BUFSIZE ) : 1 );
 
 	/* Calculate maximum additional length per record */
-	each = ( sizeof ( *tlshdr ) + suite->record_iv_len + suite->mac_len +
+	each = ( sizeof ( *tlshdr ) + suite->record_iv_len +
+		 sizeof ( *inner_type ) + suite->mac_len +
 		 ( is_block_cipher ( cipher ) ? cipher->blocksize : 0 ) +
 		 cipher->authsize );
 
@@ -4353,13 +4855,14 @@ static struct io_buffer * tls_alloc_iob ( struct tls_connection *tls,
  */
 static int tls_send_record ( struct tls_connection *tls, unsigned int type,
 			     struct io_buffer *iobuf ) {
-	struct tls_cipherspec *cipherspec = &tls->tx.cipherspec.active;
+	struct tls_cipherspec *cipherspec = &tls->tx.cipherspec;
 	struct tls_cipher_suite *suite = cipherspec->suite;
-	struct cipher_algorithm *cipher = suite->cipher;
 	struct digest_algorithm *digest = suite->digest;
+	struct secure_pipe *pipe = &tls->channel.tx;
+	struct cipher_algorithm *cipher = pipe->cipher;
 	struct {
 		uint8_t fixed[suite->fixed_iv_len];
-		uint8_t rec[suite->record_iv_len];
+		uint8_t record[suite->record_iv_len];
 	} __attribute__ (( packed )) iv;
 	struct tls_auth_header authhdr;
 	struct tls_header *tlshdr;
@@ -4367,23 +4870,31 @@ static int tls_send_record ( struct tls_connection *tls, unsigned int type,
 	const void *plaintext;
 	const void *encrypt;
 	void *ciphertext;
+	uint8_t inner_type;
 	size_t record_len;
 	size_t encrypt_len;
 	size_t pad_len;
 	size_t len;
 	int rc;
 
+	/* Sanity check */
+	assert ( cipher == suite->cipher );
+
 	/* Record plaintext pointer and length */
 	plaintext = iobuf->data;
 	len = iob_len ( iobuf );
 
-	/* Add to handshake digest if applicable */
-	if ( type == TLS_TYPE_HANDSHAKE )
-		tls_add_handshake ( tls, plaintext, len );
-
 	/* Start constructing ciphertext at start of reserved space */
 	iob_push ( iobuf, tls_iob_reserved ( tls, len ) );
 	iob_unput ( iobuf, iob_len ( iobuf ) );
+
+	/* Determine inner type, if any */
+	if ( tls_has_inner ( tls, cipher ) ) {
+		inner_type = type;
+		type = TLS_TYPE_DATA;
+	} else {
+		inner_type = 0;
+	}
 
 	/* Construct records */
 	do {
@@ -4393,34 +4904,34 @@ static int tls_send_record ( struct tls_connection *tls, unsigned int type,
 			record_len = TLS_TX_BUFSIZE;
 
 		/* Construct authentication header */
-		authhdr.seq = cpu_to_be64 ( tls->tx.seq );
+		authhdr.seq = cpu_to_be64 ( cipherspec->seq++ );
 		authhdr.header.type = type;
-		authhdr.header.version = htons ( tls->version );
+		authhdr.header.version = htons ( tls->legacy_version );
 		authhdr.header.length = htons ( record_len );
 
 		/* Construct and set initialisation vector */
 		memcpy ( iv.fixed, cipherspec->fixed_iv, sizeof ( iv.fixed ) );
-		tls_ephemeral ( tls, &authhdr, sizeof ( authhdr ), iv.rec,
-				sizeof ( iv.rec ) );
-		if ( ( rc = cipher_setiv ( cipher, cipherspec->cipher_ctx, &iv,
+		if ( suite->flags & TLS_CIPHER_FL_SEQUENTIAL_IV ) {
+			memset ( iv.record, 0, sizeof ( iv.record ) );
+			assert ( sizeof ( iv ) >= sizeof ( authhdr.seq ) );
+			memxor ( ( ( ( void * ) &iv ) + sizeof ( iv )
+				   - sizeof ( authhdr.seq ) ),
+				 &authhdr.seq, sizeof ( authhdr.seq ) );
+		} else {
+			tls_random ( tls, iv.record, sizeof ( iv.record ) );
+		}
+		if ( ( rc = cipher_setiv ( cipher, pipe->ctx, &iv,
 					   sizeof ( iv ) ) ) != 0 ) {
 			DBGC ( tls, "TLS %p could not set TX IV: %s\n",
 			       tls, strerror ( rc ) );
 			goto err_setiv;
 		}
 
-		/* Process authentication data */
-		if ( suite->mac_len ) {
-			tls_hmac ( cipherspec, &authhdr, plaintext, record_len,
-				   mac );
-		}
-		if ( is_auth_cipher ( cipher ) ) {
-			cipher_encrypt ( cipher, cipherspec->cipher_ctx,
-					 &authhdr, NULL, sizeof ( authhdr ) );
-		}
-
 		/* Calculate encryption length */
-		encrypt_len = ( record_len + suite->mac_len );
+		encrypt_len = record_len;
+		if ( inner_type )
+			encrypt_len += sizeof ( inner_type );
+		encrypt_len += suite->mac_len;
 		if ( is_block_cipher ( cipher ) ) {
 			pad_len = ( ( ( cipher->blocksize - 1 ) &
 				      -( encrypt_len + 1 ) ) + 1 );
@@ -4432,13 +4943,30 @@ static int tls_send_record ( struct tls_connection *tls, unsigned int type,
 		/* Add record header */
 		tlshdr = iob_put ( iobuf, sizeof ( *tlshdr ) );
 		tlshdr->type = type;
-		tlshdr->version = htons ( tls->version );
-		tlshdr->length = htons ( sizeof ( iv.rec ) + encrypt_len +
+		tlshdr->version = htons ( tls->legacy_version );
+		tlshdr->length = htons ( sizeof ( iv.record ) + encrypt_len +
 					 cipher->authsize );
 
+		/* Process authentication data */
+		if ( suite->mac_len ) {
+			tls_hmac ( cipherspec, &authhdr, plaintext,
+				   record_len, mac );
+		}
+		if ( is_auth_cipher ( cipher ) ) {
+			if ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) ) {
+				authhdr.header.length = tlshdr->length;
+				cipher_encrypt ( cipher, pipe->ctx,
+						 &authhdr.header, NULL,
+						 sizeof ( authhdr.header ) );
+			} else {
+				cipher_encrypt ( cipher, pipe->ctx, &authhdr,
+						 NULL, sizeof ( authhdr ) );
+			}
+		}
+
 		/* Add record initialisation vector, if applicable */
-		memcpy ( iob_put ( iobuf, sizeof ( iv.rec ) ), iv.rec,
-			 sizeof ( iv.rec ) );
+		memcpy ( iob_put ( iobuf, sizeof ( iv.record ) ), iv.record,
+			 sizeof ( iv.record ) );
 
 		/* Copy plaintext data if necessary */
 		ciphertext = iob_put ( iobuf, record_len );
@@ -4450,23 +4978,29 @@ static int tls_send_record ( struct tls_connection *tls, unsigned int type,
 			encrypt = plaintext;
 		}
 
+		/* Add inner type, if applicable */
+		if ( inner_type ) {
+			memcpy ( iob_put ( iobuf, sizeof ( inner_type ) ),
+				 &inner_type, sizeof ( inner_type ) );
+		}
+
 		/* Add MAC, if applicable */
 		memcpy ( iob_put ( iobuf, suite->mac_len ), mac,
 			 suite->mac_len );
 
 		/* Add padding, if applicable */
-		memset ( iob_put ( iobuf, pad_len ), ( pad_len - 1 ), pad_len );
+		memset ( iob_put ( iobuf, pad_len ), ( pad_len - 1 ),
+			 pad_len );
 
 		/* Encrypt data and append authentication tag */
 		DBGC2 ( tls, "Sending plaintext data:\n" );
 		DBGC2_HDA ( tls, 0, encrypt, encrypt_len );
-		cipher_encrypt ( cipher, cipherspec->cipher_ctx, encrypt,
-				 ciphertext, encrypt_len );
-		cipher_auth ( cipher, cipherspec->cipher_ctx,
+		cipher_encrypt ( cipher, pipe->ctx, encrypt, ciphertext,
+				 encrypt_len );
+		cipher_auth ( cipher, pipe->ctx,
 			      iob_put ( iobuf, cipher->authsize ) );
 
 		/* Move to next record */
-		tls->tx.seq += 1;
 		plaintext += record_len;
 		len -= record_len;
 
@@ -4552,6 +5086,47 @@ static int tls_verify_padding ( struct tls_connection *tls,
 }
 
 /**
+ * Extract inner plaintext
+ *
+ * @v tls		TLS connection
+ * @v type		Record type
+ * @v rx_data		List of received data buffers
+ * @ret type		Inner plaintext record type, or negative error
+ */
+static int tls_extract_inner ( struct tls_connection *tls, int type,
+			       struct list_head *rx_data ) {
+	struct io_buffer *iobuf;
+	const uint8_t *data;
+	size_t len;
+
+	/* Check outer record type */
+	if ( type != TLS_TYPE_DATA ) {
+		DBGC ( tls, "TLS %p invalid outer type %d\n", tls, type );
+		return -EINVAL_INNER;
+	}
+
+	/* Strip trailing zero padding and obtain inner type */
+	type = 0;
+	list_for_each_entry_reverse ( iobuf, rx_data, list ) {
+		len = iob_len ( iobuf );
+		data = iobuf->data;
+		while ( len && ( ! type ) )
+			type = data[--len];
+		iob_unput ( iobuf, ( iob_len ( iobuf ) - len ) );
+		if ( type )
+			break;
+	}
+
+	/* Fail if no inner type was detected */
+	if ( ! type ) {
+		DBGC ( tls, "TLS %p missing inner type\n", tls );
+		return -EINVAL_INNER;
+	}
+
+	return type;
+}
+
+/**
  * Receive new ciphertext record
  *
  * @v tls		TLS connection
@@ -4562,10 +5137,12 @@ static int tls_verify_padding ( struct tls_connection *tls,
 static int tls_new_ciphertext ( struct tls_connection *tls,
 				struct tls_header *tlshdr,
 				struct list_head *rx_data ) {
-	struct tls_cipherspec *cipherspec = &tls->rx.cipherspec.active;
+	struct tls_cipherspec *cipherspec = &tls->rx.cipherspec;
 	struct tls_cipher_suite *suite = cipherspec->suite;
-	struct cipher_algorithm *cipher = suite->cipher;
 	struct digest_algorithm *digest = suite->digest;
+	struct secure_pipe *pipe = &tls->channel.rx;
+	struct cipher_algorithm *cipher = pipe->cipher;
+	int type = tlshdr->type;
 	size_t len = ntohs ( tlshdr->length );
 	struct {
 		uint8_t fixed[suite->fixed_iv_len];
@@ -4583,10 +5160,36 @@ static int tls_new_ciphertext ( struct tls_connection *tls,
 	int pad_len;
 	int rc;
 
+	/* Sanity check */
+	assert ( cipher == suite->cipher );
+
+	/* Handle TLS version 1.3 Change Cipher records */
+	if ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) &&
+	     ( type == TLS_TYPE_CHANGE_CIPHER ) ) {
+		/* TLS version 1.3 allows unencrypted Change Cipher
+		 * records to be sent after switching to use the
+		 * handshake traffic keys.  This is an ugly protocol
+		 * hack to work around badly implemented firewalls of
+		 * the kind beloved by large organisations.
+		 *
+		 * Process these as plaintext records.  Change Cipher
+		 * records are ignored for TLS version 1.3, so this is
+		 * just the most convenient way to discard the
+		 * records.
+		 */
+		return tls_new_record ( tls, type, rx_data );
+	}
+
 	/* Locate first and last data buffers */
 	assert ( ! list_empty ( rx_data ) );
 	first = list_first_entry ( rx_data, struct io_buffer, list );
 	last = list_last_entry ( rx_data, struct io_buffer, list );
+
+	/* Construct authentication data */
+	authhdr.seq = cpu_to_be64 ( cipherspec->seq++ );
+	authhdr.header.type = tlshdr->type;
+	authhdr.header.version = tlshdr->version;
+	authhdr.header.length = htons ( len );
 
 	/* Extract initialisation vector */
 	if ( iob_len ( first ) < sizeof ( iv.record ) ) {
@@ -4595,6 +5198,13 @@ static int tls_new_ciphertext ( struct tls_connection *tls,
 		return -EINVAL_IV;
 	}
 	memcpy ( iv.fixed, cipherspec->fixed_iv, sizeof ( iv.fixed ) );
+	if ( suite->flags & TLS_CIPHER_FL_SEQUENTIAL_IV ) {
+		memset ( iv.record, 0, sizeof ( iv.record ) );
+		assert ( sizeof ( iv ) >= sizeof ( authhdr.seq ) );
+		memxor ( ( ( ( void * ) &iv ) + sizeof ( iv ) -
+			   sizeof ( authhdr.seq ) ),
+			 &authhdr.seq, sizeof ( authhdr.seq ) );
+	}
 	memcpy ( iv.record, first->data, sizeof ( iv.record ) );
 	iob_pull ( first, sizeof ( iv.record ) );
 	len -= sizeof ( iv.record );
@@ -4610,14 +5220,16 @@ static int tls_new_ciphertext ( struct tls_connection *tls,
 	len -= cipher->authsize;
 	auth = last->tail;
 
-	/* Construct authentication data */
-	authhdr.seq = cpu_to_be64 ( tls->rx.seq );
-	authhdr.header.type = tlshdr->type;
-	authhdr.header.version = tlshdr->version;
-	authhdr.header.length = htons ( len );
+	/* Check that overall length is a multiple of the cipher blocksize */
+	assert ( ( TLS_RX_BUFSIZE % cipher->blocksize ) == 0 );
+	if ( iob_len ( last ) & ( cipher->blocksize - 1 ) ) {
+		DBGC ( tls, "TLS %p invalid received length %zd\n",
+		       tls, len );
+		return -EINVAL_BLOCK;
+	}
 
 	/* Set initialisation vector */
-	if ( ( rc = cipher_setiv ( cipher, cipherspec->cipher_ctx, &iv,
+	if ( ( rc = cipher_setiv ( cipher, pipe->ctx, &iv,
 				   sizeof ( iv ) ) ) != 0 ) {
 		DBGC ( tls, "TLS %p could not set RX IV: %s\n",
 		       tls, strerror ( rc ) );
@@ -4626,14 +5238,20 @@ static int tls_new_ciphertext ( struct tls_connection *tls,
 
 	/* Process authentication data, if applicable */
 	if ( is_auth_cipher ( cipher ) ) {
-		cipher_decrypt ( cipher, cipherspec->cipher_ctx, &authhdr,
-				 NULL, sizeof ( authhdr ) );
+		if ( tls_version ( tls, TLS_VERSION_TLS_1_3 ) ) {
+			cipher_decrypt ( cipher, pipe->ctx, &authhdr.header,
+					 NULL, sizeof ( authhdr.header ) );
+		} else {
+			authhdr.header.length = htons ( len );
+			cipher_decrypt ( cipher, pipe->ctx, &authhdr,
+					 NULL, sizeof ( authhdr ) );
+		}
 	}
 
 	/* Decrypt the received data */
 	check_len = 0;
 	list_for_each_entry ( iobuf, &tls->rx.data, list ) {
-		cipher_decrypt ( cipher, cipherspec->cipher_ctx,
+		cipher_decrypt ( cipher, pipe->ctx,
 				 iobuf->data, iobuf->data, iob_len ( iobuf ) );
 		check_len += iob_len ( iobuf );
 	}
@@ -4675,7 +5293,7 @@ static int tls_new_ciphertext ( struct tls_connection *tls,
 		tls_hmac_list ( cipherspec, &authhdr, rx_data, verify_mac );
 
 	/* Generate authentication tag */
-	cipher_auth ( cipher, cipherspec->cipher_ctx, verify_auth );
+	cipher_auth ( cipher, pipe->ctx, verify_auth );
 
 	/* Verify MAC */
 	if ( memcmp ( mac, verify_mac, suite->mac_len ) != 0 ) {
@@ -4690,8 +5308,21 @@ static int tls_new_ciphertext ( struct tls_connection *tls,
 		return -EINVAL_MAC;
 	}
 
+	/* Extract inner plaintext, if applicable */
+	if ( ( tls_has_inner ( tls, cipher ) ) &&
+	     ( ( type = tls_extract_inner ( tls, type, rx_data ) ) < 0 ) ) {
+		rc = type;
+		return rc;
+	}
+
 	/* Process plaintext record */
-	if ( ( rc = tls_new_record ( tls, tlshdr->type, rx_data ) ) != 0 )
+	if ( ( rc = tls_new_record ( tls, type, rx_data ) ) != 0 )
+		return rc;
+
+	/* Handle any pending traffic phase changes */
+	if ( ( rc = tls_pending_cipher ( tls, &tls->tx.cipherspec ) ) != 0 )
+		return rc;
+	if ( ( rc = tls_pending_cipher ( tls, &tls->rx.cipherspec ) ) != 0 )
 		return rc;
 
 	return 0;
@@ -4731,7 +5362,7 @@ static int tls_plainstream_deliver ( struct tls_connection *tls,
 				     struct io_buffer *iobuf,
 				     struct xfer_metadata *meta __unused ) {
 	int rc;
-	
+
 	/* Refuse unless we are ready to accept data */
 	if ( ! tls_ready ( tls ) ) {
 		rc = -ENOTCONN;
@@ -4796,8 +5427,9 @@ static struct interface_descriptor tls_plainstream_desc =
  * @ret rc		Returned status code
  */
 static int tls_newdata_process_header ( struct tls_connection *tls ) {
-	struct tls_cipherspec *cipherspec = &tls->rx.cipherspec.active;
-	struct cipher_algorithm *cipher = cipherspec->suite->cipher;
+	struct tls_cipherspec *cipherspec = &tls->rx.cipherspec;
+	struct secure_pipe *pipe = &tls->channel.rx;
+	struct cipher_algorithm *cipher = pipe->cipher;
 	size_t iv_len = cipherspec->suite->record_iv_len;
 	size_t data_len = ntohs ( tls->rx.header.length );
 	size_t remaining = data_len;
@@ -4816,7 +5448,7 @@ static int tls_newdata_process_header ( struct tls_connection *tls ) {
 
 	/* Allocate data buffers now that we know the length */
 	assert ( list_empty ( &tls->rx.data ) );
-	while ( remaining ) {
+	do {
 
 		/* Calculate fragment length.  Ensure that no block is
 		 * smaller than TLS_RX_MIN_BUFSIZE (by increasing the
@@ -4857,7 +5489,9 @@ static int tls_newdata_process_header ( struct tls_connection *tls ) {
 
 		/* Add I/O buffer to list */
 		list_add_tail ( &iobuf->list, &tls->rx.data );
-	}
+
+	} while ( remaining );
+	assert ( ! list_empty ( &tls->rx.data ) );
 
 	/* Move to data state */
 	tls->rx.state = TLS_RX_DATA;
@@ -4896,9 +5530,6 @@ static int tls_newdata_process_data ( struct tls_connection *tls ) {
 	if ( ( rc = tls_new_ciphertext ( tls, &tls->rx.header,
 					 &tls->rx.data ) ) != 0 )
 		return rc;
-
-	/* Increment RX sequence number */
-	tls->rx.seq += 1;
 
 	/* Return to header state */
 	assert ( list_empty ( &tls->rx.data ) );
@@ -5005,6 +5636,34 @@ static struct interface_descriptor tls_cipherstream_desc =
  */
 
 /**
+ * Start certificate validation
+ *
+ * @v tls		TLS connection
+ * @ret rc		Return status code
+ */
+static int tls_validator_start ( struct tls_connection *tls ) {
+	int rc;
+
+	/* Sanity check */
+	if ( is_pending ( &tls->server.validation ) ) {
+		DBGC ( tls, "TLS %p refusing to restart validation\n", tls );
+		return -EPROTO_VALIDATION;
+	}
+
+	/* Begin certificate validation */
+	if ( ( rc = create_validator ( &tls->server.validator,
+				       tls->server.chain,
+				       tls->server.root ) ) != 0 ) {
+		DBGC ( tls, "TLS %p could not start certificate validation: "
+		       "%s\n", tls, strerror ( rc ) );
+		return rc;
+	}
+	pending_get ( &tls->server.validation );
+
+	return 0;
+}
+
+/**
  * Handle certificate validation completion
  *
  * @v tls		TLS connection
@@ -5047,14 +5706,16 @@ static void tls_validator_done ( struct tls_connection *tls, int rc ) {
 	DBGC ( tls, "TLS %p certificate validation succeeded\n", tls );
  validated:
 	/* Schedule transmission of applicable handshake messages */
-	tls->tx.pending |= ( TLS_TX_CLIENT_KEY_EXCHANGE |
-			     TLS_TX_CHANGE_CIPHER |
-			     TLS_TX_FINISHED );
 	if ( tls->client.chain ) {
 		tls->tx.pending |= TLS_TX_CERTIFICATE;
 		if ( ! list_empty ( &tls->client.chain->links ) )
 			tls->tx.pending |= TLS_TX_CERTIFICATE_VERIFY;
 	}
+	if ( ! tls_version ( tls, TLS_VERSION_TLS_1_3 ) ) {
+		tls->tx.pending |= ( TLS_TX_CLIENT_KEY_EXCHANGE |
+				     TLS_TX_CHANGE_CIPHER );
+	}
+	tls->tx.pending |= TLS_TX_FINISHED;
 	tls_tx_resume ( tls );
 
 	return;
@@ -5107,20 +5768,6 @@ static void tls_tx_step ( struct tls_connection *tls ) {
 			if ( is_pending ( &conn->server.negotiation ) )
 				return;
 		}
-		/* Record or generate session ID and associated master secret */
-		if ( session->id_len ) {
-			/* Attempt to resume an existing session */
-			memcpy ( tls->session_id, session->id,
-				 sizeof ( tls->session_id ) );
-			tls->session_id_len = session->id_len;
-		} else {
-			/* No existing session: use a random session ID */
-			assert ( sizeof ( tls->session_id ) ==
-				 sizeof ( tls->client.random ) );
-			memcpy ( tls->session_id, &tls->client.random,
-				 sizeof ( tls->session_id ) );
-			tls->session_id_len = sizeof ( tls->session_id );
-		}
 		/* Send Client Hello */
 		if ( ( rc = tls_send_client_hello ( tls ) ) != 0 ) {
 			DBGC ( tls, "TLS %p could not send Client Hello: %s\n",
@@ -5131,7 +5778,7 @@ static void tls_tx_step ( struct tls_connection *tls ) {
 	} else if ( tls->tx.pending & TLS_TX_CERTIFICATE ) {
 		/* Send Certificate */
 		if ( ( rc = tls_send_certificate ( tls ) ) != 0 ) {
-			DBGC ( tls, "TLS %p cold not send Certificate: %s\n",
+			DBGC ( tls, "TLS %p could not send Certificate: %s\n",
 			       tls, strerror ( rc ) );
 			goto err;
 		}
@@ -5153,19 +5800,12 @@ static void tls_tx_step ( struct tls_connection *tls ) {
 		}
 		tls->tx.pending &= ~TLS_TX_CERTIFICATE_VERIFY;
 	} else if ( tls->tx.pending & TLS_TX_CHANGE_CIPHER ) {
-		/* Send Change Cipher, and then change the cipher in use */
+		/* Send Change Cipher */
 		if ( ( rc = tls_send_change_cipher ( tls ) ) != 0 ) {
 			DBGC ( tls, "TLS %p could not send Change Cipher: "
 			       "%s\n", tls, strerror ( rc ) );
 			goto err;
 		}
-		if ( ( rc = tls_change_cipher ( tls,
-						&tls->tx.cipherspec ) ) != 0 ){
-			DBGC ( tls, "TLS %p could not activate TX cipher: "
-			       "%s\n", tls, strerror ( rc ) );
-			goto err;
-		}
-		tls->tx.seq = 0;
 		tls->tx.pending &= ~TLS_TX_CHANGE_CIPHER;
 	} else if ( tls->tx.pending & TLS_TX_FINISHED ) {
 		/* Send Finished */
@@ -5175,6 +5815,14 @@ static void tls_tx_step ( struct tls_connection *tls ) {
 			goto err;
 		}
 		tls->tx.pending &= ~TLS_TX_FINISHED;
+	} else if ( tls->tx.pending & TLS_TX_KEY_UPDATE ) {
+		/* Send Key Update */
+		if ( ( rc = tls_send_key_update ( tls ) ) != 0 ) {
+			DBGC ( tls, "TLS %p could not send Key Update: %s\n",
+			       tls, strerror ( rc ) );
+			goto err;
+		}
+		tls->tx.pending &= ~TLS_TX_KEY_UPDATE;
 	}
 
 	/* Reschedule process if pending transmissions remain,
@@ -5195,69 +5843,6 @@ static void tls_tx_step ( struct tls_connection *tls ) {
 /** TLS TX process descriptor */
 static struct process_descriptor tls_process_desc =
 	PROC_DESC_ONCE ( struct tls_connection, tx.process, tls_tx_step );
-
-/******************************************************************************
- *
- * Session management
- *
- ******************************************************************************
- */
-
-/**
- * Find or create session for TLS connection
- *
- * @v tls		TLS connection
- * @v name		Server name
- * @ret rc		Return status code
- */
-static int tls_session ( struct tls_connection *tls, const char *name ) {
-	struct tls_session *session;
-	char *name_copy;
-	int rc;
-
-	/* Find existing matching session, if any */
-	list_for_each_entry ( session, &tls_sessions, list ) {
-		if ( ( strcmp ( name, session->name ) == 0 ) &&
-		     ( tls->server.root == session->root ) &&
-		     ( tls->client.key == session->key ) ) {
-			ref_get ( &session->refcnt );
-			tls->session = session;
-			DBGC ( tls, "TLS %p joining session %s\n", tls, name );
-			return 0;
-		}
-	}
-
-	/* Create new session */
-	session = zalloc ( sizeof ( *session ) + strlen ( name )
-			   + 1 /* NUL */ );
-	if ( ! session ) {
-		rc = -ENOMEM;
-		goto err_alloc;
-	}
-	ref_init ( &session->refcnt, free_tls_session );
-	name_copy = ( ( ( void * ) session ) + sizeof ( *session ) );
-	strcpy ( name_copy, name );
-	session->name = name_copy;
-	session->root = x509_root_get ( tls->server.root );
-	session->key = privkey_get ( tls->client.key );
-	INIT_LIST_HEAD ( &session->conn );
-	list_add ( &session->list, &tls_sessions );
-
-	/* Poison resumption master secret */
-	tls_ephemeral_label ( tls, "res poison",
-			      session->resumption_master_secret,
-			      sizeof ( session->resumption_master_secret ) );
-
-	/* Record session */
-	tls->session = session;
-
-	DBGC ( tls, "TLS %p created session %s\n", tls, name );
-	return 0;
-
-	ref_put ( &session->refcnt );
- err_alloc:
-	return rc;
-}
 
 /******************************************************************************
  *
@@ -5297,16 +5882,27 @@ int add_tls ( struct interface *xfer, const char *name,
 	tls->client.key = privkey_get ( key ? key : &private_key );
 	tls->server.root = x509_root_get ( root ? root : &root_certificates );
 	tls->version = TLS_VERSION_MAX;
-	tls_clear_cipher ( tls, &tls->tx.cipherspec.active );
-	tls_clear_cipher ( tls, &tls->tx.cipherspec.pending );
-	tls_clear_cipher ( tls, &tls->rx.cipherspec.active );
-	tls_clear_cipher ( tls, &tls->rx.cipherspec.pending );
+	tls->legacy_version = TLS_LEGACY_VERSION_MAX;
+	tls->suite = &tls_cipher_suite_null;
+	tls->group = table_start ( TLS_NAMED_GROUPS );
+	tls->started = currticks();
+	channel_init ( &tls->channel, &tls_channel_ops );
 	tls_clear_digest ( tls );
+	tls->tx.cipherspec.suite = &tls_cipher_suite_null;
+	tls->tx.cipherspec.writer = &tls_client;
+	tls->tx.cipherspec.pipe = &tls->channel.tx;
+	tls->rx.cipherspec.suite = &tls_cipher_suite_null;
+	tls->rx.cipherspec.writer = &tls_server;
+	tls->rx.cipherspec.pipe = &tls->channel.rx;
 	iob_populate ( &tls->rx.iobuf, &tls->rx.header, 0,
 		       sizeof ( tls->rx.header ) );
 	INIT_LIST_HEAD ( &tls->rx.data );
-	if ( ( rc = tls_generate_ephemeral_master ( tls ) ) != 0 )
-		goto err_ephemeral;
+
+	/* Open secure channel */
+	if ( ( rc = channel_open ( &tls->channel ) ) != 0 )
+		goto err_channel;
+
+	/* Find or create session */
 	if ( ( rc = tls_session ( tls, name ) ) != 0 )
 		goto err_session;
 	list_add_tail ( &tls->list, &tls->session->conn );
@@ -5320,7 +5916,8 @@ int add_tls ( struct interface *xfer, const char *name,
 	return 0;
 
  err_session:
- err_ephemeral:
+	channel_close ( &tls->channel );
+ err_channel:
 	ref_put ( &tls->refcnt );
  err_alloc:
 	return rc;

@@ -285,6 +285,11 @@ int pci_read_config ( struct pci_device *pci ) {
 	uint8_t hdrtype;
 	uint32_t tmp;
 
+	/* Check for physical device presence */
+	pci_read_config_dword ( pci, PCI_VENDOR_ID, &tmp );
+	if ( ( tmp == 0xffffffff ) || ( tmp == 0 ) )
+		return -ENODEV;
+
 	/* Ignore all but the first function on non-multifunction devices */
 	if ( PCI_FUNC ( pci->busdevfn ) != 0 ) {
 		busdevfn = pci->busdevfn;
@@ -294,11 +299,6 @@ int pci_read_config ( struct pci_device *pci ) {
 		if ( ! ( hdrtype & PCI_HEADER_TYPE_MULTI ) )
 			return -ENODEV;
 	}
-
-	/* Check for physical device presence */
-	pci_read_config_dword ( pci, PCI_VENDOR_ID, &tmp );
-	if ( ( tmp == 0xffffffff ) || ( tmp == 0 ) )
-		return -ENODEV;
 
 	/* Populate struct pci_device */
 	pci->vendor = ( tmp & 0xffff );
@@ -362,8 +362,7 @@ int pci_find_next ( struct pci_device *pci, uint32_t *busdevfn ) {
 		/* If device is a bridge, expand the PCI bus:dev.fn
 		 * address range as needed.
 		 */
-		pci_read_config_byte ( pci, PCI_HEADER_TYPE, &hdrtype );
-		hdrtype &= PCI_HEADER_TYPE_MASK;
+		hdrtype = ( pci->hdrtype & PCI_HEADER_TYPE_MASK );
 		if ( hdrtype == PCI_HEADER_TYPE_BRIDGE ) {
 			pci_read_config_byte ( pci, PCI_SUBORDINATE, &sub );
 			if ( sub <= PCI_BUS ( *busdevfn ) ) {
