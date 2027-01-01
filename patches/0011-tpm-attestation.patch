@@ -64,10 +64,10 @@ index 03282a17..6ed70ef0 100644
  REQUIRE_OBJECT ( config_cmd );
  #endif
 diff --git a/src/config/general.h b/src/config/general.h
-index 1ed737d6..d05c753c 100644
+index 4842c5c4..a1df8e13 100644
 --- a/src/config/general.h
 +++ b/src/config/general.h
-@@ -144,6 +144,11 @@ FILE_SECBOOT ( PERMITTED );
+@@ -145,6 +145,11 @@ FILE_SECBOOT ( PERMITTED );
    #define CPUID_CMD		/* x86 CPU feature detection command */
  #endif
  
@@ -81,7 +81,7 @@ index 1ed737d6..d05c753c 100644
    #undef CERT_CMD
 diff --git a/src/hci/commands/ak_cmd.c b/src/hci/commands/ak_cmd.c
 new file mode 100644
-index 00000000..2e430526
+index 00000000..c69855db
 --- /dev/null
 +++ b/src/hci/commands/ak_cmd.c
 @@ -0,0 +1,441 @@
@@ -618,21 +618,21 @@ index 00000000..4ec91ebc
 +
 +#endif /* _IPXE_EFI_TPM2_H */
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index 00802de8..8bfe6cdd 100644
+index df16770f..0fef69e9 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
-@@ -464,6 +464,8 @@ FILE_SECBOOT ( PERMITTED );
- #define ERRFILE_nbct		      ( ERRFILE_OTHER | 0x00700000 )
- #define ERRFILE_tls13		      ( ERRFILE_OTHER | 0x00710000 )
- #define ERRFILE_tls13_test	      ( ERRFILE_OTHER | 0x00720000 )
-+#define ERRFILE_efi_tpm2	      ( ERRFILE_OTHER | 0x00730000 )
-+#define ERRFILE_ak_cmd		      ( ERRFILE_OTHER | 0x00740000 )
+@@ -470,6 +470,8 @@ FILE_SECBOOT ( PERMITTED );
+ #define ERRFILE_nbct		      ( ERRFILE_OTHER | 0x00740000 )
+ #define ERRFILE_tls13		      ( ERRFILE_OTHER | 0x00750000 )
+ #define ERRFILE_tls13_test	      ( ERRFILE_OTHER | 0x00760000 )
++#define ERRFILE_efi_tpm2	      ( ERRFILE_OTHER | 0x00770000 )
++#define ERRFILE_ak_cmd		      ( ERRFILE_OTHER | 0x007a0000 )
  
  /** @} */
  
 diff --git a/src/interface/efi/efi_tpm2.c b/src/interface/efi/efi_tpm2.c
 new file mode 100644
-index 00000000..9b6b61dd
+index 00000000..821ef8c8
 --- /dev/null
 +++ b/src/interface/efi/efi_tpm2.c
 @@ -0,0 +1,1610 @@

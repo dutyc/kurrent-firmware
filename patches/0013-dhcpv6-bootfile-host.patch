@@ -50,14 +50,14 @@ index 45b36724..e77a953a 100644
  
  #endif /* _IPXE_DHCPV6_H */
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index 118b9504..efcd8a36 100644
+index c650f1b4..dc6b6257 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
-@@ -467,6 +467,7 @@ FILE_SECBOOT ( PERMITTED );
- #define ERRFILE_efi_tpm2	      ( ERRFILE_OTHER | 0x00730000 )
- #define ERRFILE_ak_cmd		      ( ERRFILE_OTHER | 0x00740000 )
- #define ERRFILE_sbenroll_cmd	      ( ERRFILE_OTHER | 0x00750000 )
-+#define ERRFILE_dhcpv6_test	      ( ERRFILE_OTHER | 0x00760000 )
+@@ -473,6 +473,7 @@ FILE_SECBOOT ( PERMITTED );
+ #define ERRFILE_efi_tpm2	      ( ERRFILE_OTHER | 0x00770000 )
+ #define ERRFILE_ak_cmd		      ( ERRFILE_OTHER | 0x007a0000 )
+ #define ERRFILE_sbenroll_cmd	      ( ERRFILE_OTHER | 0x007b0000 )
++#define ERRFILE_dhcpv6_test	      ( ERRFILE_OTHER | 0x007c0000 )
  
  /** @} */
  
@@ -494,7 +494,7 @@ index 8e007240..e0961f90 100644
  			    sizeof ( dhcpv6_address_operations[0] ) ) ; i++ ) {
 diff --git a/src/tests/dhcpv6_test.c b/src/tests/dhcpv6_test.c
 new file mode 100644
-index 00000000..ff0b6c01
+index 00000000..77365ab5
 --- /dev/null
 +++ b/src/tests/dhcpv6_test.c
 @@ -0,0 +1,262 @@
@@ -761,10 +761,10 @@ index 00000000..ff0b6c01
 +	.exec = dhcpv6_test_exec,
 +};
 diff --git a/src/tests/tests.c b/src/tests/tests.c
-index 75d4d946..965a81e4 100644
+index 9e635121..5c5aea95 100644
 --- a/src/tests/tests.c
 +++ b/src/tests/tests.c
-@@ -45,6 +45,7 @@ REQUIRE_OBJECT ( time_test );
+@@ -47,6 +47,7 @@ REQUIRE_OBJECT ( time_test );
  REQUIRE_OBJECT ( tcpip_test );
  REQUIRE_OBJECT ( ipv4_test );
  REQUIRE_OBJECT ( ipv6_test );

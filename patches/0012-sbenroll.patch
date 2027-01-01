@@ -45,10 +45,10 @@ index 6ed70ef0..ad6305ba 100644
  REQUIRE_OBJECT ( config_cmd );
  #endif
 diff --git a/src/config/general.h b/src/config/general.h
-index d05c753c..7e33cf0a 100644
+index a1df8e13..e261971e 100644
 --- a/src/config/general.h
 +++ b/src/config/general.h
-@@ -147,6 +147,7 @@ FILE_SECBOOT ( PERMITTED );
+@@ -148,6 +148,7 @@ FILE_SECBOOT ( PERMITTED );
  /* Commands supported only on EFI platforms */
  #if defined ( PLATFORM_efi )
    #define AK_CMD		/* TPM attestation key commands */
@@ -58,7 +58,7 @@ index d05c753c..7e33cf0a 100644
  /* Disable commands not historically included in BIOS builds */
 diff --git a/src/hci/commands/sbenroll_cmd.c b/src/hci/commands/sbenroll_cmd.c
 new file mode 100644
-index 00000000..94407c84
+index 00000000..ed5182b8
 --- /dev/null
 +++ b/src/hci/commands/sbenroll_cmd.c
 @@ -0,0 +1,439 @@
@@ -516,14 +516,14 @@ index dfed5ba8..b7e41ff0 100644
  #define DHCP_EB_EK_PUBLIC_FINGERPRINT DHCP_ENCAP_OPT ( DHCP_EB_ENCAP, 0x67 )
  
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index 8bfe6cdd..118b9504 100644
+index 0fef69e9..c650f1b4 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
-@@ -466,6 +466,7 @@ FILE_SECBOOT ( PERMITTED );
- #define ERRFILE_tls13_test	      ( ERRFILE_OTHER | 0x00720000 )
- #define ERRFILE_efi_tpm2	      ( ERRFILE_OTHER | 0x00730000 )
- #define ERRFILE_ak_cmd		      ( ERRFILE_OTHER | 0x00740000 )
-+#define ERRFILE_sbenroll_cmd	      ( ERRFILE_OTHER | 0x00750000 )
+@@ -472,6 +472,7 @@ FILE_SECBOOT ( PERMITTED );
+ #define ERRFILE_tls13_test	      ( ERRFILE_OTHER | 0x00760000 )
+ #define ERRFILE_efi_tpm2	      ( ERRFILE_OTHER | 0x00770000 )
+ #define ERRFILE_ak_cmd		      ( ERRFILE_OTHER | 0x007a0000 )
++#define ERRFILE_sbenroll_cmd	      ( ERRFILE_OTHER | 0x007b0000 )
  
  /** @} */
  
@@ -553,10 +553,10 @@ index 00000000..1e00926b
 +
 +#endif /* _IPXE_SBENROLL_DATA_H */
 diff --git a/src/tests/nvmetcp_test.c b/src/tests/nvmetcp_test.c
-index f446c057..4664ba47 100644
+index 12ef1275..cbfe0378 100644
 --- a/src/tests/nvmetcp_test.c
 +++ b/src/tests/nvmetcp_test.c
-@@ -63,6 +63,12 @@ extern int nvmetcp_test_parse_root_path ( struct nvmetcp_session *nvmetcp,
+@@ -68,6 +68,12 @@ extern int nvmetcp_test_tx_connect ( struct nvmetcp_session *nvmetcp,
  extern size_t nvmetcp_test_device_uri ( const struct nvmetcp_session *nvmetcp,
  					char *buf, size_t len );
  extern void nvmetcp_test_tx_resume ( struct nvmetcp_session *nvmetcp );
@@ -569,7 +569,7 @@ index f446c057..4664ba47 100644
  
  /* Forward declaration */
  struct self_test nvmetcp_test __self_test;
-@@ -1237,6 +1243,62 @@ static void nvmetcp_auth_short_packet_test ( void ) {
+@@ -1334,6 +1340,62 @@ static void nvmetcp_auth_short_packet_test ( void ) {
  	ok ( nvmetcp.auth.completed == 0 );
  }
  
@@ -632,7 +632,7 @@ index f446c057..4664ba47 100644
  /**
   * Report an NVMe/TCP self-test result
   */
-@@ -1275,6 +1337,9 @@ static void nvmetcp_test_exec ( void ) {
+@@ -1376,6 +1438,9 @@ static void nvmetcp_test_exec ( void ) {
  	nvmetcp_auth_step_test ();
  	nvmetcp_auth_digest_mismatch_test ();
  	nvmetcp_auth_short_packet_test ();

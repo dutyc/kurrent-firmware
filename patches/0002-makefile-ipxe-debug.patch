@@ -7,10 +7,10 @@
 # (GPL-2.0-or-later / UBDL).
 
 diff --git a/src/Makefile b/src/Makefile
-index dde9eb92f..d80134829 100644
+index 8ab77589..bf11f383 100644
 --- a/src/Makefile
 +++ b/src/Makefile
-@@ -247,6 +247,14 @@ version :
+@@ -250,6 +250,14 @@ version :
  #
  DRIVERS_ipxe	+=
  

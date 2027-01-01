@@ -203,6 +203,10 @@ enum realtek_legacy_status {
 #define RTL_CONFIG1 0x52
 #define RTL_CONFIG1_VPD		0x02	/**< Vital Product Data enabled */
 
+/** Miscellaneous Register (dword, 8168e+) */
+#define RTL_MISC 0xf0
+#define RTL_MISC_RXDV_DIS	0x00080000UL /**< Disable RX data valid */
+
 /** Configuration Register 3 (byte) */
 #define RTL_CONFIG3 0x54
 #define RTL_CONFIG3_RDY_TO_L23	0x02	/**< Ready to enter L23 state */
@@ -266,10 +270,6 @@ enum realtek_legacy_status {
 #define RTL_MCU_VER_8126A_1 0x0023
 #define RTL_MCU_VER_8126A_2 0x0033
 #define RTL_MCU_VER_8126A_3 0x0060
-
-/** MISC Register (dword, 8168e and later) */
-#define RTL_MISC 0xf0
-#define RTL_MISC_RXDV_GATED_EN	( 1 << 19 ) /**< RX descriptor gate enable */
 
 /** RSS control Register (dword, 8125 only) */
 #define RTL_RSS_CTRL_8125 0x4500

@@ -17,7 +17,7 @@
 
 
 diff --git a/src/config/config_efi.c b/src/config/config_efi.c
-index 1278bf5bb..f691d7210 100644
+index 1278bf5b..be22f5c1 100644
 --- a/src/config/config_efi.c
 +++ b/src/config/config_efi.c
 @@ -54,3 +54,11 @@ REQUIRE_OBJECT ( efi_disklog );
@@ -33,7 +33,7 @@ index 1278bf5bb..f691d7210 100644
 +
 +REQUIRE_OBJECT ( efi_nvs );
 diff --git a/src/core/nvo.c b/src/core/nvo.c
-index 8e500f816..1fb5e40d0 100644
+index 8e500f81..1fb5e40d 100644
 --- a/src/core/nvo.c
 +++ b/src/core/nvo.c
 @@ -178,12 +178,28 @@ static int nvo_save ( struct nvo_block *nvo ) {
@@ -72,7 +72,7 @@ index 8e500f816..1fb5e40d0 100644
  
  	DBGC ( nvo, "NVO %p saved to non-volatile storage\n", nvo );
 diff --git a/src/include/ipxe/dhcp.h b/src/include/ipxe/dhcp.h
-index bdbe3b741..0afbf5df8 100644
+index bdbe3b74..0afbf5df 100644
 --- a/src/include/ipxe/dhcp.h
 +++ b/src/include/ipxe/dhcp.h
 @@ -425,6 +425,9 @@ struct dhcp_client_uuid {
@@ -86,20 +86,20 @@ index bdbe3b741..0afbf5df8 100644
   *
   * If set to a non-zero value, iPXE will not wait for ProxyDHCP offers
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index e177ca2b8..5b82b9891 100644
+index e238ef6b..36d6e312 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
-@@ -458,6 +458,7 @@ FILE_SECBOOT ( PERMITTED );
- #define ERRFILE_crypto_null	      ( ERRFILE_OTHER | 0x006a0000 )
- #define ERRFILE_ffdhe		      ( ERRFILE_OTHER | 0x006b0000 )
- #define ERRFILE_cbc		      ( ERRFILE_OTHER | 0x006c0000 )
-+#define ERRFILE_efi_nvs		      ( ERRFILE_OTHER | 0x006d0000 )
+@@ -464,6 +464,7 @@ FILE_SECBOOT ( PERMITTED );
+ #define ERRFILE_tlskey		      ( ERRFILE_OTHER | 0x006e0000 )
+ #define ERRFILE_gcm		      ( ERRFILE_OTHER | 0x006f0000 )
+ #define ERRFILE_tlsfmt		      ( ERRFILE_OTHER | 0x00700000 )
++#define ERRFILE_efi_nvs		      ( ERRFILE_OTHER | 0x00710000 )
  
  /** @} */
  
 diff --git a/src/interface/efi/efi_nvs.c b/src/interface/efi/efi_nvs.c
 new file mode 100644
-index 000000000..c5205eca2
+index 00000000..19866d7f
 --- /dev/null
 +++ b/src/interface/efi/efi_nvs.c
 @@ -0,0 +1,224 @@

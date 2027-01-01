@@ -9,20 +9,20 @@
 # src/net/tls.c inherit the upstream licence (GPL-2.0-or-later / UBDL).
 
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index 5b82b9891..a2927a8fc 100644
+index 36d6e312..f0adf992 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
-@@ -459,6 +459,7 @@ FILE_SECBOOT ( PERMITTED );
- #define ERRFILE_ffdhe		      ( ERRFILE_OTHER | 0x006b0000 )
- #define ERRFILE_cbc		      ( ERRFILE_OTHER | 0x006c0000 )
- #define ERRFILE_efi_nvs		      ( ERRFILE_OTHER | 0x006d0000 )
-+#define ERRFILE_tofu		      ( ERRFILE_OTHER | 0x006e0000 )
+@@ -465,6 +465,7 @@ FILE_SECBOOT ( PERMITTED );
+ #define ERRFILE_gcm		      ( ERRFILE_OTHER | 0x006f0000 )
+ #define ERRFILE_tlsfmt		      ( ERRFILE_OTHER | 0x00700000 )
+ #define ERRFILE_efi_nvs		      ( ERRFILE_OTHER | 0x00710000 )
++#define ERRFILE_tofu		      ( ERRFILE_OTHER | 0x00720000 )
  
  /** @} */
  
 diff --git a/src/include/ipxe/tofu.h b/src/include/ipxe/tofu.h
 new file mode 100644
-index 000000000..c948e667d
+index 00000000..467f6b63
 --- /dev/null
 +++ b/src/include/ipxe/tofu.h
 @@ -0,0 +1,21 @@
@@ -48,18 +48,18 @@ index 000000000..c948e667d
 +
 +#endif /* _IPXE_TOFU_H */
 diff --git a/src/net/tls.c b/src/net/tls.c
-index f50d22591..b8587165c 100644
+index 573e122f..812e9197 100644
 --- a/src/net/tls.c
 +++ b/src/net/tls.c
-@@ -45,6 +45,7 @@ FILE_SECBOOT ( PERMITTED );
- #include <ipxe/xfer.h>
+@@ -41,6 +41,7 @@ FILE_SECBOOT ( PERMITTED );
  #include <ipxe/open.h>
+ #include <ipxe/timer.h>
  #include <ipxe/x509.h>
 +#include <ipxe/tofu.h>
  #include <ipxe/privkey.h>
  #include <ipxe/certstore.h>
  #include <ipxe/rootcert.h>
-@@ -4165,12 +4166,32 @@ static void tls_validator_done ( struct tls_connection *tls, int rc ) {
+@@ -4822,12 +4823,32 @@ static void tls_validator_done ( struct tls_connection *tls, int rc ) {
  
  	/* Check for validation failure */
  	if ( rc != 0 ) {
@@ -91,11 +91,11 @@ index f50d22591..b8587165c 100644
 -
 + validated:
  	/* Schedule transmission of applicable handshake messages */
- 	tls->tx.pending |= ( TLS_TX_CLIENT_KEY_EXCHANGE |
- 			     TLS_TX_CHANGE_CIPHER |
+ 	if ( tls->client.chain ) {
+ 		tls->tx.pending |= TLS_TX_CERTIFICATE;
 diff --git a/src/net/tofu.c b/src/net/tofu.c
 new file mode 100644
-index 000000000..bd168f7d3
+index 00000000..c9ec8f95
 --- /dev/null
 +++ b/src/net/tofu.c
 @@ -0,0 +1,113 @@

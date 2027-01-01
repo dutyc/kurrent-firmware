@@ -37,7 +37,7 @@
 set -euo pipefail
 
 UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/ipxe/ipxe.git}"
-UPSTREAM_COMMIT="${UPSTREAM_COMMIT:-e6e51ccbf17ff40a899c8859fb4e95abd5cfcd57}"
+UPSTREAM_COMMIT="${UPSTREAM_COMMIT:-280c195e4c592a4445d3f5d96b6465da7b5d03a4}"
 FERRY_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC_DIR="${HEXCHORA_SB_SRC_DIR:-${FERRY_ROOT}/.cache/ipxe-sb}"
 OUT_DIR="${HEXCHORA_SB_OUT_DIR:-${FERRY_ROOT}/dist/secureboot}"

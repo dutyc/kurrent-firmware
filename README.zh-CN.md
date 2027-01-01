@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/License-GPL--2.0-green)](LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/hexchora/hexchora-firmware)](https://github.com/hexchora/hexchora-firmware)
 [![Platform](https://img.shields.io/badge/Platform-x86_64%20UEFI-0f766e)](https://hexchora.github.io/docs/tasks/build-firmware.html)
-[![Upstream](https://img.shields.io/badge/Upstream-iPXE%20e6e51ccb-111111)](patches/README.zh-CN.md)
+[![Upstream](https://img.shields.io/badge/Upstream-iPXE%20280c195e-111111)](patches/README.zh-CN.md)
 [![Patches](https://img.shields.io/badge/Patches-14-7c3aed)](patches/README.zh-CN.md)
 
 [English](README.md) | [中文](README.zh-CN.md)

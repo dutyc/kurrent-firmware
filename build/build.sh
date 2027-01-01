@@ -18,7 +18,7 @@ set -euo pipefail
 # ---------------------------------------------------------------- Configuration
 UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/ipxe/ipxe.git}"
 # Patch baseline: must match the patches under patches/; see patches/README.md for upgrades
-UPSTREAM_COMMIT="${UPSTREAM_COMMIT:-e6e51ccbf17ff40a899c8859fb4e95abd5cfcd57}"
+UPSTREAM_COMMIT="${UPSTREAM_COMMIT:-280c195e4c592a4445d3f5d96b6465da7b5d03a4}"
 
 FERRY_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CACHE_DIR="${FERRY_ROOT}/.cache"

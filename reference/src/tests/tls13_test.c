@@ -613,7 +613,7 @@ static void tls13_okx ( const char *name, const void *value,
 }
 
 /** Test TLS 1.3 ClientHello sizing for maximum-length NQN identities */
-static void tls13_client_hello_long_identity_test ( void ) {
+static void tls13_build_client_hello_long_identity_test ( void ) {
 	uint8_t ch[ 1024 ];
 	char identity[ 457 ];
 	size_t len;
@@ -626,13 +626,13 @@ static void tls13_client_hello_long_identity_test ( void ) {
 	identity[ 456 ] = '\0';
 
 	ok ( strlen ( identity ) == 456 );
-	ok ( tls13_client_hello_len ( 456 ) == 613 );
-	ok ( tls13_client_hello_len ( 0x10000 ) == 0 );
-	ok ( tls13_client_hello ( ch, 612, test_random, test_public_key,
+	ok ( tls13_build_client_hello_len ( 456 ) == 613 );
+	ok ( tls13_build_client_hello_len ( 0x10000 ) == 0 );
+	ok ( tls13_build_client_hello ( ch, 612, test_random, test_public_key,
 				  resumption_psk, sizeof ( resumption_psk ),
 				  identity, 456, "ext binder" ) == 0 );
 
-	len = tls13_client_hello ( ch, sizeof ( ch ), test_random,
+	len = tls13_build_client_hello ( ch, sizeof ( ch ), test_random,
 				   test_public_key, resumption_psk,
 				   sizeof ( resumption_psk ), identity, 456,
 				   "ext binder" );
@@ -643,7 +643,7 @@ static void tls13_client_hello_long_identity_test ( void ) {
 }
 
 /** Test TLS 1.3 ClientHello construction */
-static void tls13_client_hello_test ( void ) {
+static void tls13_build_client_hello_test ( void ) {
 	struct digest_algorithm *digest = &sha256_algorithm;
 	size_t id_len = strlen ( test_identity );
 	uint8_t ch[ 1024 ];
@@ -654,7 +654,7 @@ static void tls13_client_hello_test ( void ) {
 	size_t i;
 	int found;
 
-	len = tls13_client_hello ( ch, sizeof ( ch ), test_random,
+	len = tls13_build_client_hello ( ch, sizeof ( ch ), test_random,
 				   test_public_key, resumption_psk,
 				   sizeof ( resumption_psk ), test_identity,
 				   id_len, "ext binder" );
@@ -687,7 +687,7 @@ static void tls13_client_hello_test ( void ) {
 
 	/* The extension block must be well-formed (RFC 8446 section 4.2).
 	 *
-	 * Walk the extensions produced by tls13_client_hello() and check
+	 * Walk the extensions produced by tls13_build_client_hello() and check
 	 * each list-encoded field, so that every offset and length within
 	 * the message is independently verified rather than trusted.
 	 */
@@ -1120,8 +1120,8 @@ static void tls13_test_exec ( void ) {
 	tls13_okx ( "psk binder", binder, resumption_binder, sizeof ( binder ) );
 
 	/* ClientHello construction */
-	tls13_client_hello_test();
-	tls13_client_hello_long_identity_test();
+	tls13_build_client_hello_test();
+	tls13_build_client_hello_long_identity_test();
 
 	/* Record protection */
 	tls13_nonce_test();

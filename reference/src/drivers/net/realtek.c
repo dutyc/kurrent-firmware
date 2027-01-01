@@ -856,7 +856,7 @@ static void realtek_hw_start_8125 ( struct realtek_nic *rtl ) {
 
 	/* Disable RX descriptor gate */
 	writel ( ( readl ( rtl->regs + RTL_MISC ) &
-		   ~RTL_MISC_RXDV_GATED_EN ), rtl->regs + RTL_MISC );
+		   ~RTL_MISC_RXDV_DIS ), rtl->regs + RTL_MISC );
 }
 
 /******************************************************************************
@@ -1439,6 +1439,7 @@ static void realtek_hw_start_8126 ( struct realtek_nic *rtl ) {
  * @ret rc		Return status code
  */
 static int realtek_reset ( struct realtek_nic *rtl ) {
+	uint32_t misc;
 	unsigned int i;
 
 	/* Issue reset */
@@ -1452,6 +1453,23 @@ static int realtek_reset ( struct realtek_nic *rtl ) {
 			mdelay ( 1 );
 			continue;
 		}
+
+		/* Some models (e.g. RTL8168E+) have the ability to
+		 * disable the receive data valid (RXDV) signal from
+		 * the PHY to the MAC, and some operating systems may
+		 * leave it in a disabled state when performing a warm
+		 * reboot.  This state is left unaltered by a normal
+		 * reset, and must be cleared separately.
+		 *
+		 * This register is completely undocumented: the only
+		 * source of information is the Linux driver.
+		 *
+		 * Some other models have the Function Event register
+		 * at this offset.  Clearing bits in the Function
+		 * Event register should have no effect.
+		 */
+		misc = readl ( rtl->regs + RTL_MISC );
+		writel ( ( misc & ~RTL_MISC_RXDV_DIS ), rtl->regs + RTL_MISC );
 
 		return 0;
 	}

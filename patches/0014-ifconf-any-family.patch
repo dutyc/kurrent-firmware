@@ -21,7 +21,7 @@
 # address without DHCPv6 boot information.
 
 diff --git a/src/hci/commands/ifmgmt_cmd.c b/src/hci/commands/ifmgmt_cmd.c
-index f4b9fef..e8f2581 100644
+index f4b9fef3..e8f25816 100644
 --- a/src/hci/commands/ifmgmt_cmd.c
 +++ b/src/hci/commands/ifmgmt_cmd.c
 @@ -198,6 +198,8 @@ struct ifconf_options {
@@ -68,22 +68,22 @@ index f4b9fef..e8f2581 100644
  		/* Close device on failure, to avoid memory exhaustion */
  		netdev_close ( netdev );
 diff --git a/src/include/ipxe/errfile.h b/src/include/ipxe/errfile.h
-index efcd8a3..5a9f426 100644
+index dc6b6257..d6ebba4d 100644
 --- a/src/include/ipxe/errfile.h
 +++ b/src/include/ipxe/errfile.h
-@@ -468,6 +468,7 @@ FILE_SECBOOT ( PERMITTED );
- #define ERRFILE_ak_cmd		      ( ERRFILE_OTHER | 0x00740000 )
- #define ERRFILE_sbenroll_cmd	      ( ERRFILE_OTHER | 0x00750000 )
- #define ERRFILE_dhcpv6_test	      ( ERRFILE_OTHER | 0x00760000 )
-+#define ERRFILE_ifconf_test	      ( ERRFILE_OTHER | 0x00770000 )
+@@ -474,6 +474,7 @@ FILE_SECBOOT ( PERMITTED );
+ #define ERRFILE_ak_cmd		      ( ERRFILE_OTHER | 0x007a0000 )
+ #define ERRFILE_sbenroll_cmd	      ( ERRFILE_OTHER | 0x007b0000 )
+ #define ERRFILE_dhcpv6_test	      ( ERRFILE_OTHER | 0x007c0000 )
++#define ERRFILE_ifconf_test	      ( ERRFILE_OTHER | 0x007d0000 )
  
  /** @} */
  
 diff --git a/src/include/ipxe/netdevice.h b/src/include/ipxe/netdevice.h
-index ebd5465..fa900b9 100644
+index 746c9b2d..2085adfd 100644
 --- a/src/include/ipxe/netdevice.h
 +++ b/src/include/ipxe/netdevice.h
-@@ -756,6 +756,7 @@ find_netdev_configurator ( const char *name );
+@@ -736,6 +736,7 @@ find_netdev_configurator ( const char *name );
  extern int netdev_configure ( struct net_device *netdev,
  			      struct net_device_configurator *configurator );
  extern int netdev_configure_all ( struct net_device *netdev );
@@ -92,7 +92,7 @@ index ebd5465..fa900b9 100644
  extern int netdev_configuration_ok ( struct net_device *netdev );
  
 diff --git a/src/include/usr/ifmgmt.h b/src/include/usr/ifmgmt.h
-index 3b489c0..0851f01 100644
+index 3b489c02..0851f019 100644
 --- a/src/include/usr/ifmgmt.h
 +++ b/src/include/usr/ifmgmt.h
 @@ -17,6 +17,7 @@ extern int ifopen ( struct net_device *netdev );
@@ -104,10 +104,10 @@ index 3b489c0..0851f01 100644
  extern void ifstat ( struct net_device *netdev );
  extern int iflinkwait ( struct net_device *netdev, unsigned long timeout,
 diff --git a/src/net/netdevice.c b/src/net/netdevice.c
-index af0debd..8b36787 100644
+index 14a71483..764239fd 100644
 --- a/src/net/netdevice.c
 +++ b/src/net/netdevice.c
-@@ -1356,6 +1356,22 @@ int netdev_configure_all ( struct net_device *netdev ) {
+@@ -1317,6 +1317,22 @@ int netdev_configure_all ( struct net_device *netdev ) {
  	return 0;
  }
  
@@ -132,7 +132,7 @@ index af0debd..8b36787 100644
   *
 diff --git a/src/tests/ifconf_test.c b/src/tests/ifconf_test.c
 new file mode 100644
-index 0000000..d9c71a2
+index 00000000..f6e74eb8
 --- /dev/null
 +++ b/src/tests/ifconf_test.c
 @@ -0,0 +1,427 @@
@@ -564,7 +564,7 @@ index 0000000..d9c71a2
 +	.exec = ifconf_test_exec,
 +};
 diff --git a/src/tests/tests.c b/src/tests/tests.c
-index b78c5c7..28b16ac 100644
+index 5c5aea95..92769f42 100644
 --- a/src/tests/tests.c
 +++ b/src/tests/tests.c
 @@ -48,6 +48,7 @@ REQUIRE_OBJECT ( tcpip_test );
@@ -576,7 +576,7 @@ index b78c5c7..28b16ac 100644
  REQUIRE_OBJECT ( md4_test );
  REQUIRE_OBJECT ( md5_test );
 diff --git a/src/usr/ifmgmt.c b/src/usr/ifmgmt.c
-index 80f350e..d5ddcba 100644
+index 2d4e2c6b..bae2ad52 100644
 --- a/src/usr/ifmgmt.c
 +++ b/src/usr/ifmgmt.c
 @@ -264,6 +264,63 @@ static int ifconf_progress ( struct ifpoller *ifpoller ) {
